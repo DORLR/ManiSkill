@@ -313,8 +313,10 @@ qx_run() {
   local dev=1 whash=""
   while true; do                                         # header "Placement": options, never the environment
     case "${1:-}" in
-      --gpu) dev=${2:-}; shift 2 ;;
-      --watch-hash) whash=${2:-}; shift 2 ;;
+      --gpu|--watch-hash)
+        [ $# -ge 2 ] || { echo "error: qx_run $1 needs a value"; return 2; }
+        if [ "$1" = --gpu ]; then dev=$2; else whash=$2; fi
+        shift 2 ;;
       *) break ;;
     esac
   done
@@ -347,11 +349,12 @@ qx_run() {
   [ -n "${QX_UNIT_FILE:-}" ] && echo "$unit" > "$QX_UNIT_FILE"
   [ -n "${QX_REGISTRY:-}" ] && printf '{"time": "%s", "unit": "%s", "kind": "%s", "memory_max": "%s", "cpu_quota": "%s", "gpu_gb": %s, "gpu_dev": %s, "launcher_pid": %s}\n' \
     "$(date '+%F %T')" "$unit" "$kind" "$mem" "$cpu" "$gpu_gb" "$dev" "$$" >> "$QX_REGISTRY"
-  echo "$dev" > "$QX_RUN_DIR/qx/$unit.dev"
-  echo "$gpu_gb" > "$QX_RUN_DIR/qx/$unit.gpu"
-  if [ -n "$whash" ]; then                 # the watcher code this unit needs (collect_lib.sh cl_watch_ensure), atomically
+  if [ -n "$whash" ]; then                 # the watcher code this unit needs (collect_lib.sh cl_watch_ensure), atomically,
+    # before .dev = 0 says that the unit is on GPU 0
     echo "$whash" > "$QX_RUN_DIR/qx/$unit.watch.tmp$$" && mv -f "$QX_RUN_DIR/qx/$unit.watch.tmp$$" "$QX_RUN_DIR/qx/$unit.watch"
   fi
+  echo "$dev" > "$QX_RUN_DIR/qx/$unit.dev"
+  echo "$gpu_gb" > "$QX_RUN_DIR/qx/$unit.gpu"
   [ "$gpu_gb" = "0" ] && cvd=""
   systemd-run --user --scope -q --collect --slice="$QX_SLICE" --unit="$unit" -p MemoryMax="$mem" -p MemorySwapMax=0 \
     -p CPUQuota="$cpu" env CUDA_VISIBLE_DEVICES=$cvd CUDA_DEVICE_ORDER=PCI_BUS_ID QX_GPU_GB="$gpu_gb" "$@" {lk}>&- &

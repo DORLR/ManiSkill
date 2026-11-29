@@ -54,10 +54,12 @@
 #    script's own tree (the round files equal, or <pool>/code frozen from it) and knows the placement; the start is
 #    logged in one prominent line. Operating rules while GPU-0 workers are active (no code can enforce them in copies
 #    frozen earlier):
-#      - never restart the watcher, and never start a launcher frozen before d8b8c3e (train_automate.sh, collect or
-#        online scripts of an older copy): its cl_watch_ensure may start an older qx_watch.py, which stops every
-#        GPU-0 worker as a GPU-0 violation and writes the job's STOP (online_worker.sh, cl_watch_guard, stops a worker
-#        only after two readings: the old watcher may act first);
+#      - restart the watcher only from the code tree whose qx_watch.py matches the qx/<unit>.watch hashes of the
+#        active GPU-0 units (cl_watch_ensure refuses any other), and never start a launcher frozen before d8b8c3e
+#        (train_automate.sh, collect or online scripts of an older copy): its cl_watch_ensure may start an older
+#        qx_watch.py, which stops every GPU-0 worker as a GPU-0 violation and writes the job's STOP (online_worker.sh,
+#        cl_watch_guard, stops a worker only after two readings: the old watcher may act first); a GPU-0 worker also
+#        stops itself (no job STOP) when the watcher is not alive (watch.alive older than 180 s twice);
 #      - resume the learner only after the GPU-0 workers have ended, or in a new run dir from code of d8b8c3e or
 #        later: the learner's frozen caps.sh (b313334) refuses every start while one of our pids computes on GPU 0.
 # Log: <pool>/logs/online.log. Stop: date > <pool>/STOP (checked between steps) and date > <job>/STOP for a running job.
@@ -135,8 +137,9 @@ if [ "$QX_WORKER_GPU" = 0 ]; then
     grep -q -- '--gpu' "$CODE/scripts/automate/caps.sh" 2>/dev/null ||
     { olog "refused: QX_WORKER_GPU=0 but the round code $CODE is not this tree's ($LIVE: round files equal or a frozen" \
            "copy of it) or has no GPU placement (config.PLACEMENTS, online_worker.sh QX_WORKER_GPU, caps.sh qx_run --gpu)"; exit 1; }
-  olog "################ GPU-0 PLACEMENT: the round workers compute on GPU 0 (QX_WORKER_GPU=0). While they run: no" \
-       "watcher restart, no launcher frozen before d8b8c3e, learner resumed only after they end (header 4) ################"
+  olog "################ GPU-0 PLACEMENT: the round workers compute on GPU 0 (QX_WORKER_GPU=0). While they run: the" \
+       "watcher restarted only from a tree whose qx_watch.py matches their qx/<unit>.watch, no launcher frozen before" \
+       "d8b8c3e, learner resumed only after they end (header 4) ################"
 fi
 olog "round workers on GPU $QX_WORKER_GPU (QX_WORKER_GPU; the learner keeps its own GPU)"
 

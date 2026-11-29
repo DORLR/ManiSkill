@@ -75,17 +75,11 @@ for name, W in (("act_done", OUT / "act_done"), ("wm", OUT / "wm"), ("collect", 
         if p.exists():
             j["summary_file"] = str(p)
     rep["jobs"][name] = j
-# budget.log: the largest measured GPU-1 MiB and memory.peak per unit
-peak_gpu, peak_mem = {}, {}
+# budget.log: the largest measured GPU-1 and GPU-0 MiB and memory.peak per unit (budget_log.py: qx_budget's 7-column
+# rows since d8b8c3e, the 5-column rows of older code too)
+from budget_log import budget_peaks  # noqa: E402
 bl = OUT / "budget.log"
-if bl.exists():
-    for line in bl.read_text(errors="ignore").splitlines():
-        p = line.split()
-        if len(p) == 5 and p[0].startswith("qingxin-") and p[4].isdigit():
-            peak_gpu[p[0]] = max(peak_gpu.get(p[0], 0), int(p[4]))
-        if len(p) == 3 and p[0] == "peak" and p[2].isdigit():
-            peak_mem[p[1]] = max(peak_mem.get(p[1], 0), int(p[2]))
-rep["budget_peaks"] = {"gpu1_measured_mib": peak_gpu, "memory_peak_bytes": peak_mem}
+rep["budget_peaks"] = budget_peaks(bl.read_text(errors="ignore") if bl.exists() else "")
 # the pool
 pool = OUT / "pool"
 man = pool / "r1" / "manifest.json"

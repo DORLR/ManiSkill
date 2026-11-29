@@ -1,5 +1,7 @@
 #!/bin/bash
-# Smoke of the AutoMate online attempts on rs2 (port plan T7 and T8), GPU 1 only, everything in capped scopes:
+# Smoke of the AutoMate online attempts on rs2 (port plan T7 and T8), everything in capped scopes; the T7 jobs run their
+# worker on QX_WORKER_GPU (online_job.sh / online_worker.sh: 1 by default, 0 for the GPU-0 placement of 2026-11-29), T8
+# always on GPU 1 (its restore check of the collection's physics; qx_run without --gpu):
 #   bash online_smoke.sh <ckpt> <grasps collection> <smoke out> <training grasp keys> <MemoryMax> <CPUQuota> <GPU GB> <torch MiB>
 # <ckpt>: an AutoMate checkpoint of train_wm320.py (offset_mode gap, provenance split = the collection's), e.g. the
 # learner's last.pt copied aside; <training grasp keys>: a comma list of 4-6 grasps with condition "train" and
@@ -23,7 +25,7 @@
 #       each through online_job.sh with 1 worker; a job exit 4 (start_success stop) ends the smoke (exit 1), as it
 #       ends the rounds; a sampler writes qx_budget plus memory.peak of every qingxin-* unit
 #       to <smoke out>/budget.log every 60 s while they run; then online_smoke_check.py (capped CPU scope) prints and
-#       writes <smoke out>/t7.json: the GPU-0 check lines of every worker start, per attempt the reference acceptance,
+#       writes <smoke out>/t7.json: the forbidden-GPU check lines of every worker start, per attempt the reference acceptance,
 #       the placement (attempts, failures, start error), wall time (reset, reference, transfer, decisions), the
 #       stop reason and success; per grasp, in the order the worker ran them, the worker pid, the scene build's seconds
 #       and the worker's memory after the grasp (process peak RSS, scope memory.peak / memory.current, GPU MiB); the
@@ -89,7 +91,7 @@ run_job() {   # <job dir> <prepare args...>; a job exit 4 (start_success stop) e
 run_job "$OUT/act_done" --grasps "$GR" --ckpt "$CK" --mode act_done --split train --smoke-grasp "$KEY" --out "$OUT/act_done" --starts 2 --torch-mib "$TMIB"
 run_job "$OUT/wm" --grasps "$GR" --ckpt "$CK" --mode wm --split train --smoke-grasp "$KEY" --out "$OUT/wm" --starts 2 --torch-mib "$TMIB" "${wm_extra[@]}"
 run_job "$OUT/pool/r1" --grasps "$GR" --ckpt "$CK" --mode collect --split train --smoke-grasp "$KEYS" --pool "$OUT/pool" --round 1 --starts 1 --torch-mib "$TMIB" "${wm_extra[@]}"
-# T8: one capped GPU scope (Isaac; no model)
+# T8: one capped GPU scope (Isaac; no model), always GPU 1 (header): no --gpu, the collection's switches (placement gpu1)
 ( cl_isaac_env; cl_clean_env "$SW" >/dev/null || exit 1; export WM_AUTOMATE_ASSETS=$ASSETS; cl_train_env "$CODE"
   cl_watch_ensure "$OUT" "$CODE" >/dev/null
   qx_run_retry collect "online-smoke-restore" "$MEM" "$CPU" "$GPU" "$CL_PY" -u "$CODE/scripts/automate/smoke/online_restore_check.py" \

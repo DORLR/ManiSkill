@@ -1319,6 +1319,31 @@ def test_caps(tmp: Path):
     assert allow and all(p.startswith("src/wm/") or p in RCC.ROUND_SCRIPTS for p in allow), sorted(allow)
     assert not any(p.startswith("src/wm/tdmpc/") for p in allow), "the model, its labels and data never differ"
     assert "listed twice" in chk(f"{row_a}\n{row_a}\n{row_b}\n").stderr, "duplicate allowlist paths refused"
+    # qx_run (and qx_run_retry) with --gpu / --watch-hash as the last argument: an error (2), never a loop (round 3, item 5)
+    for opt in ("--gpu", "--watch-hash", "--gpu 0 --watch-hash"):
+        r = caps(t("ov" + str(abs(hash(opt)))), f"timeout 20 bash -c 'source {WM}/scripts/automate/caps.sh; qx_run {opt}'; "
+                                                f"echo rc=$?; qx_run_retry {opt}; echo rc=$?")
+        assert r.stdout.count("rc=2") == 2 and "needs a value" in r.stdout, (opt, r.stdout, r.stderr)
+    # smoke/budget_log.py (round 3, item 1): qx_budget's 7-column rows (dev, GPU1 / GPU0 measured) and the older 5-column
+    # rows; peaks per unit
+    spec_b = importlib.util.spec_from_file_location("budget_log", WM / "scripts/automate/smoke/budget_log.py")
+    BL = importlib.util.module_from_spec(spec_b)
+    spec_b.loader.exec_module(BL)
+    txt = "\n".join([
+        "unit                MemoryMax_B CPU_% dev GPUdecl_MiB GPU1meas_MiB GPU0meas_MiB",
+        "qingxin-train-a-1.scope 85899345920 1600 1 57220 51000 0",
+        "qingxin-collect-b-2.scope 11811160064 400 0 4768 8 3900",
+        "qingxin-collect-b-2.scope 11811160064 400 0 4768 8 4300",
+        "qingxin-train-a-1.scope 85899345920 1600 1 57220 52000 0",
+        "qingxin-old-c-3.scope 1000 100 6675 7000",                     # the 5-column row of older code
+        "sum: MemoryMax 1 B of 2; CPUQuota 3 % of 4; GPU-1 5 MiB of 6; GPU-0 7 MiB of 8",
+        "peak qingxin-train-a-1.scope 123", "peak qingxin-train-a-1.scope 456"])
+    bp = BL.budget_peaks(txt)
+    assert bp["gpu1_measured_mib"] == {"qingxin-train-a-1.scope": 52000, "qingxin-collect-b-2.scope": 8,
+                                       "qingxin-old-c-3.scope": 7000}, bp
+    assert bp["gpu0_measured_mib"] == {"qingxin-train-a-1.scope": 0, "qingxin-collect-b-2.scope": 4300}, bp
+    assert bp["memory_peak_bytes"] == {"qingxin-train-a-1.scope": 456}, bp
+    assert "from budget_log import budget_peaks" in (WM / "scripts/automate/smoke/online_smoke_check.py").read_text()
     # B3 (caps side): the GPU-1 graphics of a GPU-0 unit (20 pids x 50 MiB) is not summed on GPU 1; counted, it would
     # put the learner (70 GB declared) + 1 GB over 68664 MiB
     many = " ".join(str(201 + i) for i in range(20))
@@ -1342,16 +1367,20 @@ def test_caps(tmp: Path):
     (d / "run" / "qx" / "qingxin-collect-g-1.dev").write_text("0\n")
     (d / "run" / "qx" / "qingxin-collect-g-1.watch").write_text("cd" * 32 + "\n")
     r = caps(d, f"cl_watch_ensure {d}/job {WM}; echo rc=$?")
-    assert "rc=1" in r.stdout and "never restart the watcher" in r.stdout and "qingxin-collect-g-1" in r.stdout, r.stdout
+    assert "rc=1" in r.stdout and "restart the watcher only from the tree whose qx_watch.py matches" in r.stdout \
+        and "qingxin-collect-g-1" in r.stdout, r.stdout
     # cl_watch_guard (B2, N1, N3): acts only after two consecutive real mismatches, on the active unit only, stops only
     # that unit; an unknown code.sha256 does nothing; a failed stop removes the marker and the watch goes on
     want, other = "ef" * 32, "01" * 32
 
-    def guard(name, code_txt, sleep_s, active=True, stopfail=False):
+    def guard(name, code_txt, sleep_s, active=True, stopfail=False, alive_age=0):
         d = t(name)
         fake_tools(d)
         (d / "run" / "watch").mkdir(parents=True, exist_ok=True)
         (d / "run" / "watch" / "code.sha256").write_text(code_txt)
+        (d / "run" / "watch.alive").touch()
+        if alive_age:
+            os.utime(d / "run" / "watch.alive", (time.time() - alive_age, time.time() - alive_age))
         (d / "unit").write_text("qingxin-collect-u-1\n")
         if active:
             (d / "active").touch()
@@ -1359,6 +1388,7 @@ def test_caps(tmp: Path):
             (d / "stopfail").touch()
         r = caps(d, f"sleep {sleep_s} & q=$!; cl_watch_guard $q {d}/unit {want} {d}/mark 0.2; echo rc=$?")
         stops = (d / "stops").read_text() if (d / "stops").exists() else ""
+        guard.alert = (d / "run" / "ALERT").read_text() if (d / "run" / "ALERT").exists() else ""
         return r, stops, (d / "mark").exists(), (d / "mark").read_text() if (d / "mark").exists() else ""
     r, stops, marked, mtxt = guard("wg1", other + "\n", 3)
     assert stops.strip() == "--user stop --no-block qingxin-collect-u-1.scope" and marked and "two consecutive" in mtxt, \
@@ -1376,11 +1406,23 @@ def test_caps(tmp: Path):
                                                                           "on", stops)
     r, stops, marked, _ = guard("wg7", want + "\n", 1.0)
     assert stops == "" and not marked, "the live watcher runs the wanted code"
+    # round 3, item 2: a dead watcher (watch.alive older than 180 s at two consecutive checks) stops the worker the same
+    # clean way ("watcher not alive", an ALERT line, only its own unit); once alone is not enough
+    r, stops, marked, mtxt = guard("wg8", want + "\n", 3, alive_age=600)
+    assert stops.strip() == "--user stop --no-block qingxin-collect-u-1.scope" and marked and "watcher not alive" in mtxt \
+        and "watcher not alive" in guard.alert and "no job STOP" in guard.alert, (stops, mtxt, guard.alert)
+    r, stops, marked, _ = guard("wg9", want + "\n", 0.15, alive_age=600)
+    assert stops == "" and not marked, "one stale check alone: no action"
+    r, stops, marked, _ = guard("wg10", want + "\n", 1.0, alive_age=100)
+    assert stops == "" and not marked, "watch.alive 100 s old is alive (<= 180 s)"
     # online_worker.sh (N2): the mismatch end is checked only after exit 7 and the watcher's forbidden-GPU stop, only for
     # a clean stop (5 / 143), ends the loop with an ALERT and never writes the job's STOP
     ow = (WM / "scripts/automate/online_worker.sh").read_text()
-    i7, ig, im = ow.index('    7) stop_run "forbidden-GPU'), ow.index('[ $gpu0 -eq 1 ] && stop_run'), ow.index("watcher code mismatch: $(cat")
-    assert i7 < ig < im and '5|143) [ -e "$mm" ] && end_loop "watcher code mismatch' in ow, "order / exit codes"
+    i7, ig, im = ow.index('    7) stop_run "forbidden-GPU'), ow.index('[ $gpu0 -eq 1 ] && stop_run'), ow.index('5|143) [ -e "$mm" ] && end_loop')
+    assert i7 < ig < im and 'end_loop "$(cut -d\' \' -f3- "$mm"); this start was stopped by its loop (exit $code), no job STOP' in ow, \
+        "order / exit codes / the guard's reason"
+    pre = ow[ow.index('if [ "$WGPU" = 0 ] && { [ "$(cat "$QX_RUN_DIR/watch/code.sha256"'):]
+    assert 'stat -c %Y "$QX_RUN_DIR/watch.alive"' in pre[:400] and "-gt 180" in pre[:400], "a start needs a fresh watch.alive"
     assert 'cl_watch_guard "$qpid" "$ufile" "$WANT_WATCH" "$mm" 10 &' in ow and '--watch-hash "$WANT_WATCH"' in ow
     # paired() of online_automate.sh (T1): the act_done / wm tests must name one and the same GPU placement
     oa = (WM / "scripts/automate/online_automate.sh").read_text()

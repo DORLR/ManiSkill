@@ -92,9 +92,11 @@ qx_check() (
 qx_run() {
   while true; do                                             # caps.sh's options; the rs2 placement "gpu0" is not here
     case "${1:-}" in
-      --gpu) [ "${2:-}" = 1 ] || { echo "error: qx_run --gpu '${2:-}': the GPU-0 placement exists on rs2 only (AutoDL: GPU 1)"; return 2; }
-             shift 2 ;;
-      --watch-hash) shift 2 ;;                               # no qx_watch.py rules here (autodl_watch.py)
+      --gpu|--watch-hash)
+        [ $# -ge 2 ] || { echo "error: qx_run $1 needs a value"; return 2; }
+        [ "$1" = --gpu ] && [ "$2" != 1 ] &&
+          { echo "error: qx_run --gpu '$2': the GPU-0 placement exists on rs2 only (AutoDL: GPU 1)"; return 2; }
+        shift 2 ;;                                           # --watch-hash: no qx_watch.py rules here (autodl_watch.py)
       *) break ;;
     esac
   done

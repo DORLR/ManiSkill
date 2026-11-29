@@ -12,11 +12,15 @@
 #     cl_watch_ensure refuses to start another watcher while this unit is active) and happens only while the live
 #     watcher's code.sha256 equals it (otherwise one ALERT line and a check every 60 s);
 #   - while it runs, collect_lib.sh cl_watch_guard compares every 10 s (an empty or unreadable code.sha256 is unknown);
-#     after two consecutive real mismatches it stops this worker's own scope (the worker releases its claim on SIGTERM,
-#     exit 5 / 143) and the loop ends with an ALERT "watcher code mismatch", WITHOUT the job's STOP;
-#   - this cannot protect against a watcher started by a launcher frozen before d8b8c3e (it may act first and STOP the
-#     job): while GPU-0 workers are active, never restart the watcher and never start such a launcher (S1).
-# QX_WORKER_GPU=0 is refused on the AutoDL backend (no such placement there) as scope qingxin-collect-online-<job name>-w<index>-<k>-<time> (kind "collect": the watcher
+#     after two consecutive real mismatches, or when watch.alive is older than 180 s at two consecutive checks (the
+#     watcher died), it stops this worker's own scope (the worker releases its claim on SIGTERM, exit 5 / 143) and the
+#     loop ends with an ALERT ("watcher code mismatch" / "watcher not alive"), WITHOUT the job's STOP; a start also
+#     needs a fresh watch.alive (<= 180 s);
+#   - the rule while GPU-0 workers are active: restart the watcher only from the code tree whose qx_watch.py matches
+#     the qx/<unit>.watch hashes of the active GPU-0 units (cl_watch_ensure refuses any other), and never start a
+#     launcher frozen before d8b8c3e (it would start its own, older watcher, which may act first and STOP the job).
+# QX_WORKER_GPU=0 is refused on the AutoDL backend (no such placement there).
+# Each start runs as scope qingxin-collect-online-<job name>-w<index>-<k>-<time> (kind "collect": the watcher
 # qx_watch.py treats it as a collection worker: heartbeat <job>/heartbeat, hang kill of the whole scope, shed under
 # memory pressure or GPU-1 overuse). Environment: cl_isaac_env, every inherited WM_* unset and the frozen switches
 # sourced (cl_clean_env), then WM_AUTOMATE_ASSETS = job.json assets (the collection's frozen <collection>/inputs/assets,
@@ -93,10 +97,12 @@ while true; do
     sleep 60; continue
   fi
   walert=0
-  if [ "$WGPU" = 0 ] && [ "$(cat "$QX_RUN_DIR/watch/code.sha256" 2>/dev/null)" != "$WANT_WATCH" ]; then
+  if [ "$WGPU" = 0 ] && { [ "$(cat "$QX_RUN_DIR/watch/code.sha256" 2>/dev/null)" != "$WANT_WATCH" ] ||
+                          [ $(( $(date +%s) - $(stat -c %Y "$QX_RUN_DIR/watch.alive" 2>/dev/null || echo 0) )) -gt 180 ]; }; then
     if [ $wcode -eq 0 ]; then
       echo "$(date '+%F %T') worker $I: GPU-0 placement but the live watcher runs another qx_watch.py than $CODE's" \
-           "(it would stop a GPU-0 worker); not starting until it runs this one" | tee -a "$LOGS/ALERT" >> "$LOGS/launcher.log"
+           "(it would stop a GPU-0 worker) or is not alive (watch.alive older than 180 s); not starting until this one" \
+           "runs" | tee -a "$LOGS/ALERT" >> "$LOGS/launcher.log"
       wcode=1
     fi
     sleep 60; continue
@@ -151,10 +157,10 @@ while true; do
     7) stop_run "forbidden-GPU context (exit 7, GPU $(( 1 - WGPU )) for this worker on GPU $WGPU, unit ${unit:-?}), log $log" ;;
   esac
   [ $gpu0 -eq 1 ] && stop_run "stopped by qx_watch.py for its forbidden GPU $(( 1 - WGPU )) (exit $code, unit $unit: $(head -c 300 "$QX_RUN_DIR/gpu0/$unit.scope")), log $log"
-  # N2: a watcher-code mismatch stop (cl_watch_guard) is a clean SIGTERM stop (exit 5 / 143), checked after exit 7 and
-  # the watcher's own forbidden-GPU stop
+  # N2: a stop by cl_watch_guard ("watcher code mismatch" / "watcher not alive") is a clean SIGTERM stop (exit 5 / 143),
+  # checked after exit 7 and the watcher's own forbidden-GPU stop
   case $code in
-    5|143) [ -e "$mm" ] && end_loop "watcher code mismatch: $(cat "$mm"); this start was stopped by its loop (exit $code), no job STOP, log $log" 1 ;;
+    5|143) [ -e "$mm" ] && end_loop "$(cut -d' ' -f3- "$mm"); this start was stopped by its loop (exit $code), no job STOP, log $log" 1 ;;
   esac
   if [ $shed -eq 1 ]; then
     why=$(head -c 300 "$QX_RUN_DIR/shed/$unit.scope" 2>/dev/null); rm -f "$QX_RUN_DIR/shed/$unit.scope"
