@@ -828,10 +828,23 @@ def test_f2_f3_inputs(tmp: Path) -> str:
         C.KIT_GPU, C.FORBIDDEN_GPU = 0, 1
         pl = json.loads((grasps / "plan.json").read_text())
         assert A.check_switches(pl)["kit_gpu"] == 0
+        # with the GPU-0 placement any other switch still has to equal plan.json's (A6)
+        refused(lambda: A.check_switches({**pl, "switches": {**pl["switches"], "cam_scale": 2}}),
+                "switches differ from plan.json")
+        refused(lambda: A.check_switches({**pl, "switches": {**pl["switches"], "socket_draw": "per_grasp"}}), "per_reset")
         C.KIT_GPU, C.FORBIDDEN_GPU = 0, 0
         refused(lambda: A.check_switches(pl), "not approved")
     finally:
         C.KIT_GPU, C.FORBIDDEN_GPU = oldp
+    # what a GPU-0 worker records (A2): the job's switches with its actual placement; finish counts the placements
+    wsw = RAA.worker_switches(job["switches"], types.SimpleNamespace(KIT_GPU=0, FORBIDDEN_GPU=1))
+    assert wsw == {**job["switches"], "kit_gpu": 0, "forbidden_gpu": 1} and job["switches"]["kit_gpu"] == 1
+    assert RAA.placement_counts([{"gpu_placement": {"kit_gpu": 0, "forbidden_gpu": 1}}] * 2 + [{}]) == \
+        {"kit_gpu=0,forbidden_gpu=1": 2, "unrecorded": 1}
+    import inspect
+    src = inspect.getsource(RAA.run_grasp)
+    assert "worker_switches(job[\"switches\"]" in src and "job[\"plan\"], wsw," in src, \
+        "run_grasp records and writes the trajectories' meta with the worker's own switches"
     g6 = collection(tmp / "f2f", plan_overrides={"physics_device": "cuda" if C.PHYSICS_DEVICE == "cpu" else "cpu"})
     refused(lambda: RAA.build_job(job_args(g6, ckpt(tmp / "f2f.pt", D.split_identity(g6)), out=str(tmp / "o"))),
             "physics device")
@@ -854,6 +867,14 @@ def test_f2_f3_inputs(tmp: Path) -> str:
         refused(lambda: RAA.worker_checks(job), "must be exactly 1")
         C.KIT_GPU, C.FORBIDDEN_GPU = 0, 1
         RAA.worker_checks(job)
+        old_cam = C.CAM_SCALE                                         # a GPU-0 worker with another switch: refused (A6)
+        try:
+            C.CAM_SCALE = 2
+            refused(lambda: RAA.worker_checks(job), "not approved")
+        finally:
+            C.CAM_SCALE = old_cam
+        refused(lambda: RAA.worker_checks({**job, "switches": {**job["switches"], "socket_draw": "per_grasp"}}),
+                "beyond the GPU placement")
         os.environ["CUDA_VISIBLE_DEVICES"] = "1"
         refused(lambda: RAA.worker_checks(job), "must be exactly 0")
         C.KIT_GPU, C.FORBIDDEN_GPU = 0, 0

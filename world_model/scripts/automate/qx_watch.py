@@ -14,8 +14,9 @@
      violation)
   Placement (2026-11-29, caps.sh header "Placement"): a unit's device d = QX_RUN_DIR/qx/<unit>.dev (0 or 1, missing =
   1). Rule 3 holds for each unit on its forbidden GPU 1-d (GPU 0 for d = 1, GPU 1 for d = 0); rule 2 counts max(declared,
-  measured) on GPU 1 for units with d = 1 (measured only for d = 0, their small graphics context) and stops only units
-  with d = 1 for GPU 1; for GPU 0: sum over units with d = 0 of max(declared, measured GPU-0 memory) > 30 GB
+  measured) on GPU 1 for units with d = 1 only (a unit with d = 0 counts 0 there: its graphics context on GPU 1 is
+  bounded per pid by rule 3, the same rule as caps.sh qx_check) and stops only units with d = 1 for GPU 1; for GPU 0:
+  sum over units with d = 0 of max(declared, measured GPU-0 memory) > 30 GB
   (GPU0_OURS_MAX_MIB) -> stop our newest GPU-0 unit; GPU-0 memory.free < GPU0_FREE_STOP_BYTES (8e9) while those units
   hold GPU-0 memory -> stop our newest GPU-0 unit that holds some.
   4. heartbeats of every registered collection (caps.sh QX_RUN_DIR/watch/*.dir -> <out>/heartbeat/<pid>_<start>.json):
@@ -170,10 +171,11 @@ def gpu0_rule(row: dict) -> tuple[int, str]:
 
 
 def unit_dev(name: str) -> int:
-    """The GPU a unit computes on: QX_RUN_DIR/qx/<name>.dev written by caps.sh qx_run (0 or 1); missing or unreadable
-    -> 1 (module docstring, placement)."""
+    """The GPU a unit computes on: QX_RUN_DIR/qx/<name>.dev written by caps.sh qx_run, exactly "0" or "1" with at
+    most trailing newlines (as bash's $(cat) reads it in caps.sh qx_unit_dev); anything else or missing -> 1 (module
+    docstring, placement)."""
     try:
-        v = (RUN_DIR / "qx" / f"{name.removesuffix('.scope')}.dev").read_text().strip()
+        v = (RUN_DIR / "qx" / f"{name.removesuffix('.scope')}.dev").read_text().rstrip("\n")
     except OSError:
         return 1
     return 0 if v == "0" else 1
@@ -210,16 +212,20 @@ def stop(unit: str, why: str):
 # ---------------------------------------------------------------------------------------------- decisions (pure)
 def decide_units(us: list[dict], psi_full: float, avail: int, gpu0: dict, gpu1: dict,
                  gpu1_free_mib: int | None = None, gpu1_rows: dict | None = None,
-                 gpu0_free_mib: int | None = None) -> list[tuple[str, str, str]]:
+                 gpu0_free_mib: int | None = None, gpu1_read: bool = True,
+                 gpu0_read: bool = True) -> list[tuple[str, str, str]]:
     """-> [(unit, reason, rule)] for this period, rule in gpu0 (a forbidden-GPU violation, on GPU 0 or GPU 1) /
     memory / gpu_sum / gpu_free / gpu0_sum / gpu0_free (stop the unit) or gpu0_unreadable (an ALERT line only); pure:
     tested on a CPU. gpu0: parse_pid_rows of GPU 0; gpu1: parse_pid_table of GPU 1; gpu1_free_mib: GPU 1 memory.free;
     gpu1_rows: parse_pid_rows of GPU 1 (the forbidden GPU of units with dev 0; None = not read: such units are not
-    checked there and an unreadable line is given); gpu0_free_mib: GPU 0 memory.free. A unit without "dev" is on GPU 1."""
+    checked there and an unreadable line is given); gpu0_free_mib: GPU 0 memory.free. A unit without "dev" is on GPU 1.
+    gpu0_read / gpu1_read False: that GPU's process table could not be read this period (cycle: readings): the rules
+    that need it are skipped (rule 3 on that GPU, with an unreadable line per unit; its sums and free-memory stops),
+    the others still apply."""
     acts, unread = [], []
     for u in us:                                                    # 3. the unit's forbidden GPU
         fg = 1 if u.get("dev", 1) == 0 else 0
-        rows = gpu0 if fg == 0 else gpu1_rows
+        rows = (gpu0 if gpu0_read else None) if fg == 0 else (gpu1_rows if gpu1_read else None)
         if rows is None:
             unread.append((u["name"], f"GPU {fg} process table not read (not checked)", "gpu0_unreadable"))
             continue
@@ -233,10 +239,11 @@ def decide_units(us: list[dict], psi_full: float, avail: int, gpu0: dict, gpu1: 
             unread.append((u["name"], f"GPU {fg} memory of {sorted(hid)} unreadable (not stopped)", "gpu0_unreadable"))
     if acts:
         return acts + unread
-    return _decide_rest(us, psi_full, avail, gpu1, gpu1_free_mib, gpu0, gpu0_free_mib) + unread
+    return _decide_rest(us, psi_full, avail, gpu1 if gpu1_read else None, gpu1_free_mib,
+                        gpu0 if gpu0_read else None, gpu0_free_mib) + unread
 
 
-def _decide_rest(us: list[dict], psi_full: float, avail: int, gpu1: dict, gpu1_free_mib: int | None,
+def _decide_rest(us: list[dict], psi_full: float, avail: int, gpu1: dict | None, gpu1_free_mib: int | None,
                  gpu0: dict | None = None, gpu0_free_mib: int | None = None) -> list:
     newest = sorted((u for u in us if u["kind"] not in NOT_STOPPABLE), key=lambda u: u["since"], reverse=True)
     if psi_full > PSI_FULL_STOP or avail < MEMAVAIL_STOP_BYTES:     # 1. memory
@@ -244,8 +251,11 @@ def _decide_rest(us: list[dict], psi_full: float, avail: int, gpu1: dict, gpu1_f
             return [(newest[0]["name"], f"user service memory pressure full avg10 {psi_full} > {PSI_FULL_STOP} or "
                                         f"MemAvailable {avail} B < {MEMAVAIL_STOP_BYTES} B", "memory")]
     on1 = lambda u: u.get("dev", 1) != 0                            # noqa: E731
-    meas = {u["name"]: sum(gpu1.get(p, 0) for p in u["pids"]) for u in us}
-    use = {u["name"]: (max(u["declared_mib"], meas[u["name"]]) if on1(u) else meas[u["name"]]) for u in us}
+    if gpu1 is None:                                                # GPU 1 unreadable: skip its rules (readings)
+        return _decide_gpu0(us, newest, on1, gpu0, gpu0_free_mib)
+    # GPU 1: units placed on GPU 0 count 0 (their graphics there is bounded by rule 3; module docstring, placement)
+    meas = {u["name"]: (sum(gpu1.get(p, 0) for p in u["pids"]) if on1(u) else 0) for u in us}
+    use = {u["name"]: (max(u["declared_mib"], meas[u["name"]]) if on1(u) else 0) for u in us}
     total = sum(use.values())
     if total > GPU_OURS_MAX_MIB:                                    # 2. GPU 1, our sum
         gpu_users = [u for u in newest if on1(u) and use[u["name"]] > 0]
@@ -256,6 +266,11 @@ def _decide_rest(us: list[dict], psi_full: float, avail: int, gpu1: dict, gpu1_f
         if holders:
             return [(holders[0]["name"], f"GPU 1 has {gpu1_free_mib} MiB free < {GPU1_FREE_STOP_BYTES} B while we "
                                          f"hold {sum(meas.values())} MiB", "gpu_free")]
+    return _decide_gpu0(us, newest, on1, gpu0, gpu0_free_mib)
+
+
+def _decide_gpu0(us: list[dict], newest: list[dict], on1, gpu0: dict | None, gpu0_free_mib: int | None) -> list:
+    """Rule 2 for GPU 0 (module docstring, placement): our GPU-0 units' sum and GPU 0's free memory."""
     on0 = [u for u in us if not on1(u)]                             # 2. GPU 0 (units placed there)
     if on0 and gpu0 is not None:
         meas0 = {u["name"]: sum((gpu0[p]["mib"] or 0) for p in u["pids"] if p in gpu0) for u in on0}
@@ -405,6 +420,27 @@ def gpu_free_mib(index: int) -> int:
     return int(v)
 
 
+def readings(uid: int) -> dict:
+    """This period's readings, each on its own: a failing one is None (with an ALERT line) and disables only the rules
+    that need it (decide_units: gpu0_read / gpu1_read, free values None); memory pressure and MemAvailable are needed
+    by every decision (without them none is taken this period, as before)."""
+    def one(name, fn):
+        try:
+            return fn()
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError, KeyError) as exc:
+            alert(f"reading {name} failed: {exc}")
+            return None
+    out = {"psi": one("memory pressure", lambda: parse_psi(
+               (CGROOT / f"user.slice/user-{uid}.slice/user@{uid}.service/memory.pressure").read_text())),
+           "avail": one("MemAvailable", lambda: mem_available((PROC / "meminfo").read_text())),
+           "gpu0": one("GPU 0 processes", lambda: parse_pid_rows(run(["nvidia-smi", "-i", gpu_uuid(0), "-q", "-d", "PIDS"])))}
+    txt1 = one("GPU 1 processes", lambda: run(["nvidia-smi", "-i", gpu_uuid(1), "-q", "-d", "PIDS"]))
+    out["gpu1"], out["gpu1_rows"] = (None, None) if txt1 is None else (parse_pid_table(txt1), parse_pid_rows(txt1))
+    out["free1"] = one("GPU 1 memory.free", gpu1_free_mib)
+    out["free0"] = one("GPU 0 memory.free", lambda: gpu_free_mib(0))
+    return out
+
+
 def cycle(uid: int) -> int:
     """One period; -> the number of our units other than watchers."""
     try:
@@ -412,18 +448,11 @@ def cycle(uid: int) -> int:
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         alert(f"systemctl failed: {exc}")
         return 1
-    try:
-        psi = parse_psi((CGROOT / f"user.slice/user-{uid}.slice/user@{uid}.service/memory.pressure").read_text())
-        avail = mem_available((PROC / "meminfo").read_text())
-        gpu0 = parse_pid_rows(run(["nvidia-smi", "-i", gpu_uuid(0), "-q", "-d", "PIDS"]))
-        txt1 = run(["nvidia-smi", "-i", gpu_uuid(1), "-q", "-d", "PIDS"])
-        gpu1, gpu1_rows = parse_pid_table(txt1), parse_pid_rows(txt1)
-        free1, free0 = gpu1_free_mib(), gpu_free_mib(0)
-    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError, KeyError) as exc:
-        alert(f"a reading failed: {exc}")
-        psi, avail, gpu0, gpu1, gpu1_rows, free1, free0 = None, None, None, None, None, None, None
-    if psi is not None:
-        for unit, why, rule in decide_units(us, psi.get("full", 0.0), avail, gpu0, gpu1, free1, gpu1_rows, free0):
+    r = readings(uid)
+    if r["psi"] is not None and r["avail"] is not None:
+        for unit, why, rule in decide_units(us, r["psi"].get("full", 0.0), r["avail"], r["gpu0"] or {}, r["gpu1"] or {},
+                                            r["free1"], r["gpu1_rows"], r["free0"], gpu1_read=r["gpu1"] is not None,
+                                            gpu0_read=r["gpu0"] is not None):
             if rule == "gpu0_unreadable":
                 alert(f"{unit}: {why}")
                 continue

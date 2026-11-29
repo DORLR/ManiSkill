@@ -18,22 +18,29 @@
 #                                      up to QX_RETRY_MAX_S, r9-ops-01; so is cl_train_preflight)
 #                                      freezes the inputs and runs the CPU preflight (collect_prep.sh in a capped
 #                                      scope "prep", no GPU); writes <out>/logs/resources.txt "MEM CPU GPU_GB TIMEOUT_S"
-#   cl_static_budget <N> <MEM> <CPU> <GPU_GB>   refuses N workers that can never fit the caps together
+#   cl_static_budget <N> <MEM> <CPU> <GPU_GB> [device 0 / 1]   refuses N workers that can never fit the caps together
+#                                      (the GPU cap of the device: 72 GB GPU 1, 30 GB GPU 0; caps.sh "Placement")
 #   cl_watch_ensure <dir> <code>       registers <dir> with the watcher, starts qx_watch.py if none runs and returns 0
 #                                      only when a qingxin-watch-* scope is active and QX_RUN_DIR/watch.alive is at
 #                                      most 180 s old (waits up to 60 s after a start); else WARNING and 1. A live
 #                                      watcher whose code (QX_RUN_DIR/watch/code.sha256, written by qx_watch.py at its
 #                                      start) differs from <code>/scripts/automate/qx_watch.py gives a WARNING line
-#                                      (still 0): restart it by its exact unit name (systemctl --user stop <unit>)
+#                                      (still 0): restart it by its exact unit name (systemctl --user stop <unit>).
+#                                      When no watcher is alive, it refuses (WARNING, 1) to start one from <code> while
+#                                      a unit of ours placed on GPU 0 is active (QX_RUN_DIR/qx/*.dev = 0) and <code>'s
+#                                      qx_watch.py differs from QX_RUN_DIR/watch/required.sha256 (written by such
+#                                      workers, online_worker.sh): an older watcher would stop them (2026-11-29)
 #   cl_isaac_env                       exports our Isaac environment (HOME, caches, tmp on storage3)
 #   cl_write_switches <file> <code>    writes the effective switches of wm.sim_automate.config (CL_SWITCHES) as the
 #                                      code tree <code> computes them from the caller's environment (its defaults when
 #                                      unset, so the defaults are never duplicated here); WM_FORBIDDEN_GPU is never
-#                                      taken from the caller (always the code's 0; the GPU-0 rule is not a switch).
-#                                      Refused (nothing written) when config.unapproved_switches() is not empty: a
-#                                      value other than config.APPROVED (socket draw, spin axis, weld, PhysX threads,
-#                                      Kit GPU, mount, camera scale, forbidden GPU, start gap from: "socket_top" since
-#                                      the user's decision of 2026-11-23) exported by the launching shell
+#                                      taken from the caller (always the code's 0: a collection is frozen with the
+#                                      placement "gpu1"; the online workers' "gpu0" is set by online_worker.sh, never in
+#                                      a switches file). Refused (nothing written) when config.unapproved_switches() is
+#                                      not empty: a value other than config.APPROVED (socket draw, spin axis, weld,
+#                                      PhysX threads, mount, camera scale, start gap from: "socket_top" since the
+#                                      user's decision of 2026-11-23) or a placement other than (KIT_GPU 1, FORBIDDEN_GPU
+#                                      0) exported by the launching shell
 #   cl_clean_env [<switches file>]     unsets every inherited WM_* variable (the tmux -L qingxin server's environment
 #                                      is whatever shell first started it; also WM_AUTOMATE_DIAGNOSTIC), sets
 #                                      WM_FORBIDDEN_GPU=0 and sources the validated switches file
@@ -214,6 +221,20 @@ cl_watch_ensure() {
   echo "$dir" > "$QX_RUN_DIR/watch/$key.dir"
   touch "$QX_RUN_DIR/watch/wanted"                 # the watcher does not exit while launchers ask for it
   cl_watch_ok && { cl_watch_code "$code"; return 0; }
+  local req own f u
+  req=$(cat "$QX_RUN_DIR/watch/required.sha256" 2>/dev/null)
+  own=$(sha256sum < "$code/scripts/automate/qx_watch.py" 2>/dev/null | cut -c1-64)
+  if [ -n "$req" ] && [ "$req" != "$own" ]; then                 # header: never an older watcher beside GPU-0 units
+    for f in "$QX_RUN_DIR"/qx/*.dev; do
+      [ -f "$f" ] && [ "$(cat "$f")" = 0 ] || continue
+      u=$(basename "$f" .dev)
+      if qx_unit_active "$u"; then
+        echo "WARNING: not starting a watcher from $code (qx_watch.py $own): our unit $u runs on GPU 0 and needs" \
+             "qx_watch.py $req (QX_RUN_DIR/watch/required.sha256)"
+        return 1
+      fi
+    done
+  fi
   if ! $CL_TMUX has-session -t =qingxin-watch 2>/dev/null; then
     $CL_TMUX new -d -s qingxin-watch \
       "bash -c 'source $code/scripts/automate/caps.sh; qx_run watch main 256M 5% 0 /usr/bin/python3 -u $code/scripts/automate/qx_watch.py >> $QX_RUN_DIR/watch.log 2>&1'" ||

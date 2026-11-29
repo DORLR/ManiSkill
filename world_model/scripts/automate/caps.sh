@@ -25,11 +25,13 @@
 #        violation. Read per PID from `nvidia-smi -i <GPU 0> -q -d PIDS`. Refused at the start; qx_watch.py stops
 #        such a unit; the process itself exits 7 (app.assert_off_forbidden_gpu)
 # Placement (the user's decision 2026-11-29: the online round / test workers run on GPU 0 beside Chongyu's job, the
-# learner keeps GPU 1). A unit's device d (QX_JOB_GPU of its qx_run, 0 or 1, default 1; kept in $QX_RUN_DIR/qx/<unit>.dev
-# while it runs, missing = 1) is the GPU it computes on (CUDA_VISIBLE_DEVICES=d); the rule "GPU0" above holds for it on
-# its other GPU 1-d (the forbidden GPU; config.PLACEMENTS of wm.sim_automate). Sums per GPU:
-#   GPU1 as above over units with d = 1 (max(D_u, G_u)) plus the measured GPU-1 memory of units with d = 0 (their
-#        graphics context: at most 50 MiB each)
+# learner keeps GPU 1). A unit's device d (the explicit option `qx_run --gpu d`, 0 or 1; without it 1, whatever the
+# environment holds: only online_worker.sh passes it, so no inherited variable can move a job to GPU 0; kept in
+# $QX_RUN_DIR/qx/<unit>.dev, exactly "0" or "1" plus a newline, while the scope is active; anything else or missing =
+# 1) is the GPU it computes on (CUDA_VISIBLE_DEVICES=d); the rule "GPU0" above holds for it on its other GPU 1-d (the
+# forbidden GPU; config.PLACEMENTS of wm.sim_automate). Sums per GPU (the same rule in qx_watch.py):
+#   GPU1 as above over units with d = 1 (max(D_u, G_u)); units with d = 0 count 0 there (their graphics context on
+#        GPU 1 is bounded per pid by the forbidden-GPU rule, a violation is refused / stopped by that rule)
 #   GPU0 sum over units with d = 0 of max(D_u, G_u) (G_u: their GPU-0 memory) + G_new <= 30 GB = 30e9 bytes
 #        (QX_CAP_GPU0_OURS_MIB); at a start on GPU 0: F0 - P0 - G_new >= 12 GB (F0 = GPU 0 memory.free, P0 = what our
 #        GPU-0 units declared but have not allocated yet); qx_watch.py stops our newest GPU-0 unit when the sum passes
@@ -40,17 +42,19 @@
 #   free memory MemAvailable - M_new >= 20 GB       [not for kind "watch"]
 #   kind "watch" (GPU GB 0) is checked against the RAM and CPU sums only: no GPU-0 / GPU-1 reading can refuse it (it
 #   is what stops a GPU-0 violation; r4-ops-N2)
-#   the caller's CUDA_VISIBLE_DEVICES is unset, empty or exactly 1
+#   the caller's CUDA_VISIBLE_DEVICES is unset, empty or exactly 1 (a job's own GPU comes from qx_run --gpu only)
 # Inputs are validated: MemoryMax ^[0-9]+[GM]$ (GiB / MiB, as systemd reads it), CPUQuota ^[0-9]+%$, GPU GB
 # ^[0-9]+$. A failing systemctl or nvidia-smi query refuses; it never counts as 0.
 #
 #   qx_check <kind> <MemoryMax e.g. 18G> <CPUQuota e.g. 400%> <GPU GB, 0 = no GPU> [device 0 / 1, default 1]
 #       0 when the start is allowed, else prints "refused: ..." and returns 1.
+#   qx_run [--gpu <0 / 1>] <kind> <name> <MemoryMax> <CPUQuota> <GPU GB> <command...>   (--gpu: header "Placement";
+#       an invalid device returns 2 at once, before the lock: an error of the caller, never retried)
 #   qx_run <kind> <name> <MemoryMax> <CPUQuota> <GPU GB> <command...>
 #       Takes the start lock (flock -w 600 $QX_RUN_DIR/qx.lock), waits until QX_START_GAP_S have passed since the
 #       last GPU start (GPU starts only), runs qx_check, records the declared GPU GB, starts the command in scope
 #       qingxin-<kind>-<name>-<unix time> (slice qingxin.slice, MemoryMax, MemorySwapMax=0, CPUQuota, --collect;
-#       CUDA_VISIBLE_DEVICES=$QX_JOB_GPU (default 1; 0 only for the online workers, header "Placement"; written to
+#       CUDA_VISIBLE_DEVICES=<--gpu device> (default 1; 0 only for the online workers, header "Placement"; written to
 #       qx/<unit>.dev) and CUDA_DEVICE_ORDER=PCI_BUS_ID for a GPU job, CUDA_VISIBLE_DEVICES empty for a CPU
 #       job; QX_GPU_GB=<GPU GB declared> for the job itself, which caps its own allocator at it, r4-data-05) and
 #       releases the lock only once the scope is active. Prints "unit <name>" first; if QX_UNIT_FILE is
@@ -161,7 +165,8 @@ qx_gpu_mib_of() {   # qx_gpu_mib_of "<pid list>" "<pid MiB table>" -> MiB sum
     ($1 in ours) { s += $2 } END { print s + 0 }' <<< "$2"
 }
 
-qx_unit_dev() {     # the GPU a unit computes on (its qx/<name>.dev, written by qx_run); missing or unreadable -> 1
+qx_unit_dev() {     # the GPU a unit computes on: its qx/<name>.dev (written by qx_run) is exactly "0" or "1" (one
+                    # trailing newline allowed, as in qx_watch.unit_dev); anything else or missing -> 1
   local f=$QX_RUN_DIR/qx/${1%.scope}.dev d=1
   [ -f "$f" ] && d=$(cat "$f")
   [[ $d =~ ^[01]$ ]] || d=1
@@ -180,7 +185,8 @@ qx_check() (        # a subshell: pipefail stays inside
   local kind=$1 mem=$2 cpu=$3 gpu_gb=$4 dev=${5:-1}
   [[ "$dev" =~ ^[01]$ ]] || { echo "refused: device '$dev' must be 0 or 1"; return 1; }
   if [ -n "${CUDA_VISIBLE_DEVICES:-}" ] && [ "${CUDA_VISIBLE_DEVICES}" != "1" ]; then
-    echo "refused: CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES} (GPU 1 only; GPU 0 is forbidden)"; return 1
+    echo "refused: the caller's CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES} (unset, empty or 1 only; a job's GPU" \
+         "is set by qx_run --gpu, header \"Placement\")"; return 1
   fi
   [[ "$kind" =~ ^[a-z0-9]+$ ]] || { echo "refused: kind '$kind' must be [a-z0-9]+"; return 1; }
   [[ "$mem" =~ ^[0-9]+[GM]$ ]] || { echo "refused: MemoryMax '$mem' must be <integer>G or <integer>M"; return 1; }
@@ -219,14 +225,15 @@ qx_check() (        # a subshell: pipefail stays inside
   # graphics context of <= 50 MiB per pid of ours, no compute context; per GPU our sum per unit as max(declared,
   # measured) for the units placed there (measured only for the others), and what is declared but not yet allocated
   # (pend) counts against that GPU's free memory
-  local uuid0 uuid1 tab0 tab1 tyt1 tab0m bad0 bad1 ours0=0 ours1=0 pend0=0 pend1=0 row pids meas0 meas1 decl d
+  local uuid0 uuid1 raw0 raw1 tab0 tab1 tyt1 tab0m bad0 bad1 ours0=0 ours1=0 pend0=0 pend1=0 row pids meas0 meas1 decl
   local pids_on0="" pids_on1="" free_mib new_mib
   uuid0=$(qx_gpu_uuid 0) && uuid1=$(qx_gpu_uuid 1) || { echo "refused: nvidia-smi --query-gpu failed"; return 1; }
   [ -n "$uuid0" ] && [ -n "$uuid1" ] || { echo "refused: GPU 0 / GPU 1 not found"; return 1; }
-  tab0=$(env -u CUDA_VISIBLE_DEVICES nvidia-smi -i "$uuid0" -q -d PIDS | qx_parse_pid_types) &&
-    tab1=$(qx_gpu_pid_mib "$uuid1") &&
-    tyt1=$(env -u CUDA_VISIBLE_DEVICES nvidia-smi -i "$uuid1" -q -d PIDS | qx_parse_pid_types) &&
-    tab0m=$(qx_gpu_pid_mib "$uuid0") || { echo "refused: nvidia-smi -q -d PIDS failed"; return 1; }
+  raw0=$(env -u CUDA_VISIBLE_DEVICES nvidia-smi -i "$uuid0" -q -d PIDS) &&
+    raw1=$(env -u CUDA_VISIBLE_DEVICES nvidia-smi -i "$uuid1" -q -d PIDS) ||
+    { echo "refused: nvidia-smi -q -d PIDS failed"; return 1; }          # each GPU's table read once
+  tab0=$(qx_parse_pid_types <<< "$raw0"); tab0m=$(qx_parse_pids <<< "$raw0")
+  tyt1=$(qx_parse_pid_types <<< "$raw1"); tab1=$(qx_parse_pids <<< "$raw1")
   for row in "${gpu_rows[@]}"; do
     u=${row%%|*}; pids=${row#*|}
     if [ "$(qx_unit_dev "$u")" = 0 ]; then pids_on0="$pids_on0 $pids"; else pids_on1="$pids_on1 $pids"; fi
@@ -238,9 +245,8 @@ qx_check() (        # a subshell: pipefail stays inside
   for row in "${gpu_rows[@]}"; do
     u=${row%%|*}; pids=${row#*|}
     meas1=$(qx_gpu_mib_of "$pids" "$tab1"); meas0=$(qx_gpu_mib_of "$pids" "$tab0m"); decl=$(qx_declared_mib "$u")
-    if [ "$(qx_unit_dev "$u")" = 0 ]; then
+    if [ "$(qx_unit_dev "$u")" = 0 ]; then          # its graphics on GPU 1: bounded by the rule above, not summed
       ours0=$(( ours0 + (meas0 > decl ? meas0 : decl) )); pend0=$(( pend0 + (decl > meas0 ? decl - meas0 : 0) ))
-      ours1=$(( ours1 + meas1 ))
     else
       ours1=$(( ours1 + (meas1 > decl ? meas1 : decl) )); pend1=$(( pend1 + (decl > meas1 ? decl - meas1 : 0) ))
     fi
@@ -302,19 +308,20 @@ qx_slice_caps() {  # the hard limits of our slice (a runtime drop-in of qingxin.
 }
 
 qx_run() {
+  local dev=1
+  if [ "${1:-}" = --gpu ]; then dev=${2:-}; shift 2; fi    # header "Placement": an option, never the environment
+  [[ "$dev" =~ ^[01]$ ]] || { echo "error: qx_run --gpu '$dev' must be 0 or 1"; return 2; }
   local kind=$1 name=$2 mem=$3 cpu=$4 gpu_gb=$5; shift 5
-  local lk msg unit dev=${QX_JOB_GPU:-1} cvd now last pid rc i f u m
-  [[ "$dev" =~ ^[01]$ ]] || { echo "refused: QX_JOB_GPU='$dev' must be 0 or 1"; return 99; }
-  cvd=$dev
+  local lk msg unit cvd=$dev now last pid rc i f u m
   mkdir -p "$QX_RUN_DIR/qx" || { echo "refused: $QX_RUN_DIR not writable"; return 99; }
   exec {lk}>>"$QX_RUN_DIR/qx.lock"
   if ! flock -w 600 "$lk"; then echo "refused: start lock busy for 600 s"; exec {lk}>&-; return 99; fi
-  for f in "$QX_RUN_DIR"/qx/*.gpu; do              # reservations of units that are gone (older than 5 min)
+  for f in "$QX_RUN_DIR"/qx/*.gpu "$QX_RUN_DIR"/qx/*.dev; do   # files of units that are gone (older than 5 min)
     [ -e "$f" ] || continue
-    u=$(basename "$f" .gpu)
+    u=$(basename "$f"); u=${u%.*}
     systemctl --user is-active --quiet "$u.scope" && continue   # the file holds the scope name without its suffix
     m=$(stat -c %Y "$f" 2>/dev/null) || continue               # removed meanwhile by its own qx_run
-    [ $(( $(date +%s) - m )) -lt 300 ] || rm -f "$f" "${f%.gpu}.dev"
+    [ $(( $(date +%s) - m )) -lt 300 ] || rm -f "$f"
   done
   if [[ "$gpu_gb" =~ ^[0-9]+$ ]] && [ "$gpu_gb" -gt 0 ]; then
     last=$(cat "$QX_RUN_DIR/.last_gpu_start" 2>/dev/null); [[ "$last" =~ ^[0-9]+$ ]] || last=0
@@ -345,12 +352,16 @@ qx_run() {
   [ "$gpu_gb" != "0" ] && date +%s > "$QX_RUN_DIR/.last_gpu_start"
   exec {lk}>&-
   wait $pid; rc=$?
-  rm -f "$QX_RUN_DIR/qx/$unit.gpu" "$QX_RUN_DIR/qx/$unit.dev"
+  # the scope can outlive its main process (children): its reservation and device stay while it is active, so that
+  # a child keeps its placement (B1 of 2026-11-29); the stale cleanup above removes them once it is inactive
+  for i in $(seq 1 60); do systemctl --user is-active --quiet "$unit.scope" || break; sleep 0.5; done
+  systemctl --user is-active --quiet "$unit.scope" || rm -f "$QX_RUN_DIR/qx/$unit.gpu" "$QX_RUN_DIR/qx/$unit.dev"
   return $rc
 }
 
 qx_run_retry() {   # qx_run, retried every 60 s on exit 99 (a caps refusal) for up to QX_RETRY_MAX_S (header)
-  local max=${QX_RETRY_MAX_S:-3600} t0 rc waited msg
+  local max=${QX_RETRY_MAX_S:-3600} t0 rc waited msg nm=$2
+  [ "${1:-}" = --gpu ] && nm=${4:-}                       # qx_run [--gpu d] kind name ...
   [[ "$max" =~ ^[0-9]+$ ]] || { echo "refused: QX_RETRY_MAX_S=$max is not a whole number of seconds"; return 99; }
   t0=$(date +%s)
   while true; do
@@ -358,11 +369,11 @@ qx_run_retry() {   # qx_run, retried every 60 s on exit 99 (a caps refusal) for 
     [ $rc -eq 99 ] || return $rc
     waited=$(( $(date +%s) - t0 ))
     if [ $waited -ge "$max" ]; then
-      msg="caps refused $2 (exit 99) for ${waited} s; giving up (QX_RETRY_MAX_S=${max})"
+      msg="caps refused $nm (exit 99) for ${waited} s; giving up (QX_RETRY_MAX_S=${max})"
       echo "$msg"; echo "$msg" >&2
       return 99
     fi
-    msg="caps refused $2 (exit 99); retry in 60 s ($(date '+%F %T'), ${waited} s of QX_RETRY_MAX_S=${max} used)"
+    msg="caps refused $nm (exit 99); retry in 60 s ($(date '+%F %T'), ${waited} s of QX_RETRY_MAX_S=${max} used)"
     echo "$msg"; echo "$msg" >&2
     sleep 60
   done
@@ -382,7 +393,7 @@ qx_budget() {      # our units: MemoryMax, CPUQuota, device, declared / measured
     printf '%-64s %14s %6s %3s %11s %11s %11s\n' "$u" "$m" "$c" "$d" "$decl" "$meas" "$meas0"
     [[ $m =~ ^[0-9]+$ ]] && sm=$(( sm + m ))
     sc=$(( sc + c ))
-    if [ "$d" = 0 ]; then sg0=$(( sg0 + (meas0 > decl ? meas0 : decl) )); sg=$(( sg + meas ))
+    if [ "$d" = 0 ]; then sg0=$(( sg0 + (meas0 > decl ? meas0 : decl) ))      # GPU 1: not summed (header)
     else sg=$(( sg + (meas > decl ? meas : decl) )); fi
   done
   echo "sum: MemoryMax $sm B of $QX_CAP_MEM_BYTES; CPUQuota $sc % of $QX_CAP_CPU_PCT; GPU-1 $sg MiB of $QX_CAP_GPU_OURS_MIB;" \

@@ -53,6 +53,7 @@ import json
 import os
 import shutil
 import signal
+import importlib.util
 import subprocess
 import sys
 import tempfile
@@ -965,10 +966,29 @@ def test_heartbeat_watch(tmp: Path):
     assert [a[2] for a in acts] == ["gpu0_unreadable"], "GPU-1 table not read: an alert, no stop"
     assert first(QW.decide_units(u0, 0.0, big, {20: {"types": ["G"], "mib": 51}, **g0big}, {}, None, {}, 60000)) == \
         ("qingxin-train-b-2.scope", "gpu0"), "a GPU-1 unit keeps the GPU-0 rule"
-    u0b = [{**u0[0], "declared_mib": 29000}] + us                        # 29000 MiB > 28610 (30 GB) on GPU 0
+    # the GPU-0 unit is the OLDEST here (since 0): the newest stoppable unit is a GPU-1 unit, so these stops test the
+    # "units placed on GPU 0 only" filter
+    old0 = [{**u0[0], "since": 0}] + us
+    u0b = [{**old0[0], "declared_mib": 29000}] + us                      # 29000 MiB > 28610 (30 GB) on GPU 0
     assert first(QW.decide_units(u0b, 0.0, big, g0big, {}, None, {}, 60000)) == ("qingxin-collect-g-5.scope", "gpu0_sum")
-    assert first(QW.decide_units(u0, 0.0, big, g0big, {}, None, {}, 5000)) == ("qingxin-collect-g-5.scope", "gpu0_free")
-    assert QW.decide_units(u0, 0.0, big, {}, {}, None, {}, 5000) == [], "no GPU-0 memory measured: nothing to free"
+    assert first(QW.decide_units(old0, 0.0, big, g0big, {}, None, {}, 5000)) == ("qingxin-collect-g-5.scope", "gpu0_free")
+    assert QW.decide_units(old0, 0.0, big, {}, {}, None, {}, 5000) == [], "no GPU-0 memory measured: nothing to free"
+    # B3: the graphics of GPU-0 units on GPU 1 is not summed there (caps.sh qx_check has the same rule): a learner
+    # declared at 68660 MiB next to five GPU-0 workers with 8 MiB each is not stopped
+    tr = [{"name": "qingxin-train-t-1.scope", "kind": "train", "pids": [60], "since": 1, "declared_mib": 68660}]
+    w5 = [{"name": f"qingxin-collect-w-{i}.scope", "kind": "collect", "pids": [70 + i], "since": 2 + i,
+           "declared_mib": 4768, "dev": 0} for i in range(5)]
+    g1rows = {70 + i: {"types": ["G"], "mib": 8} for i in range(5)}
+    assert QW.decide_units(tr + w5, 0.0, big, {70 + i: {"types": ["C+G"], "mib": 3000} for i in range(5)},
+                           {60: 60000, **{70 + i: 8 for i in range(5)}}, 30000, g1rows, 60000) == [], "learner kept"
+    # B5: one unreadable GPU table disables only its rules; memory pressure still stops
+    assert first(QW.decide_units(old0, 31.0, big, {}, {}, None, None, None, gpu1_read=False, gpu0_read=False)) == \
+        ("qingxin-train-b-2.scope", "memory")
+    acts = QW.decide_units(us, 0.0, big, {}, {10: 69000}, None, {}, None, gpu1_read=False)
+    assert acts == [], ("GPU 1 unreadable: no GPU-1 sum stop", acts)
+    acts = QW.decide_units(u0b, 0.0, big, {}, {}, None, {}, 60000, gpu0_read=False)
+    assert [a[2] for a in acts] == ["gpu0_unreadable"] * 3, ("GPU 0 unreadable: an alert per GPU-1 unit, no GPU-0 "
+                                                             "stop although its sum is over 30 GB", acts)
     assert first(QW.decide_units(u0, 0.0, big, g0big, {50: 8, 10: 6000}, 5000, {50: {"types": ["G"], "mib": 8}}, 60000)) \
         == ("qingxin-collect-a-1.scope", "gpu_free"), "GPU-1 free: the GPU-1 holder is stopped, not the GPU-0 unit"
     assert first(QW.decide_units(u0, 0.0, big, g0big, {50: 8, 10: 69000}, None, {50: {"types": ["G"], "mib": 8}}, 60000)) \
@@ -977,6 +997,9 @@ def test_heartbeat_watch(tmp: Path):
     d.mkdir(parents=True, exist_ok=True)
     (d / "qingxin-collect-g-5.dev").write_text("0\n")
     assert QW.unit_dev("qingxin-collect-g-5.scope") == 0 and QW.unit_dev("qingxin-collect-none-9.scope") == 1
+    for txt, want in (("0", 0), ("0\n", 0), ("1\n", 1), ("x\n", 1), (" 0\n", 1), ("0 \n", 1), ("", 1)):
+        (d / "qingxin-collect-v-1.dev").write_text(txt)       # the same table runs through caps.sh qx_unit_dev (test 8)
+        assert QW.unit_dev("qingxin-collect-v-1.scope") == want, (txt, want)
     tab = PIDS_TEXT
     assert QW.parse_pid_table(tab) == CO.parse_pid_table(tab) == {1374517: 643, 4242: 7000}
     assert QW.parse_pid_rows(tab) == {1374517: {"types": ["G"], "mib": 643}, 4242: {"types": ["C", "G"], "mib": 7000}}
@@ -999,7 +1022,7 @@ def test_heartbeat_watch(tmp: Path):
     finally:
         QW.units, QW.check_heartbeats, QW.CGROOT = old
     alerts = (QW.RUN_DIR / "ALERT").read_text()
-    assert "a reading failed" in alerts and "heartbeat check of" in alerts, alerts
+    assert "reading memory pressure failed" in alerts and "heartbeat check of" in alerts, alerts
     assert QW.wanted_recently(time.time()) is False
     (QW.RUN_DIR / "watch" / "wanted").touch()
     assert QW.wanted_recently(time.time()) is True
@@ -1025,11 +1048,12 @@ PIDS_TEXT = """GPU 00000000:AC:00.0
 
 # ------------------------------------------------------------------------------------------------------------- 8
 def fake_tools(tmp: Path, units="", gpu0="", fail="", free=60000, declared=None, gpu1=None, free0=None,
-               devs=None) -> Path:
+               devs=None, pids=None) -> Path:
     """Fake systemctl / nvidia-smi on PATH; fake /proc and cgroup files. gpu0: "pid type MiB" per line (GPU 0 table);
     declared: {unit: GPU GB} reservation files; gpu1: "pid type MiB" rows of GPU 1 (None: pid 777 with 9000 MiB and
     no type line, as before); free / free0: memory.free of GPU 1 / GPU 0 (free0 None = free); devs: {unit: 0 / 1}
-    placement files qx/<unit>.dev (2026-11-29)."""
+    placement files qx/<unit>.dev (2026-11-29); pids: {unit: "pid pid"} (default "777 888" for every unit). systemctl
+    is-active succeeds while <tmp>/active exists; systemd-run runs the command after its "env" (a scope stand-in)."""
     b = tmp / "bin"
     b.mkdir(exist_ok=True)
     (tmp / "units").write_text(units)
@@ -1040,9 +1064,13 @@ case "$*" in
   *MemoryMax*) echo 60000000000 ;;
   *CPUQuotaPerSecUSec*) echo 5s ;;
   *ControlGroup*) echo /fake/${{@: -1}} ;;
-  *is-active*) exit 1 ;;
+  *is-active*) [ -e {tmp}/active ] ;;
   *) exit 0 ;;
 esac
+""")
+    (b / "systemd-run").write_text("""#!/bin/bash
+while [ $# -gt 0 ] && [ "$1" != env ]; do shift; done
+exec "$@"
 """)
     g0 = "".join(f"        Process ID : {r.split()[0]}\n            Type : {r.split()[1]}\n"
                  f"            Used GPU Memory : {r.split()[2]}{'' if r.split()[2] == 'N/A' else ' MiB'}\n"
@@ -1080,7 +1108,7 @@ esac
     for u in units.split():
         d = tmp / "cg" / "fake" / u
         d.mkdir(parents=True, exist_ok=True)
-        (d / "cgroup.procs").write_text("777\n888\n")
+        (d / "cgroup.procs").write_text("\n".join((pids or {}).get(u.removesuffix(".scope"), "777 888").split()) + "\n")
     return b
 
 
@@ -1145,6 +1173,114 @@ def test_caps(tmp: Path):
     r = caps(t("q8"), "cl_static_budget 7 11G 400% 5 0 || echo no0; cl_static_budget 5 11G 400% 5 0 && echo ok0; "
                       "cl_static_budget 7 11G 400% 5 && echo ok1")
     assert "no0" in r.stdout and "ok0" in r.stdout and "ok1" in r.stdout and "30 GB on GPU 0" in r.stdout, r.stdout
+    # two units with their own pids, one per GPU: what each declared counts on its own GPU only (B4)
+    uAB = "qingxin-train-a-1.scope\nqingxin-collect-b-2.scope\n"
+    pAB, dAB = {"qingxin-train-a-1": "101", "qingxin-collect-b-2": "201"}, {"qingxin-collect-b-2": 0}
+    kw = dict(units=uAB, pids=pAB, devs=dAB, gpu1="101 C 50000\n201 G 8")
+    r = caps(t("m1"), "qx_check collect 4G 500% 10 1", declared={"qingxin-train-a-1": 60, "qingxin-collect-b-2": 25},
+             gpu0="201 C 3000", **kw)
+    assert r.returncode == 0, ("GPU 1: 60 + 10 GB fit; the GPU-0 unit's 25 GB do not count there", r.stdout)
+    r = caps(t("m2"), "qx_check collect 4G 500% 4 0", declared={"qingxin-train-a-1": 60, "qingxin-collect-b-2": 25},
+             gpu0="201 C 3000", **kw)
+    assert r.returncode == 0, ("GPU 0: 25 + 4 GB fit; the learner's 60 GB do not count there", r.stdout)
+    r = caps(t("m3"), "qx_check collect 4G 500% 6 0", declared={"qingxin-train-a-1": 60, "qingxin-collect-b-2": 25},
+             gpu0="201 C 3000", **kw)
+    assert r.returncode == 1 and "30 GB" in r.stdout, r.stdout
+    r = caps(t("m4"), "qx_check collect 4G 500% 5 0", declared={"qingxin-collect-b-2": 20}, gpu0="", free0=35000, **kw)
+    assert r.returncode == 1 and "GPU 0 has 35000 MiB free, 19073 MiB" in r.stdout, ("pend0 alone", r.stdout)
+    r = caps(t("m5"), "qx_check collect 4G 500% 5 1", declared={"qingxin-collect-b-2": 20}, gpu0="", free0=35000, **kw)
+    assert r.returncode == 0, ("GPU 0's pending memory does not count on GPU 1", r.stdout)
+    r = caps(t("m6"), "qx_check collect 4G 500% 4 0", gpu0="201 C 3000\n101 C 100", **kw)
+    assert r.returncode == 1 and "our PIDs on GPU 0" in r.stdout, ("the learner computing on GPU 0 next to a GPU-0 worker",
+                                                                     r.stdout)
+    r = caps(t("m7"), "qx_check collect 4G 500% 4 0", gpu0="201 C 3000", **kw)
+    assert r.returncode == 0, r.stdout
+    # caps.sh qx_unit_dev reads .dev as qx_watch.unit_dev does (the same table there)
+    d = t("m8")
+    fake_tools(d)
+    (d / "run" / "qx").mkdir(parents=True)
+    got = []
+    for txt in ("0", "0\n", "1\n", "x\n", " 0\n", "0 \n", ""):
+        (d / "run" / "qx" / "qingxin-collect-v-1.dev").write_text(txt)
+        got.append(caps(d, "qx_unit_dev qingxin-collect-v-1.scope").stdout.strip())
+    assert got == ["0", "0", "1", "1", "1", "1", "1"], got
+    # qx_run --gpu: CUDA_VISIBLE_DEVICES of the job, .dev written; removed after the scope ends, kept while it is active
+    d = t("r1")
+    r = caps(d, f"qx_run --gpu 0 collect j1 4G 100% 5 bash -c 'echo CVD=$CUDA_VISIBLE_DEVICES; cat {d}/run/qx/*.dev'; "
+                "echo rc=$?; ls " + str(d / "run" / "qx"))
+    assert "CVD=0" in r.stdout and "\n0\n" in r.stdout and "rc=0" in r.stdout and ".dev" not in r.stdout.split("rc=0")[1], \
+        (r.stdout, r.stderr)
+    d = t("r2")
+    r = caps(d, f"qx_run collect j2 4G 100% 5 bash -c 'echo CVD=$CUDA_VISIBLE_DEVICES'", env_extra={"QX_JOB_GPU": "0"})
+    assert "CVD=1" in r.stdout, ("the environment cannot move a job to GPU 0", r.stdout)
+    d = t("r3")
+    fake_tools(d)
+    (d / "active").touch()                                                   # the scope outlives the main process
+    r = caps(d, "qx_run --gpu 0 collect j3 4G 100% 5 true; echo rc=$?; ls " + str(d / "run" / "qx"))
+    assert "rc=0" in r.stdout and ".dev" in r.stdout and ".gpu" in r.stdout, ("kept while active", r.stdout, r.stderr)
+    (d / "active").unlink()
+    old = time.time() - 600
+    for f in (d / "run" / "qx").iterdir():
+        os.utime(f, (old, old))
+    (d / "run" / ".last_gpu_start").unlink(missing_ok=True)
+    r = caps(d, "qx_run collect j4 4G 100% 0 true; ls " + str(d / "run" / "qx"))
+    assert ".dev" not in r.stdout and ".gpu" not in r.stdout, ("stale cleanup once inactive", r.stdout)
+    r = caps(t("r4"), "qx_run --gpu 2 collect j5 4G 100% 5 true; echo rc=$?")
+    assert "rc=2" in r.stdout and "must be 0 or 1" in r.stdout, r.stdout
+    r = caps(t("r5"), "qx_run_retry --gpu 2 collect j6 4G 100% 5 true; echo rc=$?")
+    assert "rc=2" in r.stdout and "retry" not in r.stdout, ("an invalid device is not retried", r.stdout)
+    # QX_WORKER_GPU (A6): validated by online_automate.sh and online_worker.sh; 0 refused on the AutoDL backend
+    env0 = {k: v for k, v in os.environ.items() if k not in ("QX_WORKER_GPU", "QX_AUTODL", "CUDA_VISIBLE_DEVICES")}
+    r = subprocess.run(["bash", str(WM / "scripts/automate/online_automate.sh")] + ["x"] * 11, capture_output=True,
+                       text=True, env={**env0, "QX_WORKER_GPU": "2"})
+    assert r.returncode == 1 and "QX_WORKER_GPU='2' must be 0 or 1" in r.stdout, (r.stdout, r.stderr)
+    for extra, want in (({"QX_WORKER_GPU": "2"}, "must be 0 or 1"), ({"QX_WORKER_GPU": "0", "QX_AUTODL": "1"}, "rs2 only")):
+        job = t("wk" + str(abs(hash(want))))
+        subprocess.run(["bash", str(WM / "scripts/automate/online_worker.sh"), str(WM), str(job / "none.env"), str(job),
+                        "0", "1", "4G", "100%", "5"], capture_output=True, text=True, env={**env0, **extra}, timeout=60)
+        end = (job / "logs" / "w0.end").read_text()
+        assert want in end and "ALERT" not in end, (extra, end)
+        assert want in (job / "logs" / "ALERT").read_text()
+    # round_code_check.py (A1): every file that differs between the pool code and the learner's must be allowlisted
+    # with exactly its (learner sha256, pool sha256)
+    import hashlib
+    rc_py = WM / "scripts/automate/round_code_check.py"
+    lt, pt = t("rcl"), t("rcp")
+    for root, extra_txt in ((lt, "old"), (pt, "new")):
+        (root / "src/wm/tdmpc").mkdir(parents=True)
+        (root / "src/wm/tdmpc/model.py").write_text("same\n")
+        (root / "src/wm/online").mkdir(parents=True)
+        (root / "src/wm/online/a.py").write_text(extra_txt + "\n")
+        (root / "src/wm/online/__pycache__").mkdir()
+        (root / "src/wm/online/__pycache__/a.cpython-311.pyc").write_text(extra_txt)
+        (root / "scripts/online").mkdir(parents=True)
+        (root / "scripts/online/run_wm320_automate.py").write_text("same\n")
+    (pt / "src/wm/online/b.py").write_text("added\n")
+    h = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()  # noqa: E731
+    row_a = f"src/wm/online/a.py {h(lt / 'src/wm/online/a.py')} {h(pt / 'src/wm/online/a.py')}"
+    row_b = f"src/wm/online/b.py - {h(pt / 'src/wm/online/b.py')}"
+    chk = lambda table: subprocess.run([sys.executable, "-I", str(rc_py), str(pt), str(lt)], input=table,  # noqa: E731
+                                       capture_output=True, text=True)
+    r = chk(f"# comment\n{row_a}\n{row_b}\n")
+    assert r.returncode == 0 and "OK: 2 differing" in r.stdout and "src/wm sha256: pool" in r.stdout, r.stdout + r.stderr
+    r = chk(row_a + "\n")
+    assert r.returncode == 1 and "NOT ALLOWED src/wm/online/b.py" in r.stdout, r.stdout
+    r = chk(row_a.replace(h(pt / "src/wm/online/a.py"), "0" * 64) + "\n" + row_b + "\n")
+    assert r.returncode == 1 and "NOT ALLOWED src/wm/online/a.py" in r.stdout, ("a pinned sha256 that differs", r.stdout)
+    (pt / "src/wm/tdmpc/model.py").write_text("changed\n")
+    r = chk(f"{row_a}\n{row_b}\n")
+    assert r.returncode == 1 and "NOT ALLOWED src/wm/tdmpc/model.py" in r.stdout, ("the model changed", r.stdout)
+    (pt / "src/wm/tdmpc/model.py").write_text("same\n")
+    (pt / "scripts/online/run_wm320_automate.py").write_text("other\n")
+    assert chk(f"{row_a}\n{row_b}\n").returncode == 1, "the round scripts are compared too"
+    # the allowlist written into online_automate.sh parses and names only compared files
+    tab = (WM / "scripts/automate/online_automate.sh").read_text().split("<<'ALLOW'\n", 1)[1].split("\nALLOW\n", 1)[0]
+    spec = importlib.util.spec_from_file_location("round_code_check", rc_py)
+    RCC = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(RCC)
+    allow = RCC.parse_allow(tab)
+    assert allow and all(p.startswith("src/wm/") or p in RCC.ROUND_SCRIPTS for p in allow), sorted(allow)
+    assert not any(p.startswith("src/wm/tdmpc/") for p in allow), "the model, its labels and data never differ"
     # the watcher may start under memory pressure / low MemAvailable (256M); others may not
     d = t("w")
     fake_tools(d)
@@ -1207,9 +1343,12 @@ def test_caps(tmp: Path):
     for k, val, key in (("WM_AUTOMATE_SOCKET_DRAW", "per_grasp", "socket_draw"), ("WM_KIT_GPU", "0", "kit_gpu")):
         r = caps(d, f"rm -f {d}/sw2.env; cl_write_switches {d}/sw2.env {WM}; echo rc=$?; ls {d}/sw2.env",
                  env_extra={k: val})
-        out = r.stderr + r.stdout                 # WM_KIT_GPU=0 with the default forbidden GPU 0: refused at import
-        assert "rc=1" in r.stdout and ("not approved" in out or "placement pair" in out) and \
-            (key in out or k in out) and "No such file" in r.stderr, (k, r.stdout, r.stderr)
+        out = r.stderr + r.stdout
+        assert "rc=1" in r.stdout and "No such file" in r.stderr, (k, r.stdout, r.stderr)
+        if k == "WM_KIT_GPU":                     # with the code's forbidden GPU 0 the pair (0, 0) is refused at import
+            assert "placement pair" in out and "WM_KIT_GPU=0, WM_FORBIDDEN_GPU=0" in out, (k, out)
+        else:
+            assert "not approved" in out and key in out, (k, out)
     # the old start box ("entrance", diagnostics only since 2026-11-23) exported by the launching shell: refused, even
     # with WM_AUTOMATE_DIAGNOSTIC=1 there (cl_write_switches drops it)
     r = caps(d, f"rm -f {d}/sw2.env; cl_write_switches {d}/sw2.env {WM}; echo rc=$?; ls {d}/sw2.env",

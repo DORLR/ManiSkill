@@ -189,7 +189,9 @@ def cap_gpu_memory(dev: torch.device, automate: bool, ddp: bool) -> float | None
     job never allocates beyond its declaration (the watcher only reacts after GPU 1 is over budget). AutoMate data on
     CUDA refuses to run without QX_GPU_GB unless WM_DEDICATED_GPUS=1 (a machine whose GPUs nobody else uses,
     e.g. AutoDL: no cap, also under torchrun); ManiSkill runs without it are unchanged (no cap). QX_GPU_GB is one GPU's
-    budget: refused with several processes (torchrun). -> the cap in GB, or None."""
+    budget: refused with several processes (torchrun). On rs2 (no WM_DEDICATED_GPUS=1, no /root/autodl-tmp) an AutoMate
+    run on CUDA must see exactly GPU 1 (CUDA_VISIBLE_DEVICES=1: the learner's GPU; GPU 0 holds the online workers and
+    other users' jobs, caps.sh header "Placement", 2026-11-29). -> the cap in GB, or None."""
     v = os.environ.get("QX_GPU_GB")
     if dev.type != "cuda":
         return None
@@ -208,6 +210,12 @@ def cap_gpu_memory(dev: torch.device, automate: bool, ddp: bool) -> float | None
     cap = gb - GPU_CONTEXT_GB
     if not cap > 0:
         raise SystemExit(f"QX_GPU_GB={v}: nothing left after {GPU_CONTEXT_GB} GB for the CUDA context")
+    # rs2 (the capped launcher set QX_GPU_GB; not AutoDL, not WM_DEDICATED_GPUS): the learner's GPU is GPU 1 only
+    # (os.path.exists: /root is not readable on rs2)
+    if automate and os.environ.get("WM_DEDICATED_GPUS") != "1" and not os.path.exists("/root/autodl-tmp") \
+            and os.environ.get("CUDA_VISIBLE_DEVICES") != "1":
+        raise SystemExit(f"rs2: AutoMate training runs on GPU 1 only (CUDA_VISIBLE_DEVICES=1, set by caps.sh qx_run "
+                         f"without --gpu); found CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')!r}")
     total = torch.cuda.get_device_properties(dev).total_memory
     torch.cuda.set_per_process_memory_fraction(min(1.0, cap * 1e9 / total), dev)
     return cap

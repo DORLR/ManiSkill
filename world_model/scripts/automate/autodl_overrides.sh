@@ -7,7 +7,9 @@
 #     while it runs (qx_unit_active, qx_units read it); no per-unit MemoryMax / CPUQuota (the container's own limits
 #     apply: 124 GiB, 32 CPUs); the declared sizes are still recorded and summed (qx_budget).
 #   - GPU jobs see one GPU: CUDA_VISIBLE_DEVICES=$QX_WORKER_GPU (default 1, as on rs2, so the collection switches
-#     kit_gpu 1 / forbidden_gpu 0 stay those of plan.json); the learner runs on GPU 0 (train_autodl.sh).
+#     kit_gpu 1 / forbidden_gpu 0 stay those of plan.json); the learner runs on GPU 0 (train_autodl.sh). The rs2
+#     placement "gpu0" of 2026-11-29 (caps.sh header "Placement") does not exist here: qx_run --gpu accepts 1 only
+#     (any other value returns 2 with a message), and QX_WORKER_GPU must be 1 (online_automate.sh refuses 0 here).
 #   - qx_check: the worker GPU keeps >= 1 GiB free after the new declaration; the container keeps >= 8 GB free memory
 #     after the new MemoryMax. No GPU-0 or co-tenant rules (nobody else is here).
 #   - the watcher is autodl_watch.py: only rule 4 of qx_watch.py (heartbeat hang -> mark the claim, write .hung, kill
@@ -88,6 +90,10 @@ qx_check() (
 )
 
 qx_run() {
+  if [ "${1:-}" = --gpu ]; then                              # caps.sh's option; the rs2 placement "gpu0" is not here
+    [ "${2:-}" = 1 ] || { echo "error: qx_run --gpu '${2:-}': the GPU-0 placement exists on rs2 only (AutoDL: GPU 1)"; return 2; }
+    shift 2
+  fi
   local kind=$1 name=$2 mem=$3 cpu=$4 gpu_gb=$5; shift 5
   local lk msg unit cvd=$QX_WORKER_GPU now last pid rc
   mkdir -p "$QX_RUN_DIR/qx" "$QX_RUN_DIR/units" || { echo "refused: $QX_RUN_DIR not writable"; return 99; }

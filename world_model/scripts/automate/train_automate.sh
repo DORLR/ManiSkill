@@ -39,6 +39,8 @@ if [ "${1:-}" = "--inside" ]; then                       # the tmux side, from t
     echo "PYTHONPATH=$PYTHONPATH HF_HOME=$HF_HOME TORCH_HOME=$TORCH_HOME"; } > "$log"
   cd "$W"
   ufile=$RUN/logs/train_unit_$(date +%s)
+  # no --gpu: the learner is on GPU 1 whatever the environment holds (caps.sh header "Placement"; train_wm320 refuses
+  # another CUDA_VISIBLE_DEVICES on rs2)
   QX_UNIT_FILE=$ufile qx_run_retry train "$(basename "$RUN")" "$MEM" "$CPU" "$GPU" "$CL_PY" -u "$SCRIPT" "$@" >> "$log" 2>&1
   rc=$?
   echo "exit $rc $(date)" >> "$log"

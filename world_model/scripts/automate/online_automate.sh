@@ -1,5 +1,6 @@
 #!/bin/bash
-# Online rounds of the 320 px world model on AutoMate (rs2, GPU 1 only), next to its learner, as
+# Online rounds of the 320 px world model on AutoMate (rs2; the learner on GPU 1, the round workers on QX_WORKER_GPU,
+# item 4), next to its learner, as
 # scripts/pipelines/online320.sh does for ManiSkill (the user's decision 10 of 2026-11-25):
 #   bash online_automate.sh <learner run dir> <learner out> <pool> <grasps collection> <workers> <torch MiB> \
 #        <MemoryMax> <CPUQuota> <GPU GB> <last round> <min_step> [starts=3]
@@ -9,18 +10,21 @@
 # the rounds collect on its training grasps, the tests use its selection grasps. Resources per worker are the caller's
 # (no defaults; from the smoke T7: MemoryMax >= the measured scope peak, GPU GB >= Kit's measured GPU-1 peak +
 # <torch MiB> + 1 GB); every start is checked against the live sums of all our units, the learner's included
-# (caps.sh: 180 GB / 4800 % / 72 GB of GPU 1 since 2026-11-25, the user's plan B; before 125 GB / 3200 % / 48 GB). If the planned workers do not fit beside the learner, the starts wait
+# (caps.sh: 180 GB / 4800 % / 72 GB of GPU 1 since 2026-11-25, the user's plan B; before 125 GB / 3200 % / 48 GB; 30 GB
+# of GPU 0 for workers placed there since 2026-11-29). If the planned workers do not fit beside the learner, the starts wait
 # (caps refusals, ALERT after 30 min): show the numbers to the user, never shrink silently.
 # 1. Code: the rounds run with the learner's frozen code <learner run dir>/code (unchanged since train_automate.sh froze
 #    it: cl_code_hash = <learner run dir>/code.sha256) when every file the rounds call (ROUND_FILES: the online
 #    scripts, run_wm320_attempts.py, eval_policy320.py, online_job.sh / online_worker.sh / online_automate.sh, caps.sh,
 #    collect_lib.sh, qx_watch.py) exists there with the same sha256 as in this script's world_model tree; otherwise
 #    (a file missing or different, each named in the log) this tree is frozen to <pool>/code (cl_freeze_code; a
-#    restart must find it unchanged) and the rounds are refused unless its src/wm/tdmpc (the model, its labels and
-#    data: what the learner trains) has the same hash as the learner's code's src/wm/tdmpc. Before 2026-11-29 the whole
-#    src/wm had to be equal; relaxed so that a running learner (started from b313334) keeps running while the round
-#    code gains the GPU placement of the workers (QX_WORKER_GPU, src/wm/sim_automate/config.py, src/wm/online); both
-#    src/wm hashes and every other differing file under src/wm are written to the log. A pool whose <pool>/code exists from an earlier start keeps it (a restart does not switch code). job.json and every grasp result record the code (tree hash, physics code identity).
+#    restart must find it unchanged) and the rounds are refused unless every file that differs between it and the
+#    learner's code (all of src/wm, scripts/online/run_wm320_attempts.py, run_wm320_automate.py and
+#    scripts/eval/eval_policy320.py) is in the allowlist ROUND_CODE_ALLOW below, pinned by (path, learner sha256, pool
+#    sha256) (round_code_check.py; both src/wm hashes and every differing file are logged). Before 2026-11-29 the whole
+#    src/wm had to be equal; the allowlist lets a running learner (started from b313334) keep running while the round
+#    code gains the GPU placement of the workers (item 4): it holds exactly the files that differ between b313334 and
+#    the commit that wrote it, nothing that changes the model, its labels or data. A pool whose <pool>/code exists from an earlier start keeps it (a restart does not switch code). job.json and every grasp result record the code (tree hash, physics code identity).
 #    Switches: the grasps collection's frozen <collection>/inputs/switches.env (no new switches file; prepare refuses
 #    switches or a physics device other than plan.json's); assets: the collection's frozen inputs (online_job.sh).
 # 2. Round R = 1..<last round>; finished parts are skipped, so a restart resumes. Before collecting round R, waits (as
@@ -54,11 +58,13 @@ LRUN=$(readlink -f "$1"); LOUT=$(readlink -f "$2"); P=$(readlink -m "$3"); GR=$(
 workers=$5; tmib=$6; MEM=$7; CPU=$8; GPU=$9; r1=${10}; min_step=${11}; starts=${12:-3}
 QX_WORKER_GPU=${QX_WORKER_GPU:-1}
 [[ "$QX_WORKER_GPU" =~ ^[01]$ ]] || { echo "refused: QX_WORKER_GPU='$QX_WORKER_GPU' must be 0 or 1"; exit 1; }
-export QX_WORKER_GPU
 att_extra=(${ATT_EXTRA:-}); act_extra=(${ACT_EXTRA:-})
 LIVE=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 source "$LIVE/scripts/automate/caps.sh"
 source "$LIVE/scripts/automate/collect_lib.sh"
+[ -n "${QX_AUTODL:-}" ] && [ "$QX_WORKER_GPU" = 0 ] &&
+  { echo "refused: QX_WORKER_GPU=0: the GPU-0 placement exists on rs2 only (AutoDL: the workers' GPU is 1)"; exit 1; }
+export QX_WORKER_GPU
 for v in "$workers" "$tmib" "$GPU" "$r1" "$min_step" "$starts"; do [[ "$v" =~ ^[0-9]+$ ]] || { echo "not a whole number: $v"; exit 1; }; done
 [ "$r1" -ge 1 ] && [ "$workers" -ge 1 ] || { echo "need at least one round and one worker"; exit 1; }
 [ $(( GPU * 1000000000 )) -ge $(( tmib * 1048576 + 1000000000 )) ] ||
@@ -70,12 +76,24 @@ cl_static_budget "$workers" "$MEM" "$CPU" "$GPU" "$QX_WORKER_GPU" || exit 1
 mkdir -p "$P/logs"
 LOG=$P/logs/online.log
 olog() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
+# header 1: the files that may differ between the learner's code (b313334) and the round code, pinned by
+# (path, learner sha256, pool sha256); "-" = missing on that side. Exactly the files that differ between b313334 and
+# the commit that wrote this table.
+ROUND_CODE_ALLOW=$(cat <<'ALLOW'
+# path  learner sha256 (b313334)  pool sha256 (this commit)
+scripts/online/run_wm320_automate.py 5db13c163511731594bb5456a3d362261f9d2d9c87a1d4463701699b32b5417a 339ed5ed91b696694e43c0e0c24e71d8d2599677c82aaae2986b46429ee4d0a4
+src/wm/online/automate320.py fb1711177492d2450c001fc1980b784d3da5c86d7d07464b588459e624832dbe c2c3d965147ba1996c28c85d914244ecb43efca2ce66d38d889399bd300cb6bc
+src/wm/sim_automate/app.py a0b454ca5c8b8f3cb26ea3eb66db1cbb15ac8512fcc5d1d97a75d88953bf270f f0e30f3e23fbc5eecb16ea2dd96381ced8830847a19807c892ecfa4b508a920b
+src/wm/sim_automate/config.py 26fc57d29334f1eb0b8d0ad295ddbda9dd4552613511d067a4ba586b1a29d9da 702c32a0231614494570a32ce63402337b832e4c6ff8f1e5edb18dd54b99c799
+ALLOW
+)
 LCODE=$LRUN/code
 [ -f "$LRUN/code.sha256" ] && [ "$(cl_code_hash "$LCODE")" = "$(cat "$LRUN/code.sha256")" ] ||
   { olog "refused: the learner's frozen code $LCODE is missing or changed since it was frozen"; exit 1; }
 ROUND_FILES="scripts/online/run_wm320_automate.py scripts/online/run_wm320_attempts.py scripts/eval/eval_policy320.py
 scripts/automate/online_job.sh scripts/automate/online_worker.sh scripts/automate/online_automate.sh
-scripts/automate/caps.sh scripts/automate/collect_lib.sh scripts/automate/qx_watch.py scripts/automate/autodl_overrides.sh scripts/automate/autodl_watch.py"
+scripts/automate/caps.sh scripts/automate/collect_lib.sh scripts/automate/qx_watch.py scripts/automate/autodl_overrides.sh scripts/automate/autodl_watch.py
+scripts/automate/round_code_check.py"
 round_files_differ() {   # <code tree> <code tree>: prints the ROUND_FILES missing in either or with another sha256
   local f
   for f in $ROUND_FILES; do
@@ -92,12 +110,21 @@ else
   olog "the learner's code differs from $LIVE in the round files:$differ; freezing $LIVE to $P/code (src/wm must equal the learner's)"
   cl_freeze_code "$LIVE" "$P" | tee -a "$LOG"; [ ${PIPESTATUS[0]} -eq 0 ] || exit 1
   CODE=$P/code
-  hp=$(cl_code_hash "$CODE/src/wm/tdmpc") && hl=$(cl_code_hash "$LCODE/src/wm/tdmpc") && [ "$hp" = "$hl" ] ||
-    { olog "refused: $CODE/src/wm/tdmpc (sha256 ${hp:-?}) differs from the learner's $LCODE/src/wm/tdmpc (sha256 ${hl:-?})"; exit 1; }
-  olog "the rounds run with $CODE (sha256 $(cat "$P/code.sha256")); src/wm/tdmpc = the learner's (sha256 $hp);" \
-       "src/wm: $(cl_code_hash "$CODE/src/wm") here, $(cl_code_hash "$LCODE/src/wm") the learner's; other files of src/wm" \
-       "that differ: $(diff -rq -x __pycache__ -x '*.egg-info' "$CODE/src/wm" "$LCODE/src/wm" 2>&1 | sed "s|$CODE/||g; s|$LCODE/||g" | tr '\n' ';')"
+  ok=$("$CL_PY" -I "$LIVE/scripts/automate/round_code_check.py" "$CODE" "$LCODE" <<< "$ROUND_CODE_ALLOW" 2>&1); rc=$?
+  olog "code identity (round_code_check.py, header 1) of $CODE against the learner's $LCODE: $(echo "$ok" | tr '\n' ';')"
+  [ $rc -eq 0 ] || { olog "refused: files differ from the learner's code beyond the allowlist ROUND_CODE_ALLOW"; exit 1; }
+  olog "the rounds run with $CODE (sha256 $(cat "$P/code.sha256"))"
 fi
+# item 4: GPU-0 workers need round code that knows the placement (an older <pool>/code kept from an earlier start, or the
+# learner's own frozen code, would run them as GPU-1 workers or refuse them half-way)
+if [ "$QX_WORKER_GPU" = 0 ]; then
+  grep -q '^PLACEMENTS = ' "$CODE/src/wm/sim_automate/config.py" 2>/dev/null &&
+    grep -q 'QX_WORKER_GPU' "$CODE/scripts/automate/online_worker.sh" 2>/dev/null &&
+    grep -q -- '--gpu' "$CODE/scripts/automate/caps.sh" 2>/dev/null ||
+    { olog "refused: QX_WORKER_GPU=0 but the round code $CODE has no GPU placement (config.PLACEMENTS," \
+           "online_worker.sh QX_WORKER_GPU, caps.sh qx_run --gpu)"; exit 1; }
+fi
+olog "round workers on GPU $QX_WORKER_GPU (QX_WORKER_GPU; the learner keeps its own GPU)"
 
 learner_state() {    # [round] -> "<reads this pool: 1 | 0> <newest logged step> <step the round was first read, or -1>"
   "$CL_PY" -I - "$LOUT/log.jsonl" "$P" "${1:-}" <<'EOF'
@@ -182,8 +209,9 @@ act_done_options() {   # ATT_EXTRA without "--inside-mm <v>" / "--inside-mm=<v>"
   for a in "${act_extra[@]}"; do printf '%s\n' "$a"; done
 }
 
-paired() {   # <job.json> <job.json>: 0 when they agree on seed, starts and the grasp list; else a message, 1
-  "$CL_PY" -I -c 'import json, sys
+paired() {   # <job.json> <job.json>: 0 when they agree on seed, starts and the grasp list, and (when both have a
+             # summary.json) on the workers' GPU placements (gpu_placements, 2026-11-29); else a message, 1
+  "$CL_PY" -I -c 'import json, os, sys
 try:
     a, b = (json.load(open(f)) for f in sys.argv[1:3])
 except (OSError, ValueError) as exc:
@@ -191,7 +219,15 @@ except (OSError, ValueError) as exc:
 key = lambda j: (j.get("seed"), j.get("starts"), [g.get("grasp") for g in j.get("grasps") or []])
 if key(a) != key(b):
     sys.exit("the tests are not paired: seed / starts / grasps " + " vs ".join(
-        f"{f}: {k[0]} / {k[1]} / {len(k[2])} grasps" for f, k in zip(sys.argv[1:3], (key(a), key(b)))))' "$1" "$2"
+        f"{f}: {k[0]} / {k[1]} / {len(k[2])} grasps" for f, k in zip(sys.argv[1:3], (key(a), key(b)))))
+sums = [os.path.join(os.path.dirname(f), "summary.json") for f in sys.argv[1:3]]
+if all(os.path.exists(s) for s in sums):
+    try:
+        pa, pb = (set((json.load(open(s)).get("gpu_placements") or {"unrecorded": 0})) for s in sums)
+    except (OSError, ValueError) as exc:
+        sys.exit(f"unreadable summary.json: {exc}")
+    if pa != pb or len(pa) != 1:
+        sys.exit(f"the tests are not paired: GPU placements {sorted(pa)} vs {sorted(pb)} (one and the same wanted)")' "$1" "$2"
 }
 
 stop_on_start_success() {   # <job exit code> <what>: exit 4 = a start_success stop -> <pool>/STOP, the rounds end (exit 1)

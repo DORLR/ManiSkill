@@ -4,10 +4,17 @@
 #   bash <code>/scripts/automate/online_worker.sh <code> <switches.env> <job dir> <index> <count> <MemoryMax> <CPUQuota> <GPU GB>
 # <code> is a frozen copy (collect_lib.sh cl_freeze_code: <code>/../code.sha256 holds its hash). Every start goes
 # through caps.sh qx_run (start lock, 90 s between GPU starts, our caps, QX_GPU_GB = <GPU GB>) on the GPU QX_WORKER_GPU
-# (0 or 1, default 1; caps.sh header "Placement", 2026-11-29): qx_run gets QX_JOB_GPU = it (CUDA_VISIBLE_DEVICES), and
-# for 0 the worker runs with WM_KIT_GPU=0 WM_FORBIDDEN_GPU=1 (wm.sim_automate config.PLACEMENTS: Kit renders on GPU 0,
-# GPU 1 is its forbidden GPU); a GPU-0 worker starts only while the live watcher runs this code's qx_watch.py (the
-# placement-aware rules; otherwise one ALERT line and a check every 60 s) as scope qingxin-collect-online-<job name>-w<index>-<k>-<time> (kind "collect": the watcher
+# (0 or 1, default 1; caps.sh header "Placement", 2026-11-29): each start is `qx_run --gpu <it>` (CUDA_VISIBLE_DEVICES),
+# and for 0 the worker runs with WM_KIT_GPU=0 WM_FORBIDDEN_GPU=1 (wm.sim_automate config.PLACEMENTS: Kit renders on GPU
+# 0, GPU 1 is its forbidden GPU). A GPU-0 worker needs the live watcher to run this code's qx_watch.py (the
+# placement-aware rules; an older watcher would stop it as a GPU-0 violation and STOP the job):
+#   - before a start: it writes $QX_RUN_DIR/watch/required.sha256 (= its qx_watch.py; collect_lib.sh cl_watch_ensure then
+#     refuses to start another watcher while a GPU-0 unit of ours is active) and starts only while the live watcher's
+#     code.sha256 equals it (otherwise one ALERT line and a check every 60 s);
+#   - while it runs: every 10 s the same comparison; on a mismatch it stops its own scope (systemctl --user stop: the
+#     worker releases its claim on SIGTERM) and the loop ends with an ALERT "watcher code mismatch", WITHOUT the job's
+#     STOP (the other workers and a restart are not blocked by it).
+# QX_WORKER_GPU=0 is refused on the AutoDL backend (no such placement there) as scope qingxin-collect-online-<job name>-w<index>-<k>-<time> (kind "collect": the watcher
 # qx_watch.py treats it as a collection worker: heartbeat <job>/heartbeat, hang kill of the whole scope, shed under
 # memory pressure or GPU-1 overuse). Environment: cl_isaac_env, every inherited WM_* unset and the frozen switches
 # sourced (cl_clean_env), then WM_AUTOMATE_ASSETS = job.json assets (the collection's frozen <collection>/inputs/assets,
@@ -17,8 +24,9 @@
 #   99 caps refused        wait 60-120 s, try again (not counted); ALERT after REFUSED_ALERT_S, then every REFUSED_REPEAT_S
 #   0 + "WORKER DONE"      loop ends (no grasp left)
 #   3 refused              loop ends + ALERT (job.json, the checks, or a start_success stop: <job>/STOP)
-#   7 forbidden GPU 0      <job>/STOP is written, loop ends + ALERT; the same when qx_watch.py stopped this start for
-#                          GPU 0 (QX_RUN_DIR/gpu0/<unit>)
+#   7 forbidden GPU        a context on this worker's forbidden GPU (GPU 0, or GPU 1 for a GPU-0 worker): <job>/STOP
+#                          is written, loop ends + ALERT; the same when qx_watch.py stopped this start for its
+#                          forbidden GPU (QX_RUN_DIR/gpu0/<unit>, the marker folder of either GPU)
 #   shed by the watcher    (QX_RUN_DIR/shed/<unit>, any exit code) wait SHED_WAIT_S, try again; more than SHED_MAX
 #                          within 24 h end the loop + ALERT
 #   5 / 130 / 143 stopped  loop ends; ALERT unless <job>/STOP exists
@@ -55,6 +63,8 @@ stop_run() {   # <reason>: <job>/STOP for every worker of the job, then end this
 }
 
 [[ "$WGPU" =~ ^[01]$ ]] || end_loop "QX_WORKER_GPU='$WGPU' must be 0 or 1" 1
+[ -n "${QX_AUTODL:-}" ] && [ "$WGPU" = 0 ] && end_loop "QX_WORKER_GPU=0: the GPU-0 placement exists on rs2 only" 1
+WANT_WATCH=$(sha256sum < "$CODE/scripts/automate/qx_watch.py" | cut -c1-64)
 cl_isaac_env
 cl_clean_env "$SW" >> "$LOGS/launcher.log" 2>&1 || end_loop "$SW missing or malformed" 1
 if [ "$WGPU" = 0 ]; then export WM_KIT_GPU=0 WM_FORBIDDEN_GPU=1; fi   # placement "gpu0" (config.PLACEMENTS)
@@ -81,7 +91,8 @@ while true; do
     sleep 60; continue
   fi
   walert=0
-  if [ "$WGPU" = 0 ] && [ "$(cat "$QX_RUN_DIR/watch/code.sha256" 2>/dev/null)" != "$(sha256sum < "$CODE/scripts/automate/qx_watch.py" | cut -c1-64)" ]; then
+  if [ "$WGPU" = 0 ]; then echo "$WANT_WATCH" > "$QX_RUN_DIR/watch/required.sha256"; fi
+  if [ "$WGPU" = 0 ] && [ "$(cat "$QX_RUN_DIR/watch/code.sha256" 2>/dev/null)" != "$WANT_WATCH" ]; then
     if [ $wcode -eq 0 ]; then
       echo "$(date '+%F %T') worker $I: GPU-0 placement but the live watcher runs another qx_watch.py than $CODE's" \
            "(it would stop a GPU-0 worker); not starting until it runs this one" | tee -a "$LOGS/ALERT" >> "$LOGS/launcher.log"
@@ -95,9 +106,27 @@ while true; do
   ufile=$LOGS/w${I}_${kn}.unit
   rm -f "$ufile"
   { date; free -g | head -2; env -u CUDA_VISIBLE_DEVICES nvidia-smi --query-gpu=index,uuid,memory.used,memory.total,utilization.gpu --format=csv,noheader; } > "$log"
-  QX_JOB_GPU=$WGPU QX_UNIT_FILE=$ufile qx_run collect "$NAME-w${I}-$kn" "$MEM" "$CPU" "$GPU" \
-    "$CL_PY" -u "$CODE/scripts/online/run_wm320_attempts.py" automate worker --job "$JOB" --index "$I" --count "$N" >> "$log" 2>&1
-  code=$?
+  mm=$LOGS/w${I}_${kn}.watch_mismatch
+  rm -f "$mm"
+  QX_UNIT_FILE=$ufile qx_run --gpu "$WGPU" collect "$NAME-w${I}-$kn" "$MEM" "$CPU" "$GPU" \
+    "$CL_PY" -u "$CODE/scripts/online/run_wm320_attempts.py" automate worker --job "$JOB" --index "$I" --count "$N" >> "$log" 2>&1 &
+  qpid=$!
+  mpid=""
+  if [ "$WGPU" = 0 ]; then                       # header: the live watcher must stay this code's while the start runs
+    ( while kill -0 "$qpid" 2>/dev/null; do
+        sleep 10
+        have=$(cat "$QX_RUN_DIR/watch/code.sha256" 2>/dev/null)
+        [ "$have" = "$WANT_WATCH" ] && continue
+        u=$(cat "$ufile" 2>/dev/null)
+        [ -n "$u" ] || continue
+        echo "$(date '+%F %T') live watcher qx_watch.py ${have:-unknown} != this code's $WANT_WATCH" > "$mm"
+        systemctl --user stop --no-block "$u.scope"
+        break
+      done ) &
+    mpid=$!
+  fi
+  wait "$qpid"; code=$?
+  if [ -n "$mpid" ]; then kill "$mpid" 2>/dev/null; wait "$mpid" 2>/dev/null; fi
   if [ $code -eq 99 ]; then
     why=$(grep -m1 '^refused' "$log" 2>/dev/null | head -c 300)
     rm -f "$log" "$ufile"
@@ -123,12 +152,13 @@ while true; do
   gpu0=0; shed=0
   [ -n "$unit" ] && [ -e "$QX_RUN_DIR/gpu0/$unit.scope" ] && gpu0=1
   [ -n "$unit" ] && [ -e "$QX_RUN_DIR/shed/$unit.scope" ] && shed=1
+  [ -e "$mm" ] && end_loop "watcher code mismatch: $(cat "$mm"); this start was stopped by its loop (exit $code), no job STOP, log $log" 1
   case $code in
     0) grep -q '^WORKER DONE' "$log" && end_loop "done (WORKER DONE)" 0 ;;
     3) end_loop "refused (exit 3: job.json, the checks or a start_success stop), log $log" 1 ;;
-    7) stop_run "forbidden GPU-0 context (exit 7, unit ${unit:-?}), log $log" ;;
+    7) stop_run "forbidden-GPU context (exit 7, GPU $(( 1 - WGPU )) for this worker on GPU $WGPU, unit ${unit:-?}), log $log" ;;
   esac
-  [ $gpu0 -eq 1 ] && stop_run "stopped by qx_watch.py for GPU 0 (exit $code, unit $unit: $(head -c 300 "$QX_RUN_DIR/gpu0/$unit.scope")), log $log"
+  [ $gpu0 -eq 1 ] && stop_run "stopped by qx_watch.py for its forbidden GPU $(( 1 - WGPU )) (exit $code, unit $unit: $(head -c 300 "$QX_RUN_DIR/gpu0/$unit.scope")), log $log"
   if [ $shed -eq 1 ]; then
     why=$(head -c 300 "$QX_RUN_DIR/shed/$unit.scope" 2>/dev/null); rm -f "$QX_RUN_DIR/shed/$unit.scope"
     now=$(date +%s); recent=()

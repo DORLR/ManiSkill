@@ -481,6 +481,21 @@ def foreign_wm_modules() -> list[str]:
     return bad
 
 
+def worker_switches(job_switches: dict, C) -> dict:
+    """The job's switches (prepare's, the collection's placement "gpu1") with the GPU placement this process actually
+    runs with (config KIT_GPU / FORBIDDEN_GPU; 2026-11-29): what a grasp result and an online trajectory's meta record."""
+    return {**job_switches, "kit_gpu": C.KIT_GPU, "forbidden_gpu": C.FORBIDDEN_GPU}
+
+
+def placement_counts(rows: list[dict]) -> dict:
+    """{"kit_gpu=K,forbidden_gpu=F": grasps} over grasp results (their gpu_placement; "unrecorded" without one)."""
+    c = Counter()
+    for r in rows:
+        p = r.get("gpu_placement")
+        c["unrecorded" if not p else f"kit_gpu={p.get('kit_gpu')},forbidden_gpu={p.get('forbidden_gpu')}"] += 1
+    return dict(sorted(c.items()))
+
+
 def worker_checks(job: dict) -> None:
     """Before the Isaac start (exit 3 on failure)."""
     from wm.sim_automate import config as C
@@ -524,9 +539,10 @@ def run_grasp(robot, fk, agent, g: dict, job: dict, W: Path, beat, tries: int,
     import torch
     from wm.sim_automate import collect as CO
     from wm.sim_automate import config as CFG
+    wsw = worker_switches(job["switches"], CFG)          # the job's switches with this worker's actual placement
     s = {**{k: g[k] for k in GRASP_KEYS}, "gi": g["gi"], "grasp_kind": g.get("grasp_kind"), "stop": job["mode"],
-         "mode": job["mode"], "round": job["round"], "model_step": agent.step, "switches": job["switches"],
-         "gpu_placement": {"kit_gpu": CFG.KIT_GPU, "forbidden_gpu": CFG.FORBIDDEN_GPU},
+         "mode": job["mode"], "round": job["round"], "model_step": agent.step, "switches": wsw,
+         "gpu_placement": {k: wsw[k] for k in CFG.PLACEMENT_KEYS},
          "split_sha256": job["split_identity"]["sha256"], "max_decisions": int(robot.max_decisions),
          "band_above_top_mm": A.band_above_top_mm(robot.port_spec), "code": job["code"], "assets": job["assets"],
          "scene_build_s": None if scene_build_s is None else round(scene_build_s, 1), "starts": [], "entries": [],
@@ -553,7 +569,7 @@ def run_grasp(robot, fk, agent, g: dict, job: dict, W: Path, beat, tries: int,
             if out is not None and root is not None:
                 rel = f"{sub}/{g['port']}/{g['grasp']}/s{i}.npz"
                 meta = online_meta(g, entry, entry["attempt"], "online" if job["kind"] == "collect" else "test", rel,
-                                   job["plan"], job["switches"], robot.port_spec.symmetry_n)
+                                   job["plan"], wsw, robot.port_spec.symmetry_n)
                 CO._disk_check(W, CO.DISK_FREE_MIN_SAVE, "before a trajectory file")
                 s["entries"].append(write_fast_automate(root / rel, out, meta, job["split_identity"]["sha256"]))
             del out
@@ -788,6 +804,12 @@ def finish(argv: list[str]) -> int:
     summary, complete = summarise_automate(out, gs, job["starts"], extra)
     rows = [json.loads((out / g["port"] / f"{g['grasp']}.json").read_text()) for g in gs
             if E.grasp_state(out / g["port"] / f"{g['grasp']}.json") == "done"]
+    # the workers' GPU placements (2026-11-29): counted per grasp; "switches" carries the placement they ran with when
+    # it is one (else prepare's, and gpu_placements shows the mix); online_automate.sh's paired check compares them
+    summary["gpu_placements"] = placement_counts(rows)
+    one = [r["gpu_placement"] for r in rows if r.get("gpu_placement")]
+    if one and all(p == one[0] for p in one) and len(one) == len(rows):
+        summary["switches"] = {**job["switches"], **one[0]}
     att = [st["attempt"] for r in rows for st in r.get("starts", []) if "attempt" in st]
     summary["attempts"] = len(att)
     summary["seated_fk"] = float(np.mean([x["seated_fk"] for x in att])) if att else None

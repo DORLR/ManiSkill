@@ -1184,6 +1184,16 @@ def test_launch_side(tmp: Path):
             raises(lambda: T.cap_gpu_memory(cuda, True, False), SystemExit, text)
         os.environ["QX_GPU_GB"] = "8"
         raises(lambda: T.cap_gpu_memory(cuda, True, True), SystemExit, "torchrun")
+        if not os.path.exists("/root/autodl-tmp"):                    # rs2: GPU 1 only for the learner (2026-11-29)
+            cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
+            try:
+                os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+                raises(lambda: T.cap_gpu_memory(cuda, True, False), SystemExit, "GPU 1 only")
+            finally:
+                if cvd is None:
+                    os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+                else:
+                    os.environ["CUDA_VISIBLE_DEVICES"] = cvd
         import gpu_check_encoders320 as G
         base = ["gpu_check_encoders320.py", "--depth-max-m", "0.5", "--depth-mean-m", "0.3", "--depth-std-m", "0.06"]
         raises(lambda: _argv(G.main, base), SystemExit, "--out is required")               # r5-data-05
