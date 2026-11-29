@@ -9,8 +9,13 @@
 # --signal=B:USR1@900 (15 min before the time limit Slurm sends USR1 to the batch shell, which forwards it to the
 # python ranks: train_wm320's GracefulStopper saves last.pt at the next step and every rank stops). Output:
 # $SCRATCH/automate/slurm/am_learn_<run>_<job id>.out. Prints sbatch's output ("Submitted batch job <id>").
-# TL_SBATCH (default /opt/slurm/bin/sbatch) and TL_GPUS (default --gpus-per-node=4) can be overridden (tests; another
-# GPU request syntax).
+# --no-requeue: a failed node never restarts a job behind the chain's back (the chain's own successor resumes).
+# Guard (unless a --dependency option is given, i.e. a chain job submitting its successor): refused when a job named
+# am_learn_<run> is already running or pending, or <run>/alive is younger than 3 min; a failing squeue refuses (never
+# submits blind). To end the chain: write <run>/STOP (only STOP ends it; scancel of a running job does not, its
+# successor is queued with afterany), then scancel the pending job.
+# TL_SBATCH (default /opt/slurm/bin/sbatch) and TL_GPUS (default --gpus-per-node=4) override defaults for tests or
+# another GPU request syntax; they act in the submitting shell only (jobs run with --export=NONE).
 set -u
 [ $# -ge 2 ] || { echo "usage: bash trillium_submit.sh <run name> <pool name> [sbatch options...]"; exit 2; }
 RUN_NAME=$1; POOL_NAME=$2; shift 2
@@ -19,8 +24,20 @@ RUN_NAME=$1; POOL_NAME=$2; shift 2
 HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 BASE=${TL_BASE:-$SCRATCH/automate}
 mkdir -p "$BASE/slurm" || exit 1
+dep=""
+for a in "$@"; do case "$a" in --dependency=*|-d) dep=1 ;; esac; done
+if [ -z "$dep" ]; then                                  # header: the guard of a first / manual submission
+  q=$(squeue -h -u "${USER:-$(id -un)}" -n "am_learn_$RUN_NAME" -t RUNNING,PENDING -o %i 2>&1) ||
+    { echo "refused: squeue failed ($q): not submitting blind"; exit 3; }
+  q=$(echo "$q" | grep -E '^[0-9]+$' | tr '
+' ' ')
+  [ -z "$q" ] || { echo "refused: a job am_learn_$RUN_NAME is already running or pending ($q)"; exit 3; }
+  if [ -f "$BASE/runs/$RUN_NAME/alive" ] && [ $(( $(date +%s) - $(stat -c %Y "$BASE/runs/$RUN_NAME/alive") )) -lt 180 ]; then
+    echo "refused: $BASE/runs/$RUN_NAME/alive is younger than 3 min ($(cat "$BASE/runs/$RUN_NAME/alive"))"; exit 3
+  fi
+fi
 SB=${TL_SBATCH:-/opt/slurm/bin/sbatch}
 exec "$SB" --export=NONE --get-user-env --account=rrg-cglee --partition=compute_full_node --nodes=1 --ntasks=1 \
-  --cpus-per-task=96 ${TL_GPUS:---gpus-per-node=4} --time=24:00:00 --signal=B:USR1@900 \
+  --cpus-per-task=96 ${TL_GPUS:---gpus-per-node=4} --time=24:00:00 --signal=B:USR1@900 --no-requeue \
   --job-name="am_learn_$RUN_NAME" --output="$BASE/slurm/am_learn_${RUN_NAME}_%j.out" "$@" \
   "$HERE/trillium_learner.sh" "$RUN_NAME" "$POOL_NAME" "$HERE"
