@@ -5,21 +5,26 @@
 # Paths: run dir $SCRATCH/automate/runs/<run> (train_wm320 --out; log.jsonl, last.pt, step<N>.pt, DONE.json), online
 # pool $SCRATCH/automate/pools/<pool> (--online; rs2 streams the rounds into it), launcher dir = this script's folder
 # on Trillium (trillium_lib.py, trillium_submit.sh, args_reference.json). The run starts fresh at step 0 (U5).
-# Order of a job (every check before the successor is submitted, so a broken setup cannot spin the chain):
+# Order of a job (every check before the successor is submitted, so a broken setup cannot spin the chain; every exit
+# of a guard or check is an ALERT line):
 #   1. the venv; the chain check (trillium_lib.py chain; an error of the check itself ends the job, fail closed):
 #      DONE.json or STOP in the run dir -> exit 0, nothing submitted. ONLY <run>/STOP ends the chain: scancel of a
 #      running job does not (its successor is queued with afterany); to end it write STOP, then scancel the pending
 #      job of the same name.
-#   2. the run-dir guard: another RUNNING job named am_learn_<run>, or <run>/alive younger than 3 min naming another job
-#      id -> exit 0 (nothing submitted). A failing squeue is an ALERT and the job ends without submitting.
+#   2. the run-dir guard (squeue only: TL_SQUEUE, default /opt/slurm/bin/squeue, must be executable): another job
+#      named am_learn_<run> in RUNNING / COMPLETING -> exit 0, nothing submitted; <run>/alive counts only while the job
+#      it names is itself RUNNING / COMPLETING (squeue -j), so the chain's own successor, started by afterany right
+#      after its predecessor wrote alive, is never blocked (the predecessor also stamps alive "ended" at its end).
+#      A failing squeue ends the job without submitting.
 #   3. code: b313334 (the rs2 learner's) frozen once into <run>/code; <run>/code.sha256 (read-only) must equal
 #      TL_EXPECT_CODE (78bb7c35..., measured on rs2 and Trillium 2026-11-29) and the frozen tree in every job;
 #      TDMPC2_DIR's tree must equal TL_EXPECT_TDMPC2 (1ea3e07c..., rs2's /mnt/storage2/qingxin/code/tdmpc2_orig/tdmpc2
-#      and Trillium's copy, measured 2026-11-29); the NCCL 2.27.7 library must exist. Versions logged: python
-#      packages (torch, numpy, scipy, transformers, sklearn, tensordict: tensordict comes from the venv) and the
-#      runtime NCCL version (ncclGetVersion through ctypes on the preloaded library).
-#   4. the successor: trillium_submit.sh --dependency=afterany:<this job>, unless one is pending (squeue; a failing
-#      squeue: no submission, ALERT).
+#      and Trillium's copy, measured 2026-11-29); the NCCL 2.27.7 library and <launcher>/args_reference.json must
+#      exist. Versions logged: python packages (torch, numpy, scipy, transformers, sklearn, tensordict: tensordict
+#      comes from the venv), the NCCL library's ncclGetVersion and torch.cuda.nccl.version() under the same LD_PRELOAD
+#      as the ranks (what a rank loads).
+#   4. the successor: trillium_submit.sh --dependency=afterany:<this job>, unless a pending job of the same name
+#      already depends on afterany:<this job> (squeue -o "%i %E"; a failing squeue: no submission, ALERT).
 #   5. the learner: torchrun --standalone --nproc_per_node 4 train_wm320.py with the rs2 learner's arguments except the
 #      batch split (--wm-batch 20 --bc-batch 40 --accum 2: 4 x 20 x 2 = 160 windows, 320 imitation samples per step,
 #      as 1 GPU x 16 x 10) and --device cuda, plus --resume (a fresh run dir starts at step 0) and --online <pool>.
@@ -31,20 +36,25 @@
 #   6. stop signal: Slurm sends USR1 to this batch shell 900 s before the time limit (--signal=B:USR1@900); torchrun's
 #      agent does not handle USR1 (it would die), so the trap here sends USR1 to each python rank (the children of
 #      torchrun); train_wm320's GracefulStopper (SIGTERM / SIGUSR1) all-reduces the flag, saves last.pt on rank 0 and
-#      every rank ends cleanly. The successor resumes from last.pt.
-#   7. heartbeat <run>/alive every 60 s (atomic): "job <id> step <newest logged step> time <ISO time>" (rs2 counts the
-#      learner as running while it is younger than 15 min). It also logs once: the startup time (job start to this
-#      job's start / resume record, +-60 s), the step-500 validation's seconds, and the args gate: the first start
-#      record's args against args_reference.json (the rs2 learner's start record, written at deployment by
-#      trillium_lib.py start-args); only data, out, online, wm_batch, bc_batch, accum, device, resume may differ; any
-#      other difference is an ALERT.
+#      every rank ends cleanly; `wait` is repeated while it returns > 128 and torchrun lives. The successor resumes.
+#   7. heartbeat <run>/alive every 60 s (atomic): "job <id> step <newest logged step> time <ISO time>" ("ended" added
+#      at the job's end); rs2 counts the learner as running while it is younger than 15 min. It also:
+#      - logs the startup time (job start to its first data or training record) and the step-500 validation's
+#        seconds; either above 15 min is an ALERT;
+#      - runs the args gate once per run (trillium_lib.py args-gate against args_reference.json = the rs2 learner's
+#        start record, trillium_lib.py start-ref at deployment): only data, out, online, wm_batch, bc_batch, accum,
+#        device, resume may differ, the split identity (provenance.split) must be equal, and the step must hold 160
+#        windows and 320 imitation samples. A difference: ALERT, <run>/STOP, torchrun and its ranks killed. A crash
+#        of the gate itself is an ALERT ("crash") and the gate runs again at the next beat.
 #   8. hang watchdog every TL_WD_PERIOD s (default 300; trillium_lib.py watchdog_step): log.jsonl not grown for 25 min
 #      AND the mean GPU power below 200 W at 3 consecutive checks -> ALERT, SIGTERM then (TL_KILL_GRACE s, default 60)
 #      SIGKILL to torchrun's process group and to each rank's own process group (the ranks start in new sessions);
 #      the hang is appended to <run>/hangs.log; 3 hangs within 24 h write <run>/STOP. nvidia-smi runs under
-#      `timeout 30`; 3 consecutive unreadable power checks give an ALERT.
-#   9. at the end: <run>/jobs.log gets {"job", "start_step", "end_step", "rc", "killed"}; trillium_lib.py chain-after
-#      writes STOP after a non-zero exit that was not a watchdog kill, or after two consecutive jobs without progress.
+#      `timeout -k 5 30`; 3 consecutive unreadable power checks, and a failing check, are ALERT lines.
+#   9. at the end: alive stamped "ended"; <run>/jobs.log gets {"job", "start_step", "end_step", "rc", "killed"};
+#      trillium_lib.py chain-after writes STOP (the user's decision S4): a non-zero exit (not a watchdog kill) without
+#      step progress, two consecutive non-zero exits, or two consecutive jobs without step progress; an unreadable last
+#      line of jobs.log or a failing check also write STOP (fail closed).
 # Logs: <run>/logs/train_<job>.log (torchrun), <run>/logs/job_<job>.log (this script), <run>/ALERT.
 # TL_* variables override defaults for tests only: Slurm jobs run with --export=NONE (trillium_submit.sh), so a TL_*
 # value of the submitting shell never reaches a job. TL_SOURCE_ONLY=1: define the functions only (tests).
@@ -52,21 +62,26 @@ set -u
 TL_EXPECT_CODE=${TL_EXPECT_CODE:-78bb7c35dd81770ecc7f3951bdeda28e0421b0d0351093a048a50b13d1381111}
 TL_EXPECT_TDMPC2=${TL_EXPECT_TDMPC2:-1ea3e07c4b1d0d9af72cb4f2fa9016d9305c6959af1d857be545bd6136f64953}
 TL_WD_PERIOD=${TL_WD_PERIOD:-300}
+TL_HB_PERIOD=${TL_HB_PERIOD:-60}
 TL_KILL_GRACE=${TL_KILL_GRACE:-60}
+TL_SLOW_S=${TL_SLOW_S:-900}
 TL_PROJECT=${TL_PROJECT:-/project/rrg-cglee/qingxin/automate}
 TL_CODE_SRC=${TL_CODE_SRC:-$TL_PROJECT/code/b313334/world_model}
 TL_TDMPC2=${TL_TDMPC2:-$TL_PROJECT/code/tdmpc2_orig/tdmpc2}
 TL_NCCL=${TL_NCCL:-/cvmfs/soft.computecanada.ca/easybuild/software/2023/x86-64-v3/CUDA/gcccore/cuda12.6/nccl/2.27.7/lib/libnccl.so.2}
+SQUEUE=${TL_SQUEUE:-/opt/slurm/bin/squeue}
 RUN_NAME=${1:-}; POOL_NAME=${2:-}; HERE=${3:-}
 BASE=${TL_BASE:-${SCRATCH:-/nonexistent}/automate}
 RUN=$BASE/runs/$RUN_NAME
 POOL=$BASE/pools/$POOL_NAME
 JOB=${SLURM_JOB_ID:-nojob}
+ME=${USER:-$(id -un)}
 PY=${TL_PY:-python3}
 T0=$(date +%s)
 
 tl_log() { echo "$(date '+%F %T') job $JOB: $*" >> "$RUN/logs/job_$JOB.log"; }
 tl_alert() { echo "$(date '+%F %T') job $JOB: $*" | tee -a "$RUN/ALERT" >> "$RUN/logs/job_$JOB.log"; }
+tl_stop() { echo "$(date '+%F %T') job $JOB: $*" >> "$RUN/STOP"; tl_alert "STOP written: $*"; }
 
 tl_hash() {   # <dir> -> sha256 of the tree (collect_lib.sh cl_code_hash's scheme)
   ( set -o pipefail
@@ -103,27 +118,35 @@ tl_chain() {   # header 1 -> "stop <why>" / "continue"; non-zero when the check 
   "$PY" -I "$HERE/trillium_lib.py" chain "$RUN"
 }
 
-tl_guard() {   # header 2 -> 0: go on; 1: another job holds the run dir (exit quietly); 2: squeue failed (ALERT, exit)
-  local run a aj
-  run=$(squeue -h -u "${USER:-$(id -un)}" -n "am_learn_$RUN_NAME" -t RUNNING -o %i 2>&1) ||
-    { tl_alert "squeue failed ($run): no successor submitted, the job ends"; return 2; }
-  run=$(echo "$run" | grep -vx "$JOB" | grep -E '^[0-9]+$' | tr '\n' ' ')
-  if [ -n "$run" ]; then tl_log "another job of am_learn_$RUN_NAME runs ($run): this job ends"; return 1; fi
-  if [ -f "$RUN/alive" ]; then
-    a=$(( $(date +%s) - $(stat -c %Y "$RUN/alive") )); aj=$(awk '{print $2}' "$RUN/alive")
-    if [ "$a" -lt 180 ] && [ "$aj" != "$JOB" ]; then
-      tl_log "<run>/alive is $a s old and names job $aj: another job holds the run dir, this job ends"; return 1
+tl_sq() {   # squeue with a time limit; its output, its exit code
+  timeout -k 5 60 "$SQUEUE" "$@" 2>&1
+}
+
+tl_guard() {   # header 2 -> 0: go on; 1: another job holds the run dir; 2: squeue unusable (each with an ALERT)
+  local q others aj a
+  [ -x "$SQUEUE" ] || { tl_alert "guard: squeue $SQUEUE is not executable: the job ends, nothing submitted"; return 2; }
+  q=$(tl_sq -h -u "$ME" -n "am_learn_$RUN_NAME" -t RUNNING,COMPLETING -o %i) ||
+    { tl_alert "guard: squeue failed ($q): the job ends, nothing submitted"; return 2; }
+  others=$(echo "$q" | grep -E '^[0-9]+$' | grep -vx "$JOB" | tr '\n' ' ')
+  if [ -n "$others" ]; then tl_alert "guard: another job of am_learn_$RUN_NAME is running ($others): this job ends, nothing submitted"; return 1; fi
+  if [ -f "$RUN/alive" ] && ! grep -q ' ended' "$RUN/alive"; then
+    aj=$(awk '{print $2}' "$RUN/alive"); a=$(( $(date +%s) - $(stat -c %Y "$RUN/alive") ))
+    if [ "$a" -lt 180 ] && [ "$aj" != "$JOB" ] && [[ "$aj" =~ ^[0-9]+$ ]]; then
+      q=$(tl_sq -h -j "$aj" -t RUNNING,COMPLETING -o %i) || { tl_alert "guard: squeue -j $aj failed ($q): the job ends, nothing submitted"; return 2; }
+      if echo "$q" | grep -qx "$aj"; then
+        tl_alert "guard: <run>/alive ($a s old) names job $aj, which is still running: this job ends, nothing submitted"; return 1
+      fi
     fi
   fi
   return 0
 }
 
 tl_submit_next() {   # header 4
-  local pend out
-  pend=$(squeue -h -u "${USER:-$(id -un)}" -n "am_learn_$RUN_NAME" -t PENDING -o %i 2>&1) ||
-    { tl_alert "squeue failed ($pend): no successor submitted (the chain ends after this job unless one is submitted by hand)"; return 1; }
-  pend=$(echo "$pend" | grep -vx "$JOB" | grep -cE '^[0-9]+$')
-  if [ "${pend:-0}" -gt 0 ]; then tl_log "successor: a job am_learn_$RUN_NAME is already pending ($pend)"; return 0; fi
+  local q n out
+  q=$(tl_sq -h -u "$ME" -n "am_learn_$RUN_NAME" -t PENDING -o "%i %E") ||
+    { tl_alert "squeue failed ($q): no successor submitted (the chain ends after this job unless one is submitted by hand)"; return 1; }
+  n=$(echo "$q" | grep -E '^[0-9]+ ' | grep -c "afterany:$JOB\b")
+  if [ "${n:-0}" -gt 0 ]; then tl_log "successor: a pending job of am_learn_$RUN_NAME already depends on afterany:$JOB"; return 0; fi
   if out=$(bash "$HERE/trillium_submit.sh" "$RUN_NAME" "$POOL_NAME" --dependency="afterany:$JOB" 2>&1); then
     tl_log "successor submitted: $out"
   else
@@ -131,8 +154,8 @@ tl_submit_next() {   # header 4
   fi
 }
 
-tl_versions() {   # header 3: package versions and the runtime NCCL version
-  "$PY" - "$TL_NCCL" <<'EOF' 2>&1
+tl_versions() {   # header 3: package versions, the NCCL library's version, torch's NCCL under the ranks' LD_PRELOAD
+  timeout -k 5 300 "$PY" -I - "$TL_NCCL" <<'EOF' 2>&1
 import ctypes, importlib, sys
 v = []
 for m in ("torch", "numpy", "scipy", "transformers", "sklearn", "tensordict"):
@@ -144,42 +167,20 @@ for m in ("torch", "numpy", "scipy", "transformers", "sklearn", "tensordict"):
 try:
     n = ctypes.c_int()
     ctypes.CDLL(sys.argv[1]).ncclGetVersion(ctypes.byref(n))
-    v.append(f"NCCL runtime {n.value} ({sys.argv[1]})")
+    v.append(f"NCCL library {n.value} ({sys.argv[1]})")
 except Exception as exc:
-    v.append(f"NCCL runtime unreadable: {exc}")
+    v.append(f"NCCL library unreadable: {exc}")
 print("; ".join(v))
 EOF
+  echo "; torch.cuda.nccl.version() under LD_PRELOAD: $(LD_PRELOAD=$TL_NCCL timeout -k 5 300 "$PY" -I -c \
+    'import torch; print(torch.cuda.nccl.version())' 2>&1 | tail -1)"
 }
 
 tl_step() { "$PY" -I "$HERE/trillium_lib.py" last-step "$RUN/log.jsonl" 2>/dev/null || echo 0; }
 
-tl_heartbeat() {   # header 7
-  local s n0 n v rc gated=0 started=0 val=0
-  n0=$(grep -cE '"event": "(start|resume)"' "$RUN/log.jsonl" 2>/dev/null); n0=${n0:-0}
-  [ -e "$RUN/args_gate.done" ] && gated=1
-  while true; do
-    s=$(tl_step)
-    echo "job $JOB step $s time $(date -Is)" > "$RUN/alive.tmp" && mv -f "$RUN/alive.tmp" "$RUN/alive"
-    if [ $started = 0 ]; then
-      n=$(grep -cE '"event": "(start|resume)"' "$RUN/log.jsonl" 2>/dev/null)
-      if [ "${n:-0}" -gt "$n0" ]; then started=1; tl_log "startup: $(( $(date +%s) - T0 )) s from the job start to its start / resume record (+-60 s)"; fi
-    fi
-    if [ $val = 0 ]; then
-      v=$("$PY" -I "$HERE/trillium_lib.py" val500 "$RUN/log.jsonl" 2>/dev/null)
-      [ -n "$v" ] && [ "$v" != none ] && { val=1; tl_log "the step-500 validation took $v s"; }
-    fi
-    if [ $gated = 0 ] && [ -f "$HERE/args_reference.json" ]; then
-      v=$("$PY" -I "$HERE/trillium_lib.py" args-gate "$RUN/log.jsonl" "$HERE/args_reference.json" 2>&1); rc=$?
-      if [ $rc = 0 ]; then gated=1; echo "OK" > "$RUN/args_gate.done"; tl_log "args gate: the start record matches the rs2 learner's"
-      elif [ $rc = 1 ]; then gated=1; echo "$v" > "$RUN/args_gate.done"; tl_alert "args gate: the start record differs from the rs2 learner's: $v"
-      fi
-    fi
-    sleep "${TL_HB_PERIOD:-60}"
-  done
-}
-
-tl_powers() {   # the GPUs' power draw [W], one number per GPU (nothing when unreadable)
-  timeout 30 nvidia-smi --query-gpu=power.draw --format=csv,noheader,nounits 2>/dev/null | tr -d ' ' | grep -E '^[0-9.]+$'
+tl_rank_groups() {   # <torchrun pid> -> the ranks' own process groups (other than torchrun's)
+  local p
+  for p in $(ps -o pid= --ppid "$1" 2>/dev/null); do ps -o pgid= -p "$p" 2>/dev/null; done | tr -d ' ' | sort -u | grep -vx "$1" | tr '\n' ' '
 }
 
 tl_kill_groups() {   # <signal> <torchrun pid> <rank process groups...>
@@ -188,8 +189,61 @@ tl_kill_groups() {   # <signal> <torchrun pid> <rank process groups...>
   for g in "$@"; do kill "-$sig" -- "-$g" 2>/dev/null; done
 }
 
+tl_kill_all() {   # <torchrun pid>: TERM, then after TL_KILL_GRACE KILL, to torchrun's group and the ranks' groups
+  local tr=$1 groups
+  groups=$(tl_rank_groups "$tr")
+  # shellcheck disable=SC2086
+  tl_kill_groups TERM "$tr" $groups
+  sleep "$TL_KILL_GRACE"
+  # shellcheck disable=SC2086
+  tl_kill_groups KILL "$tr" $groups
+}
+
+tl_heartbeat() {   # [<log.jsonl lines before torchrun started>] (header 7)
+  local s n0=${1:-} v rc gated=0 started=0 slow=0 val=0 tr
+  [[ "$n0" =~ ^[0-9]+$ ]] || n0=$(cat "$RUN/log.jsonl" 2>/dev/null | wc -l)
+  [ -e "$RUN/args_gate.done" ] && gated=1
+  while true; do
+    s=$(tl_step)
+    echo "job $JOB step $s time $(date -Is)" > "$RUN/alive.tmp" && mv -f "$RUN/alive.tmp" "$RUN/alive"
+    if [ $started = 0 ]; then
+      if tail -n +"$(( n0 + 1 ))" "$RUN/log.jsonl" 2>/dev/null | grep -qE '"event": "data"|"it_per_s"'; then
+        started=1; v=$(( $(date +%s) - T0 ))
+        tl_log "startup: $v s from the job start to its first data / training record (+-$TL_HB_PERIOD s)"
+        [ "$v" -gt "$TL_SLOW_S" ] && tl_alert "slow startup: $v s to the first data / training record"
+      elif [ $slow = 0 ] && [ $(( $(date +%s) - T0 )) -gt "$TL_SLOW_S" ]; then
+        slow=1; tl_alert "slow startup: no data / training record $TL_SLOW_S s after the job start"
+      fi
+    fi
+    if [ $val = 0 ]; then
+      v=$("$PY" -I "$HERE/trillium_lib.py" val500 "$RUN/log.jsonl" 2>/dev/null)
+      if [ -n "$v" ] && [ "$v" != none ]; then
+        val=1; tl_log "the step-500 validation took $v s"
+        awk -v v="$v" -v m="$TL_SLOW_S" 'BEGIN { exit !(v > m) }' && tl_alert "slow validation: the step-500 validation took $v s"
+      fi
+    fi
+    if [ $gated = 0 ]; then
+      v=$("$PY" -I "$HERE/trillium_lib.py" args-gate "$RUN/log.jsonl" "$HERE/args_reference.json" 2>&1); rc=$?
+      case $rc in
+        0) gated=1; echo "OK" > "$RUN/args_gate.done"; tl_log "args gate: the start record matches the rs2 learner's" ;;
+        3) ;;                                                     # no start record yet
+        4) gated=1; echo "$v" > "$RUN/args_gate.done"
+           tl_stop "args gate: the start record differs from the rs2 learner's: $v"
+           tr=$(cat "$RUN/logs/torchrun_$JOB.pid" 2>/dev/null)
+           if [[ "$tr" =~ ^[0-9]+$ ]]; then tl_alert "args gate: killing torchrun $tr and its ranks"; tl_kill_all "$tr"; fi ;;
+        *) tl_alert "args gate crash (exit $rc): $(echo "$v" | tail -3 | tr '\n' ' ')" ;;
+      esac
+    fi
+    sleep "$TL_HB_PERIOD"
+  done
+}
+
+tl_powers() {   # the GPUs' power draw [W], one number per GPU (nothing when unreadable)
+  timeout -k 5 30 nvidia-smi --query-gpu=power.draw --format=csv,noheader,nounits 2>/dev/null | tr -d ' ' | grep -E '^[0-9.]+$'
+}
+
 tl_watchdog() {   # <torchrun pid = its process group> (header 8)
-  local tr=$1 st=$RUN/logs/watchdog_$JOB.json act why size mt now pw bad=0 groups p
+  local tr=$1 st=$RUN/logs/watchdog_$JOB.json act why out size mt now pw bad=0
   rm -f "$st"
   while kill -0 "$tr" 2>/dev/null; do
     sleep "$TL_WD_PERIOD"
@@ -201,22 +255,18 @@ tl_watchdog() {   # <torchrun pid = its process group> (header 8)
       [ $bad = 3 ] && tl_alert "watchdog: GPU power unreadable at 3 consecutive checks (nvidia-smi); hangs are not detected meanwhile"
     else bad=0; fi
     # shellcheck disable=SC2086
-    read -r act why < <("$PY" -I "$HERE/trillium_lib.py" watchdog "$st" "$now" "$size" "$mt" $pw)
+    if ! out=$("$PY" -I "$HERE/trillium_lib.py" watchdog "$st" "$now" "$size" "$mt" $pw 2>&1); then
+      tl_alert "watchdog: the check failed ($(echo "$out" | tail -1))"; continue
+    fi
+    read -r act why <<< "$out"
     tl_log "watchdog: $act $why"
     [ "$act" = kill ] || continue
-    groups=$(for p in $(ps -o pid= --ppid "$tr" 2>/dev/null); do ps -o pgid= -p "$p" 2>/dev/null; done | tr -d ' ' |
-             sort -u | grep -vx "$tr" | tr '\n' ' ')
-    tl_alert "hang: $why; killing torchrun's process group $tr and the ranks' groups ${groups:-none} (the chain resumes from last.pt)"
+    tl_alert "hang: $why; killing torchrun's process group $tr and the ranks' groups (the chain resumes from last.pt)"
     echo 1 > "$RUN/logs/killed_$JOB"
     if [ "$("$PY" -I "$HERE/trillium_lib.py" hang "$RUN/hangs.log" "$now")" = stop ]; then
-      echo "$(date '+%F %T') job $JOB: 3 hangs within 24 h (hangs.log); the chain stops" >> "$RUN/STOP"
-      tl_alert "3 hangs within 24 h: STOP written, the chain ends"
+      tl_stop "3 hangs within 24 h (hangs.log); the chain stops"
     fi
-    # shellcheck disable=SC2086
-    tl_kill_groups TERM "$tr" $groups
-    sleep "$TL_KILL_GRACE"
-    # shellcheck disable=SC2086
-    tl_kill_groups KILL "$tr" $groups
+    tl_kill_all "$tr"
     break
   done
 }
@@ -227,21 +277,25 @@ tl_forward_usr1() {   # header 6: USR1 to the python ranks (children of torchrun
   tl_log "USR1 (time limit in 15 min) forwarded to $n rank(s) of torchrun $TR"
 }
 
-tl_finish() {   # <rc> <start step> (header 9): jobs.log, then the chain-spin guard
+tl_wait() {   # <torchrun pid> -> its exit code (header 6: a trapped signal interrupts wait with a code > 128)
+  local rc
+  wait "$1"; rc=$?
+  while [ $rc -gt 128 ] && kill -0 "$1" 2>/dev/null; do wait "$1"; rc=$?; done
+  return $rc
+}
+
+tl_finish() {   # <rc> <start step> (header 9): alive stamped "ended", jobs.log, the chain-spin guard
   local rc=$1 s0=$2 s1 killed=false why act out
   s1=$(tl_step)
+  echo "job $JOB step $s1 time $(date -Is) ended" > "$RUN/alive.tmp" && mv -f "$RUN/alive.tmp" "$RUN/alive"
   [ -e "$RUN/logs/killed_$JOB" ] && killed=true
   printf '{"job": "%s", "start_step": %s, "end_step": %s, "rc": %s, "killed": %s, "time": "%s"}\n' \
     "$JOB" "$s0" "$s1" "$rc" "$killed" "$(date -Is)" >> "$RUN/jobs.log"
   if ! out=$("$PY" -I "$HERE/trillium_lib.py" chain-after "$RUN/jobs.log" 2>&1); then
-    echo "$(date '+%F %T') job $JOB: the chain-spin check failed ($out)" >> "$RUN/STOP"
-    tl_alert "the chain-spin check failed ($out): STOP written (fail closed)"; return
+    tl_stop "the chain-spin check failed ($out): fail closed"; return
   fi
   read -r act why <<< "$out"
-  if [ "$act" = stop ]; then
-    echo "$(date '+%F %T') job $JOB: $why" >> "$RUN/STOP"
-    tl_alert "chain-spin guard: $why; STOP written, the chain ends (remove STOP after checking the cause)"
-  fi
+  [ "$act" = stop ] && tl_stop "chain-spin guard: $why (remove STOP after checking the cause)"
 }
 
 [ -n "${TL_SOURCE_ONLY:-}" ] && return 0 2>/dev/null
@@ -253,7 +307,7 @@ mkdir -p "$RUN/logs" "$POOL" || exit 1
 module load python/3.11.5 >/dev/null 2>&1
 # shellcheck disable=SC1091
 source "$TL_PROJECT/env/bin/activate" || { tl_alert "cannot activate $TL_PROJECT/env: no successor"; exit 1; }
-PY=python
+PY=${TL_PY:-python}
 chain=$(tl_chain) || { tl_alert "the chain check failed ($chain): no successor (fail closed)"; exit 1; }
 read -r act why <<< "$chain"
 if [ "$act" = stop ]; then tl_log "the chain ends: $why"; exit 0; fi
@@ -262,7 +316,9 @@ tl_guard; g=$?
 tl_freeze || exit 1
 tl_check_tdmpc2 || exit 1
 [ -f "$TL_NCCL" ] || { tl_alert "refused: $TL_NCCL missing (NCCL 2.27.7; the bundled 2.26.2 hangs under DDP)"; exit 1; }
-tl_log "versions: $(tl_versions)"
+[ -f "$HERE/args_reference.json" ] ||
+  { tl_alert "refused: $HERE/args_reference.json missing (the args gate's reference, header 7): no successor"; exit 1; }
+tl_log "versions: $(tl_versions | tr '\n' ' ')"
 tl_submit_next
 mkdir -p "$BASE/cache" && rsync -a "$TL_PROJECT/cache/" "$BASE/cache/" || tl_alert "copying the caches failed"
 export PYTHONPATH=$RUN/code/src TDMPC2_DIR=$TL_TDMPC2
@@ -275,15 +331,16 @@ ARGS=(--data "$TL_PROJECT/data/automate_v1_prod" --out "$RUN" --stem standard --
       --keep-every 5000 --seed 0 --device cuda --resume --online "$POOL")
 cd "$RUN/code" || exit 1
 S0=$(tl_step)
-tl_log "start at step $S0: $(timeout 30 nvidia-smi -L 2>/dev/null | tr '\n' ' ')"
-tl_heartbeat & HB=$!
-LD_PRELOAD=$TL_NCCL NCCL_DEBUG=WARN setsid torchrun --standalone --nproc_per_node 4 scripts/train/train_wm320.py \
-  "${ARGS[@]}" >> "$RUN/logs/train_$JOB.log" 2>&1 &
+N0=$(cat "$RUN/log.jsonl" 2>/dev/null | wc -l)                 # the startup time counts this job's records only
+tl_log "start at step $S0: $(timeout -k 5 30 nvidia-smi -L 2>/dev/null | tr '\n' ' ')"
+LD_PRELOAD=$TL_NCCL NCCL_DEBUG=WARN setsid "${TL_TORCHRUN:-torchrun}" --standalone --nproc_per_node 4 \
+  scripts/train/train_wm320.py "${ARGS[@]}" >> "$RUN/logs/train_$JOB.log" 2>&1 &
 TR=$!
+echo "$TR" > "$RUN/logs/torchrun_$JOB.pid"
+tl_heartbeat "$N0" & HB=$!                                    # after the pid file: the args gate can stop torchrun
 trap tl_forward_usr1 USR1
 tl_watchdog "$TR" & WD=$!
-wait "$TR"; rc=$?
-while [ $rc -gt 128 ] && kill -0 "$TR" 2>/dev/null; do wait "$TR"; rc=$?; done   # a trapped USR1 interrupts wait
+tl_wait "$TR"; rc=$?
 kill "$WD" "$HB" 2>/dev/null
 tl_log "torchrun ended (exit $rc); $(tail -c 300 "$RUN/log.jsonl" 2>/dev/null | tail -1)"
 [ "$rc" = 0 ] || tl_alert "torchrun exit $rc (logs/train_$JOB.log)"

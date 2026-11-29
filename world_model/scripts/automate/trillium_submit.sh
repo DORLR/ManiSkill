@@ -10,9 +10,10 @@
 # python ranks: train_wm320's GracefulStopper saves last.pt at the next step and every rank stops). Output:
 # $SCRATCH/automate/slurm/am_learn_<run>_<job id>.out. Prints sbatch's output ("Submitted batch job <id>").
 # --no-requeue: a failed node never restarts a job behind the chain's back (the chain's own successor resumes).
-# Guard (unless a --dependency option is given, i.e. a chain job submitting its successor): refused when a job named
-# am_learn_<run> is already running or pending, or <run>/alive is younger than 3 min; a failing squeue refuses (never
-# submits blind). To end the chain: write <run>/STOP (only STOP ends it; scancel of a running job does not, its
+# Guard (unless a dependency option is given: --dependency=X, --dependency X, -d X, -dX, i.e. a chain job submitting its
+# successor): refused when a job named am_learn_<run> is RUNNING, COMPLETING or PENDING, or <run>/alive is younger than
+# 3 min and not stamped "ended" (a manual submission right after a job); a failing or missing squeue (TL_SQUEUE,
+# default /opt/slurm/bin/squeue) refuses (never submits blind). To end the chain: write <run>/STOP (only STOP ends it; scancel of a running job does not, its
 # successor is queued with afterany), then scancel the pending job.
 # TL_SBATCH (default /opt/slurm/bin/sbatch) and TL_GPUS (default --gpus-per-node=4) override defaults for tests or
 # another GPU request syntax; they act in the submitting shell only (jobs run with --export=NONE).
@@ -25,15 +26,17 @@ HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 BASE=${TL_BASE:-$SCRATCH/automate}
 mkdir -p "$BASE/slurm" || exit 1
 dep=""
-for a in "$@"; do case "$a" in --dependency=*|-d) dep=1 ;; esac; done
+for a in "$@"; do case "$a" in --dependency|--dependency=*|-d|-d?*) dep=1 ;; esac; done
+SQUEUE=${TL_SQUEUE:-/opt/slurm/bin/squeue}
 if [ -z "$dep" ]; then                                  # header: the guard of a first / manual submission
-  q=$(squeue -h -u "${USER:-$(id -un)}" -n "am_learn_$RUN_NAME" -t RUNNING,PENDING -o %i 2>&1) ||
+  [ -x "$SQUEUE" ] || { echo "refused: squeue $SQUEUE is not executable: not submitting blind"; exit 3; }
+  q=$(timeout -k 5 60 "$SQUEUE" -h -u "${USER:-$(id -un)}" -n "am_learn_$RUN_NAME" -t RUNNING,COMPLETING,PENDING -o %i 2>&1) ||
     { echo "refused: squeue failed ($q): not submitting blind"; exit 3; }
-  q=$(echo "$q" | grep -E '^[0-9]+$' | tr '
-' ' ')
-  [ -z "$q" ] || { echo "refused: a job am_learn_$RUN_NAME is already running or pending ($q)"; exit 3; }
-  if [ -f "$BASE/runs/$RUN_NAME/alive" ] && [ $(( $(date +%s) - $(stat -c %Y "$BASE/runs/$RUN_NAME/alive") )) -lt 180 ]; then
-    echo "refused: $BASE/runs/$RUN_NAME/alive is younger than 3 min ($(cat "$BASE/runs/$RUN_NAME/alive"))"; exit 3
+  q=$(echo "$q" | grep -E '^[0-9]+$' | tr '\n' ' ')
+  [ -z "$q" ] || { echo "refused: a job am_learn_$RUN_NAME is already running, completing or pending ($q)"; exit 3; }
+  al=$BASE/runs/$RUN_NAME/alive
+  if [ -f "$al" ] && ! grep -q ' ended' "$al" && [ $(( $(date +%s) - $(stat -c %Y "$al") )) -lt 180 ]; then
+    echo "refused: $al is younger than 3 min ($(cat "$al"))"; exit 3
   fi
 fi
 SB=${TL_SBATCH:-/opt/slurm/bin/sbatch}

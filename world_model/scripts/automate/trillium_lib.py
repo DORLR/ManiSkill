@@ -24,7 +24,8 @@ CLI (used by the shell scripts):
     python trillium_lib.py ready <R> <ok> <step> <seen>               -> exit 0 when the learner logged step >= need_R
     python trillium_lib.py pick <need> <log step> [kept steps...]     -> checkpoints worth pulling, in order
     python trillium_lib.py start-args <log.jsonl>                     -> the first start record's args (json)
-    python trillium_lib.py args-gate <log.jsonl> <reference json>     -> "OK" (exit 0) / "DIFF {...}" (exit 1) / exit 3
+    python trillium_lib.py start-ref <log.jsonl>                      -> the first start record's args, split, per-step sizes
+    python trillium_lib.py args-gate <log.jsonl> <start-ref json>     -> "OK" (0) / "DIFF {...}" (4) / no start (3) / crash
     python trillium_lib.py chain-after <jobs.log>                     -> "stop <why>" or "continue" (chain-spin guard)
     python trillium_lib.py val500 <log.jsonl>                         -> seconds of the step-500 validation, or "none"
     python trillium_lib.py finished <pool> r<R>                       -> "traj <path>" ... "json <path>" per finished grasp
@@ -127,6 +128,42 @@ def start_args(log_text: str) -> dict | None:
     return None
 
 
+def start_ref(log_text: str) -> dict | None:
+    """The FIRST start record's gate fields: {"args", "split" (provenance.split), "windows_per_step",
+    "imitation_samples_per_step"} (None when there is none)."""
+    for line in log_text.splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("event") == "start":
+            return {"args": dict(r.get("args") or {}), "split": (r.get("provenance") or {}).get("split"),
+                    "windows_per_step": r.get("windows_per_step"),
+                    "imitation_samples_per_step": r.get("imitation_samples_per_step")}
+    return None
+
+
+WINDOWS_PER_STEP, IMITATION_PER_STEP = 160, 320
+
+
+def gate_problems(trillium: dict, reference: dict) -> dict:
+    """The args gate (trillium_learner.sh header 7, online_automate_remote.sh header 1): {problem: detail}, empty =
+    pass. trillium / reference: start_ref() dicts (the Trillium learner's first start record, the rs2 learner's).
+    The args may differ only in ARGS_MAY_DIFFER; the split identity must be the reference's; the Trillium step must
+    hold 160 windows and 320 imitation samples."""
+    out = {}
+    d = args_diff(trillium.get("args") or {}, reference.get("args") or {})
+    if d:
+        out["args"] = d
+    if trillium.get("split") != reference.get("split") or not trillium.get("split"):
+        out["split"] = [trillium.get("split"), reference.get("split")]
+    if trillium.get("windows_per_step") != WINDOWS_PER_STEP:
+        out["windows_per_step"] = trillium.get("windows_per_step")
+    if trillium.get("imitation_samples_per_step") != IMITATION_PER_STEP:
+        out["imitation_samples_per_step"] = trillium.get("imitation_samples_per_step")
+    return out
+
+
 def args_diff(a: dict, b: dict, may_differ=ARGS_MAY_DIFFER) -> dict:
     """{key: (a value, b value)} for every key whose values differ, except may_differ."""
     return {k: (a.get(k, "<missing>"), b.get(k, "<missing>")) for k in sorted(set(a) | set(b))
@@ -134,16 +171,21 @@ def args_diff(a: dict, b: dict, may_differ=ARGS_MAY_DIFFER) -> dict:
 
 
 def chain_after_job(records: list[dict]) -> tuple[str, str]:
-    """Chain-spin guard (trillium_learner.sh, end of a job): records = jobs.log, one {"job", "start_step",
-    "end_step", "rc", "killed"} per finished job, oldest first. ("stop", why) when the newest job ended with a
-    non-zero exit that was not a watchdog kill, or the two newest jobs both made no step progress."""
+    """Chain-spin guard (trillium_learner.sh, end of a job; the user's decision S4 of 2026-11-29): records =
+    jobs.log, one {"job", "start_step", "end_step", "rc", "killed"} per finished job, oldest first. ("stop", why) when
+    the newest job ended with a non-zero exit (not a watchdog kill) AND made no step progress; when the two newest
+    jobs both ended with non-zero exits (not watchdog kills); or when the two newest jobs both made no step progress.
+    Watchdog kills are counted apart (hangs.log: 3 in 24 h stop the chain)."""
     if not records:
         return "continue", ""
+    bad = lambda r: int(r.get("rc", 0)) != 0 and not r.get("killed")              # noqa: E731
+    flat = lambda r: int(r.get("end_step", 0)) <= int(r.get("start_step", 0))     # noqa: E731
     last = records[-1]
-    if int(last.get("rc", 0)) != 0 and not last.get("killed"):
-        return "stop", f"job {last.get('job')} ended with exit {last.get('rc')} (not a watchdog kill)"
-    flat = [r for r in records[-2:] if int(r.get("end_step", 0)) <= int(r.get("start_step", 0))]
-    if len(records) >= 2 and len(flat) == 2:
+    if bad(last) and flat(last):
+        return "stop", f"job {last.get('job')} ended with exit {last.get('rc')} without step progress"
+    if len(records) >= 2 and bad(records[-2]) and bad(last):
+        return "stop", f"jobs {records[-2].get('job')} and {last.get('job')} both ended with a non-zero exit"
+    if len(records) >= 2 and flat(records[-2]) and flat(last):
         return "stop", f"jobs {records[-2].get('job')} and {last.get('job')} made no step progress"
     return "continue", ""
 
@@ -254,21 +296,28 @@ def main(argv: list[str]) -> int:
         if sa is None:
             return 1
         print(json.dumps(sa, sort_keys=True))
-    elif cmd == "args-gate":                                  # args-gate <log.jsonl> <reference args json file>
-        sa = start_args(_read(a[0]))
-        if sa is None:
+    elif cmd == "start-ref":                                  # start-ref <log.jsonl> -> json of start_ref (exit 3: none)
+        sr = start_ref(_read(a[0]))
+        if sr is None:
+            return 3
+        print(json.dumps(sr, sort_keys=True))
+    elif cmd == "args-gate":                                  # args-gate <log.jsonl> <start-ref json file>
+        sr = start_ref(_read(a[0]))
+        if sr is None:
             print("no start record")
             return 3
-        d = args_diff(sa, json.loads(_read(a[1])))
+        d = gate_problems(sr, json.loads(Path(a[1]).read_text()))
         print("OK" if not d else "DIFF " + json.dumps(d, sort_keys=True))
-        return 0 if not d else 1
+        return 0 if not d else 4                              # 0 pass, 4 differs, 3 no start record; else a crash
     elif cmd == "chain-after":                                # chain-after <jobs.log> -> "stop <why>" or "continue"
-        recs = []
-        for ln in _read(a[0]).splitlines():
+        recs, lines = [], [ln for ln in _read(a[0]).splitlines() if ln.strip()]
+        for i, ln in enumerate(lines):
             try:
                 recs.append(json.loads(ln))
             except ValueError:
-                pass
+                if i == len(lines) - 1:
+                    print("stop", f"the last jobs.log line is unreadable: {ln[:200]!r}")
+                    return 0
         print(*chain_after_job(recs))
     elif cmd == "val500":
         v = val500_seconds(_read(a[0]))
