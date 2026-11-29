@@ -146,6 +146,17 @@ def start_ref(log_text: str) -> dict | None:
 WINDOWS_PER_STEP, IMITATION_PER_STEP = 160, 320
 
 
+def ref_problems(ref) -> list[str]:
+    """args_reference.json (start_ref of the rs2 learner) as the learner needs it: the keys whose value is missing or
+    of the wrong kind (args and split non-empty dicts, windows_per_step and imitation_samples_per_step whole numbers)."""
+    if not isinstance(ref, dict):
+        return ["<not an object>"]
+    bad = [k for k in ("args", "split") if not isinstance(ref.get(k), dict) or not ref.get(k)]
+    bad += [k for k in ("windows_per_step", "imitation_samples_per_step")
+            if not isinstance(ref.get(k), int) or isinstance(ref.get(k), bool)]
+    return bad
+
+
 def gate_problems(trillium: dict, reference: dict) -> dict:
     """The args gate (trillium_learner.sh header 7, online_automate_remote.sh header 1): {problem: detail}, empty =
     pass. trillium / reference: start_ref() dicts (the Trillium learner's first start record, the rs2 learner's).
@@ -301,6 +312,15 @@ def main(argv: list[str]) -> int:
         if sr is None:
             return 3
         print(json.dumps(sr, sort_keys=True))
+    elif cmd == "check-ref":                                  # check-ref <start-ref json>: exit 0 "OK", else 1 + why
+        try:
+            r = json.loads(Path(a[0]).read_text())
+        except (OSError, ValueError) as exc:
+            print(f"unreadable: {exc}")
+            return 1
+        bad = ref_problems(r)
+        print("OK" if not bad else "missing / wrong: " + ", ".join(bad))
+        return 0 if not bad else 1
     elif cmd == "args-gate":                                  # args-gate <log.jsonl> <start-ref json file>
         sr = start_ref(_read(a[0]))
         if sr is None:

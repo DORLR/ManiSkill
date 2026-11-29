@@ -15,17 +15,11 @@
 # default /project/rrg-cglee/qingxin/automate). <local pool>: the rs2 pool the rounds collect into (r<R>/,
 # logs/online.log, logs/remote.err, logs/ALERT, STOP, the learner mirror learner/<run>/). One instance per local pool
 # (flock <local pool>/.lock).
-# Trillium is reached only through the datamover. Commands run there, each verified read-only on tri-dm through rs2
-# on 2026-11-29: printf, echo, test, cat, ls, stat, date, sha256sum, basename, cd, mkdir -p, cp, mv, rsync, for and
-# while loops, $(( )) arithmetic, variable expansion ($SCRATCH, $PROJECT). TRI_SSH (default: ssh -F
-# /mnt/storage3/qingxin/keys/trillium_ssh_config with BatchMode=yes, ControlMaster=no, ConnectTimeout=30,
-# ServerAliveInterval=15, ServerAliveCountMax=4: the persistent master of the config's ControlPath is reused, a dead
-# master fails at once and never prompts for MFA), TRI_HOST (default tri-dm). Every remote call runs under
-# `timeout -k 5` (TRI_CMD_TIMEOUT 120 s; TRI_XFER_TIMEOUT 3600 s for rsync, which also has --timeout=300 and
-# --partial-dir=.rsync-partial) with stdin from /dev/null (only the remote file check reads a list from stdin); its
-# stderr goes to logs/remote.err; TRI_FAIL_ALERT (>= 1, default 6) consecutive transport failures (exit 124 / 137 /
-# 255 / rsync 12, 30, 35), and empty or malformed answers, give the ALERT "datamover unreachable". Every captured
-# remote answer is checked before use (a pipe's status is never trusted: the answer is captured, then parsed).
+# Trillium is reached only through the datamover: trillium_remote_lib.sh (the commands used there, timeouts, the
+# failure count and its ALERT "datamover unreachable"; this script's remote stderr goes to logs/remote.err, its count
+# to logs/remote.fails). Every captured remote answer is checked before use.
+# Kept checkpoints are archived by a separate process, trillium_archive.sh (its own lock, stop file and log; it is not
+# stopped by <local pool>/STOP or by this script's end); this script ALERTs once at its start when it is not running.
 # 1. Before any round:
 #    - code: this tree is frozen to <local pool>/code (collect_lib.sh cl_freeze_code; a restart keeps it); the round
 #      code may differ from the learner reference LEARNER_REF (default rs2's b313334 copy) only in online_automate.sh's
@@ -38,8 +32,9 @@
 #    - the split identity: the Trillium start record's provenance.split, the rs2 grasps collection's split identity
 #      (demo320.split_identity) and the rs2 learner's must all be equal, else refused.
 # 2. Learner state (every POLL_S, 300 s, while a round waits): <run>/log.jsonl, DONE.json (removed here when it is
-#    gone there), ALERT and STOP mirrored to <local pool>/learner/<run>/ (new ALERT lines and a STOP are copied into
-#    online.log); DONE.json ends the rounds. A start record whose --online is not <pool> is an ALERT (with its value).
+#    gone there), ALERT and STOP mirrored to <local pool>/learner/<run>/ (their new lines go to logs/ALERT, also from
+#    trillium_archive.sh, which polls throughout the run; each line once); DONE.json ends the rounds. A start record
+#    whose --online is not <pool> is an ALERT (with its value).
 #    The learner counts as running while <run>/alive is younger than 15 min; 6 h without a running learner is an
 #    ALERT (then every 6 h), but nothing waits for it: a round starts as soon as a checkpoint passes the gate.
 # 3. Round model gate (the user's rule U1, trillium_lib.py): need_R = max(s_R, read_{R-1} + 1000), s_R = 5500 +
@@ -52,8 +47,9 @@
 # 4. Collection: online_job.sh --mode collect --split train on physical GPU 1 (QX_WORKER_GPU must be unset or 1),
 #    <workers> x the given resources (U3: 5 x 11G / 400% / 5 GB for round 1), ATT_EXTRA as online_automate.sh.
 # 5. Streaming upload (U2: as on ManiSkill the learner sees a round while it is collected). The round's identity on
-#    Trillium is r<R>/.origin ("pool=<local pool> model_sha256=<model.json's sha256>"), written before the first file;
-#    a remote r<R> with DONE is never streamed into, and one whose .origin differs is refused (ALERT). Every STREAM_S
+#    Trillium is r<R>/.origin ("pool=<local pool> model_sha256=<model.json's sha256>"), written (or checked) before
+#    the collection job starts: a remote r<R> with DONE while the local round is not done, or whose .origin differs,
+#    refuses the round (ALERT) before anything is collected. Every STREAM_S
 #    (120 s) during the collection, and once more after it, the round's finished grasps (trillium_lib.py finished:
 #    the result files train_wm320._finished_grasps of b313334 reads, results/*/*.json without "error") go up in this
 #    order: (a) their trajectory files (rsync --files-from), (b) a remote check that every one exists, which must
@@ -66,23 +62,18 @@
 #    path), so the learner's online_entries (b313334) never reads a grasp whose trajectory files are missing, and reads
 #    the round as complete only with DONE and manifest.json, both written after all its files. A remote r<R> with DONE
 #    and another manifest sha256 is refused (ALERT). The next round waits for this round's publish.
-# 6. Kept checkpoints: a background loop (every POLL_S, from the start until the learner's DONE.json or STOP, also
-#    after the last round) copies <run>/step<N>.pt to $PROJECT/automate/runs/<run>/ on Trillium with rsync on the
-#    datamover (temp + rename; a file whose size or mtime changed is copied again). Compute nodes cannot write
-#    $PROJECT; the datamover can.
+# 6. Kept checkpoints: trillium_archive.sh (above). Started on its own, before or after this script:
+#      bash -c 'source <tree>/scripts/automate/caps.sh; qx_run prep archive-tri-<run> 1G 50% 0 \
+#               bash <tree>/scripts/automate/trillium_archive.sh <run name> <local pool>' < /dev/null
 # 7. The two selection tests (act_done, wm), the pairing check and the stop rule: the block below is a verbatim copy
 #    of online_automate.sh's (tested), with min_step = need_R.
 # Log: <local pool>/logs/online.log (+ remote.err, ALERT). Stop: date > <local pool>/STOP (checked between steps).
+# At its exit (any path, also TERM / HUP / INT) the running stream is flagged to stop and the stream and publish
+# processes are killed with their children; no background process keeps the pool lock (a restart is never blocked).
 set -u
 [ $# -ge 10 ] || { echo "usage: bash online_automate_remote.sh <run> <pool> <local pool> <grasps> <workers> <torch MiB> <MemoryMax> <CPUQuota> <GPU GB> <last round> [starts]"; exit 1; }
 RUN_NAME=$1; POOL_NAME=$2; P=$(readlink -m "$3"); GR=$(readlink -f "$4")
 workers=$5; tmib=$6; MEM=$7; CPU=$8; GPU=$9; r1=${10}; starts=${11:-3}
-TRI_SSH=${TRI_SSH:-ssh -F /mnt/storage3/qingxin/keys/trillium_ssh_config -o BatchMode=yes -o ControlMaster=no -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4}
-TRI_HOST=${TRI_HOST:-tri-dm}
-TRI_CMD_TIMEOUT=${TRI_CMD_TIMEOUT:-120}
-TRI_XFER_TIMEOUT=${TRI_XFER_TIMEOUT:-3600}
-TRI_FAIL_ALERT=${TRI_FAIL_ALERT:-6}
-TRI_LEARNER_PROJECT=${TRI_LEARNER_PROJECT:-/project/rrg-cglee/qingxin/automate}
 LEARNER_REF=${LEARNER_REF:-/mnt/storage3/qingxin/automate/code/automate-autodl_b313334/world_model}
 RS2_LEARNER_LOG=${RS2_LEARNER_LOG:-/mnt/storage3/qingxin/automate/train/wm320_segformer_b1_s0_rs2_b313334_online/log.jsonl}
 POLL_S=${POLL_S:-300}
@@ -94,59 +85,8 @@ source "$LIVE/scripts/automate/caps.sh"
 source "$LIVE/scripts/automate/collect_lib.sh"
 source "$LIVE/scripts/automate/rounds_lib.sh"
 LIB=$LIVE/scripts/automate/trillium_lib.py
-MIR=$P/learner/$RUN_NAME
-RERR=$P/logs/remote.err
-[[ "$TRI_FAIL_ALERT" =~ ^[1-9][0-9]*$ ]] || TRI_FAIL_ALERT=6
-remote_paths() {   # RRUN / RPOOL / PRUN from TRI_BASE and TRI_PROJ (set once)
-  RRUN=$TRI_BASE/runs/$RUN_NAME; RPOOL=$TRI_BASE/pools/$POOL_NAME; PRUN=${TRI_PROJ:-}/automate/runs/$RUN_NAME
-}
-TRI_BASE=${TRI_BASE:-}; TRI_PROJ=${TRI_PROJ:-}
-remote_paths
-
-ralert() { echo "[$(date '+%F %T')] $*" | tee -a "$P/logs/ALERT" >> "$P/logs/online.log"; }
-
-tri_fail() {   # <what> <detail>: one more consecutive failure (logs/remote.fails, written atomically); ALERT every N
-  local n f=$P/logs/remote.fails
-  n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 ))
-  echo "$n" > "$f.tmp.$BASHPID" && mv -f "$f.tmp.$BASHPID" "$f"
-  [ $(( n % TRI_FAIL_ALERT )) = 0 ] &&
-    ralert "datamover unreachable: $n consecutive failures ($1: $2; last error: $(tail -1 "$RERR" 2>/dev/null | cut -c1-300))"
-  return 0
-}
-tri_ok() { local f=$P/logs/remote.fails; echo 0 > "$f.tmp.$BASHPID" && mv -f "$f.tmp.$BASHPID" "$f"; }
-
-rcall() {   # <timeout s> <what> <command...>: stderr to remote.err, transport failures counted; the exit code
-  local t=$1 what=$2 rc e=$RERR.$BASHPID; shift 2
-  timeout -k 5 "$t" "$@" 2> "$e"; rc=$?
-  [ -s "$e" ] && sed "s/^/$(date '+%F %T') $what (exit $rc): /" "$e" >> "$RERR"
-  rm -f "$e"
-  case $rc in 124|137|255|12|30|35) tri_fail "$what" "exit $rc" ;; *) tri_ok ;; esac
-  return $rc
-}
-rcmd() { rcall "$TRI_CMD_TIMEOUT" "ssh" $TRI_SSH "$TRI_HOST" "$@" < /dev/null; }
-rcmd_in() { rcall "$TRI_CMD_TIMEOUT" "ssh" $TRI_SSH "$TRI_HOST" "$@"; }        # reads stdin (the remote file check)
-rsync_tri() { rcall "$TRI_XFER_TIMEOUT" "rsync" rsync -a --timeout=300 --partial-dir=.rsync-partial -e "$TRI_SSH" "$@" < /dev/null; }
-
-remote_sha() {   # <remote file> -> its sha256 (64 hex digits) or non-zero (a failure, never another file's answer)
-  local out
-  out=$(rcmd "sha256sum < $1") || return 1
-  out=${out:0:64}
-  [[ "$out" =~ ^[0-9a-f]{64}$ ]] || { tri_fail "sha256sum $1" "malformed answer"; return 1; }
-  echo "$out"
-}
-
-resolve_remote() {   # $SCRATCH / $PROJECT on Trillium, once (header); an empty or relative answer is a failure
-  local s p
-  if [ -z "$TRI_BASE" ]; then
-    s=$(rcmd 'printf %s "$SCRATCH"') && [[ "$s" == /* ]] || { tri_fail "\$SCRATCH" "answer '${s:-}'"; return 1; }
-    TRI_BASE=$s/automate
-  fi
-  if [ -z "$TRI_PROJ" ]; then
-    p=$(rcmd 'printf %s "$PROJECT"') && [[ "$p" == /* ]] || { tri_fail "\$PROJECT" "answer '${p:-}'"; return 1; }
-    TRI_PROJ=$p
-  fi
-  remote_paths
-}
+LOG=$P/logs/online.log; RERR=$P/logs/remote.err; RFAILS=$P/logs/remote.fails
+source "$LIVE/scripts/automate/trillium_remote_lib.sh"
 
 remote_alive_age() {   # -> seconds since <run>/alive was written, "none", or non-zero
   local out
@@ -156,7 +96,7 @@ remote_alive_age() {   # -> seconds since <run>/alive was written, "none", or no
 }
 
 mirror_learner() {   # header 2: 0 when the mirror is current (DONE.json present there iff on Trillium)
-  local r f n m
+  local r
   mkdir -p "$MIR"
   rsync_tri "$TRI_HOST:$RRUN/log.jsonl" "$MIR/log.jsonl" || return 1
   rcmd "test -f $RRUN/DONE.json"; r=$?
@@ -165,16 +105,7 @@ mirror_learner() {   # header 2: 0 when the mirror is current (DONE.json present
     1) rm -f "$MIR/DONE.json" ;;
     *) return 1 ;;
   esac
-  for f in ALERT STOP; do                                     # the learner's own ALERT / STOP into this log
-    rcmd "test -f $RRUN/$f"; r=$?
-    [ $r = 0 ] || continue
-    rsync_tri "$TRI_HOST:$RRUN/$f" "$MIR/$f" || continue
-    n=$(wc -l < "$MIR/$f"); m=$(cat "$MIR/.$f.seen" 2>/dev/null || echo 0)
-    if [ "$n" -gt "$m" ]; then
-      tail -n "$(( n - m ))" "$MIR/$f" | sed "s/^/Trillium $f: /" | while read -r ln; do olog "$ln"; done
-      echo "$n" > "$MIR/.$f.seen"
-    fi
-  done
+  mirror_alerts                                               # the learner's own ALERT / STOP into logs/ALERT
   return 0
 }
 
@@ -182,26 +113,6 @@ model_step() {   # <checkpoint> -> its "step" (torch.load with mmap: the file is
   "$CL_PY" -I -c 'import sys, torch
 ck = torch.load(sys.argv[1], map_location="cpu", weights_only=False, mmap=True)
 print(int(ck["step"]))' "$1" 2>>"$RERR"
-}
-
-archive_checkpoints() {   # header 6
-  local out
-  [ -n "$TRI_PROJ" ] || return 0
-  out=$(rcmd "mkdir -p $PRUN && if ls $RRUN/step*.pt >/dev/null 2>&1; then rsync -a --out-format=%n $RRUN/step*.pt $PRUN/; fi") ||
-    { olog "archiving the kept checkpoints to $PRUN failed (remote.err)"; return 1; }
-  [ -z "$out" ] || olog "archived to $TRI_HOST:$PRUN: $(echo "$out" | tr '\n' ' ')"
-}
-
-archive_loop() {   # header 6: every POLL_S until the learner's DONE.json or STOP, <local pool>/STOP or the flag file
-  local t
-  while [ ! -e "$P/STOP" ] && [ ! -e "$P/logs/archive.stop" ]; do
-    archive_checkpoints
-    if rcmd "test -f $RRUN/DONE.json || test -f $RRUN/STOP"; then
-      archive_checkpoints; olog "the learner has DONE.json or STOP: archiving ends"; return 0
-    fi
-    t=0
-    while [ $t -lt "$POLL_S" ] && [ ! -e "$P/logs/archive.stop" ]; do sleep 1; t=$(( t + 1 )); done
-  done
 }
 
 kept_steps() {   # the N of <run>/step<N>.pt
@@ -232,6 +143,7 @@ try_pull() {   # <R> <need> <checkpoint name> <read_prev> -> 0 when r<R>/model.j
     olog "round $R: $c is at step ${st:-unreadable} < need $need; kept as model.pt.tmp, waiting"; return 1
   fi
   sha=$(sha256sum < "$D/model.pt.tmp" | cut -c1-64)
+  is_sha "$sha" || { olog "round $R: sha256 of model.pt.tmp unreadable ('$sha')"; return 1; }
   printf '{"round": %s, "step": %s, "need": %s, "read_prev": %s, "source": "%s", "sha256": "%s", "pulled": "%s"}\n' \
     "$R" "$st" "$need" "$seen" "$TRI_HOST:$RRUN/$c" "$sha" "$(date '+%F %T')" > "$D/model.json.tmp" &&
     mv -f "$D/model.json.tmp" "$D/model.json" && mv "$D/model.pt.tmp" "$D/model.pt" || return 1
@@ -264,7 +176,7 @@ wait_round() {   # <R> (header 2, 3)
     else
       [ "$down_since" = 0 ] && down_since=$(date +%s)
       if [ $(( $(date +%s) - down_since )) -ge $(( DOWN_ALERT_S * (alerted + 1) )) ]; then
-        ralert "round $R: the Trillium learner has not been running for $(( ($(date +%s) - down_since) / 3600 )) h (alive age $age)"
+        ralert "round $R: the Trillium learner has not been running for $(( ($(date +%s) - down_since) / 3600 )) h (alive age $age): check its queue; queue jobs with trillium_queue.sh $RUN_NAME $POOL_NAME <N> on a Trillium login node"
         alerted=$(( alerted + 1 ))
       fi
     fi
@@ -329,6 +241,7 @@ publish_round() {   # <R> (header 5): 0 complete and equal to the local round; 2
   local R=$1 D=$P/r$1 rr=$RPOOL/r$1 L=$P/logs/upload_r$1.$BASHPID lsha rs st o
   [ -e "$D/DONE" ] && [ -f "$D/manifest.json" ] || { olog "round $R: no DONE / manifest.json, nothing to publish"; return 1; }
   lsha=$(sha256sum < "$D/manifest.json" | cut -c1-64)
+  is_sha "$lsha" || { olog "round $R: sha256 of manifest.json unreadable ('$lsha')"; return 1; }
   rcmd "test -e $rr/DONE && test -f $rr/manifest.json"; st=$?
   if [ $st = 0 ]; then
     rs=$(remote_sha "$rr/manifest.json") || return 1
@@ -421,7 +334,6 @@ cl_static_budget "$workers" "$MEM" "$CPU" "$GPU" 1 || exit 1
 mkdir -p "$P/logs"
 exec {LK}>>"$P/.lock"
 flock -n "$LK" || { echo "refused: another online_automate_remote.sh runs on $P ($P/.lock)"; exit 1; }
-LOG=$P/logs/online.log
 olog() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
 cl_freeze_code "$LIVE" "$P" | tee -a "$LOG"; [ ${PIPESTATUS[0]} -eq 0 ] || exit 1
 CODE=$P/code
@@ -460,9 +372,23 @@ done
 g=$(check_split); rc=$?
 [ $rc = 0 ] || { ralert "refused: split identity (Trillium start record, rs2 learner, grasps collection): ${g:-crash, exit $rc}"; exit 1; }
 olog "split identity: the Trillium learner, the rs2 learner and the grasps collection agree"
-rm -f "$P/logs/archive.stop"
-archive_loop {LK}>&- & ALP=$!                                 # the pool lock is not inherited (a restart is not blocked)
-trap 'touch "$P/logs/archive.stop"; kill -0 $ALP 2>/dev/null && olog "the checkpoint archive stops with the rounds (a restart resumes it)"' EXIT
+if ( exec {a}>>"$P/.archive.lock"; flock -n "$a" ); then
+  ralert "the checkpoint archiver is not running for $P: start trillium_archive.sh $RUN_NAME $P (header 6)"
+fi
+kill_tree() {   # <pid>: TERM to it and its descendants (children first listed, then itself)
+  local c
+  for c in $(ps -o pid= --ppid "$1" 2>/dev/null); do kill_tree "$c"; done
+  kill "$1" 2>/dev/null
+}
+on_exit() {   # header: stop the stream, end the background processes, never leave an orphan holding the pool
+  [ -n "${R:-}" ] && touch "$P/logs/stream_r$R.stop"
+  local p
+  for p in ${SPID:-} ${PUBPID:-}; do kill_tree "$p"; done
+  wait 2>/dev/null
+}
+SPID=""; PUBPID=""
+trap on_exit EXIT
+trap 'exit 143' TERM HUP INT
 job() {   # <job dir> <prepare args...> (online_automate.sh)
   bash "$CODE/scripts/automate/online_job.sh" "$CODE" "$SW" "$1" "$workers" "$MEM" "$CPU" "$GPU" "${@:2}"
 }
@@ -474,7 +400,7 @@ pub_wait() {   # the previous round's background publish must be complete before
   [ $rc = 3 ] && { olog "$P/STOP: rounds end (round $PUBR not published)"; exit 0; }
   olog "round $PUBR could not be published (exit $rc); rounds stop"; exit 1
 }
-best=-1; worse=0; PUBPID=""
+best=-1; worse=0
 for R in $(seq 1 "$r1"); do
   pub_wait
   D=$P/r$R
@@ -484,20 +410,30 @@ for R in $(seq 1 "$r1"); do
     [ -e "$D/model.pt" ] || wait_round "$R"
     min_step=$("$CL_PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["need"])' "$D/model.json") ||
       { olog "round $R: $D/model.json unreadable"; exit 1; }
+    while true; do                                            # header 5: the round's identity before collecting
+      ensure_origin "$R"; o=$?
+      [ $o = 1 ] || break
+      [ -e "$P/STOP" ] && { olog "$P/STOP: rounds end before round $R"; exit 0; }
+      olog "round $R: its .origin on Trillium is not written or checked yet (remote.err); retry in $POLL_S s"; sleep "$POLL_S"
+    done
+    case $o in
+      2) olog "round $R refused: another round's .origin on Trillium (ALERT); rounds stop"; exit 1 ;;
+      3) ralert "refused: $TRI_HOST:$RPOOL/r$R already has DONE while the local round $R is not done: check by hand"; exit 1 ;;
+    esac
     olog "round $R collects with $D/model.pt (model.json: $(cat "$D/model.json")); $workers workers x $MEM / $CPU / $GPU GB on GPU 1; extra options: ${ATT_EXTRA:-none}"
     rm -f "$P/logs/stream_r$R.stop"
-    stream_round "$R" & SPID=$!
+    stream_round "$R" {LK}>&- & SPID=$!
     job "$D" --grasps "$GR" --ckpt "$D/model.pt" --mode collect --split train --pool "$P" --round "$R" --starts "$starts" \
       --torch-mib "$tmib" --max-retries 0 --min-step "$min_step" "${att_extra[@]}" >> "$LOG" 2>&1
     rc=$?
-    touch "$P/logs/stream_r$R.stop"; wait "$SPID"; src=$?
+    touch "$P/logs/stream_r$R.stop"; wait "$SPID"; src=$?; SPID=""
     [ $src = 2 ] && { olog "round $R: streaming refused (.origin); rounds stop"; exit 1; }
     stop_on_start_success "$rc" "round $R collection"
     [ -e "$D/DONE" ] || { olog "round $R has no DONE (job exit $rc); rounds stop"; exit 1; }
   fi
   min_step=$("$CL_PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["need"])' "$D/model.json") ||
     { olog "round $R: $D/model.json unreadable"; exit 1; }
-  publish_loop "$R" & PUBPID=$!; PUBR=$R
+  publish_loop "$R" {LK}>&- & PUBPID=$!; PUBR=$R
   # ---- the selection tests and the stop rule: verbatim online_automate.sh (test_trillium_remote.py checks it) ----
   for m in act_done wm; do
     O=$D/select_$m
@@ -522,6 +458,5 @@ for R in $(seq 1 "$r1"); do
   if [ "$worse" -ge 2 ]; then olog "two rounds without improvement; rounds end after round $R"; break; fi
 done
 pub_wait
-olog "rounds ended; archiving the kept checkpoints until the learner's DONE.json (or STOP)"
-wait "$ALP"
+olog "rounds ended (the checkpoint archiver, trillium_archive.sh, runs on its own until the learner's DONE.json)"
 exit 0

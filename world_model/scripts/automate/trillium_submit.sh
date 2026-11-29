@@ -1,6 +1,7 @@
 #!/bin/bash
 # Submit one job of the Trillium learner chain (trillium_learner.sh; 2026-11-29: training moves to Trillium, the
-# collection stays on rs2). Run on a Trillium login node (ssh trillium-gpu), or from inside a chain job (its successor):
+# collection stays on rs2). Run on a Trillium login node (ssh trillium-gpu); Trillium refuses it from a compute job
+# (smoke 2026-11-29), so the chain is queued by trillium_queue.sh, which calls this script (a job's own try is harmless):
 #   bash <launcher dir>/trillium_submit.sh <run name> <pool name> [extra sbatch options, e.g. --dependency=afterany:123]
 # <launcher dir> = the folder of this script and trillium_learner.sh / trillium_lib.py on Trillium (a copy of this
 # tree's scripts/automate, e.g. $SCRATCH/automate/launcher/<commit>); the job gets it as its third argument (Slurm runs

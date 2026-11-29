@@ -15,20 +15,30 @@
 #      named am_learn_<run> in RUNNING / COMPLETING -> exit 0, nothing submitted; <run>/alive counts only while the job
 #      it names is itself RUNNING / COMPLETING (squeue -j), so the chain's own successor, started by afterany right
 #      after its predecessor wrote alive, is never blocked (the predecessor also stamps alive "ended" at its end).
-#      A failing squeue ends the job without submitting.
+#      Every squeue call is tried 3 times, TL_SQ_SLEEP (10 s) apart; "Invalid job id" (squeue -j of a job Slurm has
+#      already purged, exit 1) means not running. A squeue still failing after 3 tries ends the job without submitting.
 #   3. code: b313334 (the rs2 learner's) frozen once into <run>/code; <run>/code.sha256 (read-only) must equal
 #      TL_EXPECT_CODE (78bb7c35..., measured on rs2 and Trillium 2026-11-29) and the frozen tree in every job;
 #      TDMPC2_DIR's tree must equal TL_EXPECT_TDMPC2 (1ea3e07c..., rs2's /mnt/storage2/qingxin/code/tdmpc2_orig/tdmpc2
-#      and Trillium's copy, measured 2026-11-29); the NCCL 2.27.7 library and <launcher>/args_reference.json must
-#      exist. Versions logged: python packages (torch, numpy, scipy, transformers, sklearn, tensordict: tensordict
+#      and Trillium's copy, measured 2026-11-29); the NCCL 2.27.7 library must exist and <launcher>/args_reference.json
+#      must parse with the keys args, split, windows_per_step, imitation_samples_per_step (trillium_lib.py check-ref).
+#      Versions logged: python packages (torch, numpy, scipy, transformers, sklearn, tensordict: tensordict
 #      comes from the venv), the NCCL library's ncclGetVersion and torch.cuda.nccl.version() under the same LD_PRELOAD
 #      as the ranks (what a rank loads).
-#   4. the successor: trillium_submit.sh --dependency=afterany:<this job>, unless a pending job of the same name
-#      already depends on afterany:<this job> (squeue -o "%i %E"; a failing squeue: no submission, ALERT).
+#   4. the successor: the chain is queued from a login node by trillium_queue.sh (Trillium refuses sbatch for
+#      compute_full_node from a compute job, smoke 2026-11-29). When no pending job of the same name depends on
+#      afterany:<this job> (squeue -o "%i %E"), the job still tries trillium_submit.sh --dependency=afterany:<this
+#      job> (harmless); if that fails, squeue is asked again: a successor now pending is one log line, none is the
+#      ALERT "chain ends after this job: run trillium_queue.sh on a login node" (rs2 mirrors it). A failing squeue: no
+#      submission, ALERT.
 #   5. the learner: torchrun --standalone --nproc_per_node 4 train_wm320.py with the rs2 learner's arguments except the
 #      batch split (--wm-batch 20 --bc-batch 40 --accum 2: 4 x 20 x 2 = 160 windows, 320 imitation samples per step,
 #      as 1 GPU x 16 x 10) and --device cuda, plus --resume (a fresh run dir starts at step 0) and --online <pool>.
 #      --keep-every 5000 is the running rs2 learner's own value (its start record), kept on purpose (U4).
+#      Online mixing (train_wm320 of b313334, --online-frac 0.5): each micro-batch holds wo = round(0.5 x wm_batch)
+#      online windows, 10 here against 8 on rs2; per optimiser step both make 80 of 160 windows (4 x 2 x 10 and
+#      1 x 10 x 8). The mixing threshold differs accordingly: the online data are mixed in once the pool has
+#      >= --online-min 100 trajectories AND >= wo windows, i.e. >= 10 windows here, >= 8 on rs2.
 #      Environment as $SCRATCH/automate/speed_trillium.sh (measured 0.779 steps/s); LD_PRELOAD (NCCL 2.27.7: the
 #      bundled 2.26.2 hangs in group.cc:83 under DDP) only on the torchrun command; WM_DEDICATED_GPUS=1 (no QX_GPU_GB
 #      cap on a whole node); HF / TORCH caches copied to $SCRATCH (HF needs a writable cache; $PROJECT is read-only
@@ -40,12 +50,13 @@
 #   7. heartbeat <run>/alive every 60 s (atomic): "job <id> step <newest logged step> time <ISO time>" ("ended" added
 #      at the job's end); rs2 counts the learner as running while it is younger than 15 min. It also:
 #      - logs the startup time (job start to its first data or training record) and the step-500 validation's
-#        seconds; either above 15 min is an ALERT;
+#        seconds (once per run: <run>/val500.logged); either above 15 min is an ALERT;
 #      - runs the args gate once per run (trillium_lib.py args-gate against args_reference.json = the rs2 learner's
 #        start record, trillium_lib.py start-ref at deployment): only data, out, online, wm_batch, bc_batch, accum,
 #        device, resume may differ, the split identity (provenance.split) must be equal, and the step must hold 160
-#        windows and 320 imitation samples. A difference: ALERT, <run>/STOP, torchrun and its ranks killed. A crash
-#        of the gate itself is an ALERT ("crash") and the gate runs again at the next beat.
+#        windows and 320 imitation samples. Passed: <run>/args_gate.done ("OK"; later jobs skip the gate). A
+#        difference: ALERT, <run>/STOP, torchrun and its ranks killed (nothing marked done: a resubmitted job gates
+#        again). A crash of the gate itself is an ALERT ("crash") and the gate runs again at the next beat.
 #   8. hang watchdog every TL_WD_PERIOD s (default 300; trillium_lib.py watchdog_step): log.jsonl not grown for 25 min
 #      AND the mean GPU power below 200 W at 3 consecutive checks -> ALERT, SIGTERM then (TL_KILL_GRACE s, default 60)
 #      SIGKILL to torchrun's process group and to each rank's own process group (the ranks start in new sessions);
@@ -65,6 +76,7 @@ TL_WD_PERIOD=${TL_WD_PERIOD:-300}
 TL_HB_PERIOD=${TL_HB_PERIOD:-60}
 TL_KILL_GRACE=${TL_KILL_GRACE:-60}
 TL_SLOW_S=${TL_SLOW_S:-900}
+TL_SQ_SLEEP=${TL_SQ_SLEEP:-10}
 TL_PROJECT=${TL_PROJECT:-/project/rrg-cglee/qingxin/automate}
 TL_CODE_SRC=${TL_CODE_SRC:-$TL_PROJECT/code/b313334/world_model}
 TL_TDMPC2=${TL_TDMPC2:-$TL_PROJECT/code/tdmpc2_orig/tdmpc2}
@@ -118,8 +130,17 @@ tl_chain() {   # header 1 -> "stop <why>" / "continue"; non-zero when the check 
   "$PY" -I "$HERE/trillium_lib.py" chain "$RUN"
 }
 
-tl_sq() {   # squeue with a time limit; its output, its exit code
-  timeout -k 5 60 "$SQUEUE" "$@" 2>&1
+tl_sq() {   # header 2: squeue under a time limit, 3 tries TL_SQ_SLEEP apart; "Invalid job id" (-j of a purged job)
+            # = no rows; its output, 0 or the last exit code
+  local out rc i
+  for i in 1 2 3; do
+    out=$(timeout -k 5 60 "$SQUEUE" "$@" 2>&1); rc=$?
+    [ $rc = 0 ] && { echo "$out"; return 0; }
+    echo "$out" | grep -qi 'invalid job id' && return 0
+    [ $i -lt 3 ] && sleep "$TL_SQ_SLEEP"
+  done
+  echo "$out"
+  return $rc
 }
 
 tl_guard() {   # header 2 -> 0: go on; 1: another job holds the run dir; 2: squeue unusable (each with an ALERT)
@@ -148,9 +169,15 @@ tl_submit_next() {   # header 4
   n=$(echo "$q" | grep -E '^[0-9]+ ' | grep -c "afterany:$JOB\b")
   if [ "${n:-0}" -gt 0 ]; then tl_log "successor: a pending job of am_learn_$RUN_NAME already depends on afterany:$JOB"; return 0; fi
   if out=$(bash "$HERE/trillium_submit.sh" "$RUN_NAME" "$POOL_NAME" --dependency="afterany:$JOB" 2>&1); then
-    tl_log "successor submitted: $out"
+    tl_log "successor submitted: $out"; return 0
+  fi
+  # Trillium refuses sbatch for compute_full_node from a compute job (smoke 2026-11-29): the chain is queued from a
+  # login node (trillium_queue.sh); only a missing successor is an ALERT
+  if q=$(tl_sq -h -u "$ME" -n "am_learn_$RUN_NAME" -t PENDING -o "%i %E") &&
+     [ "$(echo "$q" | grep -E '^[0-9]+ ' | grep -c "afterany:$JOB\b")" -gt 0 ]; then
+    tl_log "successor: submitting from the job failed ($(echo "$out" | tail -1)); a pending job already depends on afterany:$JOB"
   else
-    tl_alert "could not submit the successor (the chain ends after this job unless one is submitted by hand): $out"
+    tl_alert "chain ends after this job: run trillium_queue.sh on a login node (no pending job depends on afterany:$JOB; submitting from the job: $(echo "$out" | tail -1))"
   fi
 }
 
@@ -203,6 +230,7 @@ tl_heartbeat() {   # [<log.jsonl lines before torchrun started>] (header 7)
   local s n0=${1:-} v rc gated=0 started=0 slow=0 val=0 tr
   [[ "$n0" =~ ^[0-9]+$ ]] || n0=$(cat "$RUN/log.jsonl" 2>/dev/null | wc -l)
   [ -e "$RUN/args_gate.done" ] && gated=1
+  [ -e "$RUN/val500.logged" ] && val=1
   while true; do
     s=$(tl_step)
     echo "job $JOB step $s time $(date -Is)" > "$RUN/alive.tmp" && mv -f "$RUN/alive.tmp" "$RUN/alive"
@@ -218,7 +246,7 @@ tl_heartbeat() {   # [<log.jsonl lines before torchrun started>] (header 7)
     if [ $val = 0 ]; then
       v=$("$PY" -I "$HERE/trillium_lib.py" val500 "$RUN/log.jsonl" 2>/dev/null)
       if [ -n "$v" ] && [ "$v" != none ]; then
-        val=1; tl_log "the step-500 validation took $v s"
+        val=1; echo "$v" > "$RUN/val500.logged"; tl_log "the step-500 validation took $v s"
         awk -v v="$v" -v m="$TL_SLOW_S" 'BEGIN { exit !(v > m) }' && tl_alert "slow validation: the step-500 validation took $v s"
       fi
     fi
@@ -227,7 +255,7 @@ tl_heartbeat() {   # [<log.jsonl lines before torchrun started>] (header 7)
       case $rc in
         0) gated=1; echo "OK" > "$RUN/args_gate.done"; tl_log "args gate: the start record matches the rs2 learner's" ;;
         3) ;;                                                     # no start record yet
-        4) gated=1; echo "$v" > "$RUN/args_gate.done"
+        4) gated=1
            tl_stop "args gate: the start record differs from the rs2 learner's: $v"
            tr=$(cat "$RUN/logs/torchrun_$JOB.pid" 2>/dev/null)
            if [[ "$tr" =~ ^[0-9]+$ ]]; then tl_alert "args gate: killing torchrun $tr and its ranks"; tl_kill_all "$tr"; fi ;;
@@ -316,8 +344,8 @@ tl_guard; g=$?
 tl_freeze || exit 1
 tl_check_tdmpc2 || exit 1
 [ -f "$TL_NCCL" ] || { tl_alert "refused: $TL_NCCL missing (NCCL 2.27.7; the bundled 2.26.2 hangs under DDP)"; exit 1; }
-[ -f "$HERE/args_reference.json" ] ||
-  { tl_alert "refused: $HERE/args_reference.json missing (the args gate's reference, header 7): no successor"; exit 1; }
+ref=$("$PY" -I "$HERE/trillium_lib.py" check-ref "$HERE/args_reference.json" 2>&1) ||
+  { tl_alert "refused: $HERE/args_reference.json unusable (the args gate's reference, header 7): $(echo "$ref" | tail -2 | tr '\n' ' '): no successor"; exit 1; }
 tl_log "versions: $(tl_versions | tr '\n' ' ')"
 tl_submit_next
 mkdir -p "$BASE/cache" && rsync -a "$TL_PROJECT/cache/" "$BASE/cache/" || tl_alert "copying the caches failed"
