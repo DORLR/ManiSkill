@@ -237,10 +237,13 @@ def collection(root: Path, plan_overrides: dict | None = None, grasp_seeds: dict
     return root
 
 
-def ckpt(path: Path, split: dict | None, offset_mode: str = "gap") -> Path:
+def ckpt(path: Path, split: dict | None, offset_mode: str = "gap", drop: str | None = None) -> Path:
+    """A fake AutoMate checkpoint with this code's label rules; drop = one rule key left out (an older checkpoint)."""
     import torch
+    from wm.tdmpc import wmdata320 as WD
+    rules = {"tilt_definition": "symmetric_angle", "term_mode": "first_seated", "done_mask": WD.DONE_MASK_AUTOMATE}
     torch.save({"offset_mode": offset_mode, "offset_weight": 1.0, "step": 77,
-                "tilt_definition": "symmetric_angle", "term_mode": "first_seated", "done_mask": "all_real_post_terminal",
+                **{k: v for k, v in rules.items() if k != drop},
                 "provenance": {"split": split} if split is not None else {}}, path)
     return path
 
@@ -329,6 +332,8 @@ def test_t3(tmp: Path) -> str:
     refused(lambda: RAA.build_job(job_args(grasps, ckpt(tmp / "other.pt", {**sid, "sha256": "0" * 64}))), "trained on the split")
     refused(lambda: RAA.build_job(job_args(grasps, ckpt(tmp / "none.pt", None))), "trained on the split")
     refused(lambda: RAA.build_job(job_args(grasps, ckpt(tmp / "along.pt", sid, "along"))), "offset_mode 'gap'")
+    for k in ("tilt_definition", "term_mode", "done_mask"):           # label rules checked in prepare (2026-11-29)
+        refused(lambda k=k: RAA.build_job(job_args(grasps, ckpt(tmp / f"no_{k}.pt", sid, drop=k))), "AutoMate labels are")
     refused(lambda: RAA.build_job(job_args(grasps, ok, max_retries=1)), "--max-retries must be 0")
     refused(lambda: RAA.build_job(job_args(grasps, ok, probe_max=2)), "--probe-max must be 0")
     msg = "train_wm320 part skipped (WM_LOCAL_LIGHT=1; run it on the server)"
@@ -462,6 +467,28 @@ def test_t6(tmp: Path) -> str:
     assert G["heldout_shape"]["clusters"] == 1 and G["heldout_shape"]["starts"] == 4 and G["heldout_shape"]["success"] == 0.75
     assert G["select"]["clusters"] == 2 and G["test"]["clusters"] == 1 and G["heldout_grasp_dp_m"]["success"] == 0.0
     assert G["heldout_shape"]["successes_on_band_above_top"] == 3 and G["select"]["successes_on_band_above_top"] == 0
+    assert s["strict_angle"] == "symmetric" and G["all"]["strict_success"] is None and G["all"]["strict_missing"] == 14
+    # strict figures from attempts of this code: strict_success (symmetric) and strict_success_full (full angle)
+    out2 = tmp / "res2"
+    strict = {"00015_g02": [(True, False), (False, False)], "00470_g00": [(True, True), (True, True)]}
+    for g in gs[:2]:
+        f = out2 / g["port"] / f"{g['grasp']}.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"grasp": g["grasp"], "starts": [
+            {"idx": i, "attempt": {"success": True, "stopped": "seated", "band_above_top_mm": -2.0, "start_success": False,
+                                   "strict_success": a, "strict_success_full": b}}
+            for i, (a, b) in enumerate(strict[g["grasp"]])]}))
+    s2, _ = RAA.summarise_automate(out2, gs[:2], 2, {})
+    assert s2["groups"]["all"]["strict_success"] == 0.75 and s2["groups"]["all"]["strict_success_full"] == 0.5, s2["groups"]["all"]
+    assert s2["groups"]["all"]["strict_missing"] == 0
+    # one attempt of the code before a657154 (no strict_success_full) in the group: no strict figure at all
+    f = out2 / "00470" / "00470_g00.json"
+    d = json.loads(f.read_text())
+    d["starts"][1]["attempt"].pop("strict_success_full")
+    f.write_text(json.dumps(d))
+    s3, _ = RAA.summarise_automate(out2, gs[:2], 2, {})
+    assert s3["groups"]["all"]["strict_success"] is None and s3["groups"]["all"]["strict_success_full"] is None
+    assert s3["groups"]["all"]["strict_missing"] == 1
     assert RAA.group_of({"grasp": "x_g00", "port": "x", "condition": "train"}) == ("train", "x_g00")
     sid = {"name": "automate_v1", "file": "split_automate_v1.json", "sha256": "a" * 64, "plan_sha": "p"}
     assert RAA.split_identity_matches(sid, dict(sid)) == []

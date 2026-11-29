@@ -229,11 +229,11 @@ def test_no_pin_length(tmp: Path):
     assert ag.gap_mm(z) == float(o[0])
     raises(lambda: ag.gap_mm(z, Poison(21.3)), ValueError, "do not pass pin_length_mm")
     torch.save(ckpt(m, provenance={"split": split}, **RULES), tmp / "am_old.pt")            # AutoMate, before decision 6
-    raises(lambda: WMAgent(str(tmp / "am_old.pt"), "cpu"), ValueError, "train a new one")
+    raises(lambda: WMAgent(str(tmp / "am_old.pt"), "cpu"), ValueError, "decision 6")
     torch.save(ckpt(m, offset_label="gap_mm", provenance={"split": split}, **RULES), tmp / "am_label.pt")   # pre-merge key only
-    raises(lambda: WMAgent(str(tmp / "am_label.pt"), "cpu"), ValueError, "train a new one")
+    raises(lambda: WMAgent(str(tmp / "am_label.pt"), "cpu"), ValueError, "decision 6")
     torch.save(ckpt(m, offset_mode="along", provenance={"split": split}, **RULES), tmp / "am_along.pt")
-    raises(lambda: WMAgent(str(tmp / "am_along.pt"), "cpu"), ValueError, "train a new one")
+    raises(lambda: WMAgent(str(tmp / "am_along.pt"), "cpu"), ValueError, "decision 6")
     torch.save(ckpt(m, offset_mode="probe"), tmp / "bad.pt")
     raises(lambda: WMAgent(str(tmp / "bad.pt"), "cpu"), ValueError, "unknown offset_mode")
     # attempt320: where self.L, face_gap_mm and port_spec appear in OnlineTester.attempt (source, no simulator)

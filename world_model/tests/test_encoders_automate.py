@@ -756,12 +756,14 @@ def test_automate_train(tmp: Path):
     assert ck["offset_mode"] == "gap" and "offset_label" not in ck and "offset_label" not in pv, \
         "AutoMate: the offset head learns the gap (decision 6; --offset-mode default gap)"
     assert ck["tilt_definition"] == "symmetric_angle" and ck["term_mode"] == "first_seated" and ck["max_pin_mm"] == 20.0
+    assert ck["done_mask"] == WD.DONE_MASK_AUTOMATE, ck.get("done_mask")
     m = refused(data, tmp / "t11m", *args, "--offset-mode", "along")            # decision 6: gap only on AutoMate
     assert "--offset-mode gap only" in m and not (tmp / "t11m").exists(), m
     assert (tmp / "t11" / "step2.pt").exists() and (tmp / "t11" / "DONE.json").exists()
     log = [json.loads(x) for x in (tmp / "t11" / "log.jsonl").read_text().splitlines()]
     start = [r for r in log if r.get("event") == "start"][0]
     assert start["max_pin_mm"] == 20.0 and start["tilt_definition"] == "symmetric_angle" and start["term_mode"] == "first_seated"
+    assert start["done_mask"] == WD.DONE_MASK_AUTOMATE, start.get("done_mask")
     assert start["trajectories"]["train"] == 3 and start["trajectories"]["select"] == 20, start["trajectories"]
     assert start["trajectories"]["heldout"] == 2 and start["trajectories"]["heldout_shape"] == 1, start["trajectories"]
     val = [r for r in log if r.get("event") == "val"][0]
@@ -813,6 +815,7 @@ def test_automate_train(tmp: Path):
         ("old_tilt", {"tilt_definition": "full_angle"}, "tilt_definition=full_angle"),
         ("old_term", {"term_mode": "last_step"}, "term_mode=last_step"),
         ("old_pin", {"max_pin_mm": 15.0}, "max_pin_mm=15.0"),
+        ("old_mask", {"done_mask": None}, "done_mask=None"),
     ):
         d = tmp / f"t11_{tag}"
         d.mkdir()
