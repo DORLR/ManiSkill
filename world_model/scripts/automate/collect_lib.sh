@@ -177,13 +177,15 @@ cl_prep() {
   grep -E '^PREFLIGHT OK' "$log"
 }
 
-cl_static_budget() {    # N MEM CPU GPU: N x each <= the caps (otherwise later workers could never start)
-  local n=$1 mem=$2 cpu=$3 gpu=$4 b
-  b=$(qx_to_bytes "$mem") && [[ "$cpu" =~ ^[0-9]+%$ ]] && [[ "$gpu" =~ ^[0-9]+$ ]] ||
-    { echo "refused: resources '$mem $cpu $gpu' unreadable"; return 1; }
+cl_static_budget() {    # N MEM CPU GPU [device 0 / 1, default 1]: N x each <= the caps (otherwise later workers could
+                        # never start); the GPU cap is the device's (caps.sh header "Placement": 72 GB GPU 1, 30 GB GPU 0)
+  local n=$1 mem=$2 cpu=$3 gpu=$4 dev=${5:-1} b gcap glabel
+  b=$(qx_to_bytes "$mem") && [[ "$cpu" =~ ^[0-9]+%$ ]] && [[ "$gpu" =~ ^[0-9]+$ ]] && [[ "$dev" =~ ^[01]$ ]] ||
+    { echo "refused: resources '$mem $cpu $gpu' (device $dev) unreadable"; return 1; }
+  if [ "$dev" = 0 ]; then gcap=$QX_CAP_GPU0_OURS_MIB; glabel="30 GB on GPU 0"; else gcap=$QX_CAP_GPU_OURS_MIB; glabel="72 GB on GPU 1"; fi
   if [ $(( n * b )) -gt $QX_CAP_MEM_BYTES ] || [ $(( n * ${cpu%\%} )) -gt $QX_CAP_CPU_PCT ] ||
-     [ $(( n * gpu * 1000000000 / 1048576 )) -gt $QX_CAP_GPU_OURS_MIB ]; then
-    echo "refused: $n workers x ($mem, $cpu, $gpu GB) exceed the caps (180 GB / 4800 % / 72 GB since 2026-11-25)"; return 1
+     [ $(( n * gpu * 1000000000 / 1048576 )) -gt $gcap ]; then
+    echo "refused: $n workers x ($mem, $cpu, $gpu GB) exceed the caps (180 GB / 4800 % / $glabel)"; return 1
   fi
 }
 

@@ -568,6 +568,26 @@ def test_gpu_rule():
             assert calls == [("hook", want), ("shutdown", want)], calls
         AP.contexts_on_gpu = lambda i: {os.getpid(): [{"type": "G", "mib": 8.0}]}
         assert AP.assert_off_forbidden_gpu("test")["contexts"] == [{"type": "G", "mib": 8.0}]
+        # placement "gpu0" (2026-11-29): Kit renders on GPU 0, the rule is checked on GPU 1
+        oldp = (C.KIT_GPU, C.FORBIDDEN_GPU)
+        try:
+            C.KIT_GPU, C.FORBIDDEN_GPU = 0, 1
+            asked = []
+            AP.contexts_on_gpu = lambda i: asked.append(i) or {os.getpid(): [{"type": "G", "mib": 8.0}]}
+            r = AP.assert_off_forbidden_gpu("test gpu0")
+            assert asked == [1] and r["gpu"] == 1, (asked, r)
+            assert "--/renderer/activeGpu=0" in AP.kit_args() and C.switches()["kit_gpu"] == 0
+            assert C.switches()["forbidden_gpu"] == 1
+            AP.contexts_on_gpu = lambda i: {os.getpid(): [{"type": "C", "mib": 900.0}]}
+            calls.clear()
+            try:
+                AP.assert_off_forbidden_gpu("test gpu0")
+                raise AssertionError("no exit")
+            except Exited:
+                pass
+            assert calls == [("hook", 7), ("shutdown", 7)], "a compute context on GPU 1 is forbidden for a GPU-0 worker"
+        finally:
+            C.KIT_GPU, C.FORBIDDEN_GPU = oldp
     finally:
         AP.shutdown, AP.contexts_on_gpu = old[0], old[1]
         AP.PRE_EXIT_HOOKS[:] = old[2]
@@ -692,7 +712,16 @@ def test_approved_switches():
     bad = {**now, "socket_draw": "per_grasp", "kit_gpu": 0}
     del bad["weld_mode"]
     got = C.unapproved_switches(bad)
-    assert got == {"socket_draw": ("per_grasp", "per_reset"), "kit_gpu": (0, 1), "weld_mode": (None, "articulation")}, got
+    assert got == {"socket_draw": ("per_grasp", "per_reset"), "placement": ((0, 0), [(1, 0)]),
+                   "weld_mode": (None, "articulation")}, got
+    # placement pairs (2026-11-29): (0, 1) only where the caller allows config.PLACEMENTS (the online workers)
+    g0 = {**now, "kit_gpu": 0, "forbidden_gpu": 1}
+    assert C.unapproved_switches(g0) == {"placement": ((0, 1), [(1, 0)])}, "the collector refuses gpu0"
+    assert C.unapproved_switches(g0, placements=C.PLACEMENTS) == {}
+    assert "placement" in C.unapproved_switches({**now, "kit_gpu": 0}, placements=C.PLACEMENTS), "(0, 0) refused"
+    assert "placement" in C.unapproved_switches({k: v for k, v in now.items() if k != "forbidden_gpu"},
+                                                placements=C.PLACEMENTS), "a missing key refused"
+    assert C.switches_wo_placement(g0) == C.switches_wo_placement(now) and "kit_gpu" not in C.switches_wo_placement(g0)
     old = C.DIAGNOSTIC
     try:
         C.DIAGNOSTIC = False
@@ -701,7 +730,7 @@ def test_approved_switches():
             raise AssertionError("unapproved switches accepted")
         except RuntimeError as exc:
             msg = str(exc)
-            assert all(k in msg for k in ("socket_draw='per_grasp'", "kit_gpu=0", "weld_mode=None")), msg
+            assert all(k in msg for k in ("socket_draw='per_grasp'", "placement=(0, 0)", "weld_mode=None")), msg
         C.DIAGNOSTIC = True
         C.refuse_unapproved("test", bad)                          # diagnostics are not refused
     finally:
@@ -723,7 +752,8 @@ def test_approved_switches():
     assert RM.low_end_heights({"ii": {"height_mm": float("nan")}}) == {}
     assert [RM.part_state(b, "ii"), RM.part_state({"iii": {"skipped": "no box"}}, "iii"), RM.part_state(b, "x"),
             RM.part_state({"ii": {"pass": False}}, "ii")] == ["pass", "skipped", "missing", "FAIL"]
-    return "defaults approved; per_grasp / kit_gpu 0 / missing weld named and refused, not in diagnostics; far clip " \
+    return "defaults approved; per_grasp / placement (0, 0) / missing weld named and refused, not in diagnostics; " \
+        "placement (0, 1) only with placements=PLACEMENTS; switches_wo_placement; far clip " \
         "100 m; h > 0-only failures counted; parts ending at h <= 0.01 mm listed from height_mm, (i) included"
 
 

@@ -16,8 +16,11 @@
 #    scripts, run_wm320_attempts.py, eval_policy320.py, online_job.sh / online_worker.sh / online_automate.sh, caps.sh,
 #    collect_lib.sh, qx_watch.py) exists there with the same sha256 as in this script's world_model tree; otherwise
 #    (a file missing or different, each named in the log) this tree is frozen to <pool>/code (cl_freeze_code; a
-#    restart must find it unchanged) and the rounds are refused unless its src/wm hash equals the learner's code's
-#    src/wm hash. A pool whose <pool>/code exists from an earlier start keeps it (a restart does not switch code). job.json and every grasp result record the code (tree hash, physics code identity).
+#    restart must find it unchanged) and the rounds are refused unless its src/wm/tdmpc (the model, its labels and
+#    data: what the learner trains) has the same hash as the learner's code's src/wm/tdmpc. Before 2026-11-29 the whole
+#    src/wm had to be equal; relaxed so that a running learner (started from b313334) keeps running while the round
+#    code gains the GPU placement of the workers (QX_WORKER_GPU, src/wm/sim_automate/config.py, src/wm/online); both
+#    src/wm hashes and every other differing file under src/wm are written to the log. A pool whose <pool>/code exists from an earlier start keeps it (a restart does not switch code). job.json and every grasp result record the code (tree hash, physics code identity).
 #    Switches: the grasps collection's frozen <collection>/inputs/switches.env (no new switches file; prepare refuses
 #    switches or a physics device other than plan.json's); assets: the collection's frozen inputs (online_job.sh).
 # 2. Round R = 1..<last round>; finished parts are skipped, so a restart resumes. Before collecting round R, waits (as
@@ -40,11 +43,18 @@
 #    (exit 1).
 #    A job (collection or test) whose finish reports a start_success stop (exit 4: a placed start already satisfied
 #    AutoMate's rule, plan item 5) writes <pool>/STOP and the rounds end (exit 1).
+# 4. Placement (2026-11-29): QX_WORKER_GPU (0 or 1, default 1) is the GPU the round's collection and test workers
+#    compute on (online_worker.sh: CUDA_VISIBLE_DEVICES, WM_KIT_GPU = it, WM_FORBIDDEN_GPU = the other; caps.sh header
+#    "Placement"). The learner keeps its own GPU (train_automate.sh: GPU 1). <GPU GB> per worker is then checked
+#    against the cap of that GPU (72 GB on GPU 1, 30 GB on GPU 0).
 # Log: <pool>/logs/online.log. Stop: date > <pool>/STOP (checked between steps) and date > <job>/STOP for a running job.
 set -u
 [ $# -ge 11 ] || { echo "usage: bash online_automate.sh <learner run dir> <learner out> <pool> <grasps> <workers> <torch MiB> <MemoryMax> <CPUQuota> <GPU GB> <last round> <min_step> [starts]"; exit 1; }
 LRUN=$(readlink -f "$1"); LOUT=$(readlink -f "$2"); P=$(readlink -m "$3"); GR=$(readlink -f "$4")
 workers=$5; tmib=$6; MEM=$7; CPU=$8; GPU=$9; r1=${10}; min_step=${11}; starts=${12:-3}
+QX_WORKER_GPU=${QX_WORKER_GPU:-1}
+[[ "$QX_WORKER_GPU" =~ ^[01]$ ]] || { echo "refused: QX_WORKER_GPU='$QX_WORKER_GPU' must be 0 or 1"; exit 1; }
+export QX_WORKER_GPU
 att_extra=(${ATT_EXTRA:-}); act_extra=(${ACT_EXTRA:-})
 LIVE=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 source "$LIVE/scripts/automate/caps.sh"
@@ -56,7 +66,7 @@ for v in "$workers" "$tmib" "$GPU" "$r1" "$min_step" "$starts"; do [[ "$v" =~ ^[
 [ -f "$GR/plan.json" ] || { echo "refused: $GR has no plan.json"; exit 1; }
 SW=$GR/inputs/switches.env
 [ -f "$SW" ] || { echo "refused: $SW missing (the collection's frozen switches)"; exit 1; }
-cl_static_budget "$workers" "$MEM" "$CPU" "$GPU" || exit 1
+cl_static_budget "$workers" "$MEM" "$CPU" "$GPU" "$QX_WORKER_GPU" || exit 1
 mkdir -p "$P/logs"
 LOG=$P/logs/online.log
 olog() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
@@ -82,9 +92,11 @@ else
   olog "the learner's code differs from $LIVE in the round files:$differ; freezing $LIVE to $P/code (src/wm must equal the learner's)"
   cl_freeze_code "$LIVE" "$P" | tee -a "$LOG"; [ ${PIPESTATUS[0]} -eq 0 ] || exit 1
   CODE=$P/code
-  hp=$(cl_code_hash "$CODE/src/wm") && hl=$(cl_code_hash "$LCODE/src/wm") && [ "$hp" = "$hl" ] ||
-    { olog "refused: $CODE/src/wm (sha256 ${hp:-?}) differs from the learner's $LCODE/src/wm (sha256 ${hl:-?})"; exit 1; }
-  olog "the rounds run with $CODE (sha256 $(cat "$P/code.sha256")), src/wm = the learner's (sha256 $hp)"
+  hp=$(cl_code_hash "$CODE/src/wm/tdmpc") && hl=$(cl_code_hash "$LCODE/src/wm/tdmpc") && [ "$hp" = "$hl" ] ||
+    { olog "refused: $CODE/src/wm/tdmpc (sha256 ${hp:-?}) differs from the learner's $LCODE/src/wm/tdmpc (sha256 ${hl:-?})"; exit 1; }
+  olog "the rounds run with $CODE (sha256 $(cat "$P/code.sha256")); src/wm/tdmpc = the learner's (sha256 $hp);" \
+       "src/wm: $(cl_code_hash "$CODE/src/wm") here, $(cl_code_hash "$LCODE/src/wm") the learner's; other files of src/wm" \
+       "that differ: $(diff -rq -x __pycache__ -x '*.egg-info' "$CODE/src/wm" "$LCODE/src/wm" 2>&1 | sed "s|$CODE/||g; s|$LCODE/||g" | tr '\n' ';')"
 fi
 
 learner_state() {    # [round] -> "<reads this pool: 1 | 0> <newest logged step> <step the round was first read, or -1>"
@@ -200,7 +212,7 @@ for R in $(seq 1 "$r1"); do
       wait_learner "$R"
       cp "$LOUT/last.pt" "$D/model.pt.tmp" && mv "$D/model.pt.tmp" "$D/model.pt" || exit 1
     fi
-    olog "round $R collects with $D/model.pt ($workers workers x $MEM / $CPU / $GPU GB; extra options: ${ATT_EXTRA:-none})"
+    olog "round $R collects with $D/model.pt ($workers workers x $MEM / $CPU / $GPU GB on GPU $QX_WORKER_GPU; extra options: ${ATT_EXTRA:-none})"
     job "$D" --grasps "$GR" --ckpt "$D/model.pt" --mode collect --split train --pool "$P" --round "$R" --starts "$starts" \
       --torch-mib "$tmib" --max-retries 0 --min-step "$min_step" "${att_extra[@]}" >> "$LOG" 2>&1
     rc=$?

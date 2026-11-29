@@ -203,7 +203,13 @@ def test_config(tmp: Path):
     try:
         C.KIT_GPU, C.SOCKET_DRAW = 0, "per_grasp"
         msg = raises(lambda: v())
-        assert "kit_gpu = 0" in msg and "socket_draw = 'per_grasp'" in msg, msg
+        assert "placement = (0, 0)" in msg and "socket_draw = 'per_grasp'" in msg, msg
+        C.KIT_GPU, C.SOCKET_DRAW = 0, "per_reset"                  # placement gpu0 (online workers only, 2026-11-29)
+        old_f, C.FORBIDDEN_GPU = C.FORBIDDEN_GPU, 1
+        try:
+            assert "placement = (0, 1)" in raises(lambda: v()), "the expert collection stays on GPU 1"
+        finally:
+            C.FORBIDDEN_GPU = old_f
     finally:
         C.KIT_GPU, C.SOCKET_DRAW = old
     return "production keys required (each missing / null refused), config.json loads, wrong sha / unknown key " \
@@ -211,7 +217,7 @@ def test_config(tmp: Path):
            "(15 pinned; 4 with collect_subset); worker_gpu_gb 9 used, 0 / 49 / '8' / 7.5 / True refused, default 7; " \
            "trajectory mix / order, pictures, waypoints pinned; random-motion " \
            "speed = wm_v1's constant 2.7 mm/s (3-15 mm/s refused), accepted by expert.execute, which moves each waypoint " \
-           "with _move_outside (other speeds refused there); kit_gpu 0 / per_grasp refused by validate"
+           "with _move_outside (other speeds refused there); placement (0, 0) / (0, 1) / per_grasp refused by validate"
 
 
 # ------------------------------------------------------------------------------------------------------------- 2
@@ -946,6 +952,31 @@ def test_heartbeat_watch(tmp: Path):
     assert QW.decide_units(us, 0.0, big, {}, {10: 6000}, 20000) == []
     assert QW.decide_units(us, 0.0, big, {}, {}, 5000) == [], "no GPU-1 memory of ours: nothing to free"
     assert QW.decide_units(us[2:], 50.0, 1, {}, {}) == [], "the watcher never stops itself"
+    # placement (2026-11-29): a unit on GPU 0 (dev 0) may compute there; on GPU 1 only graphics <= 50 MiB
+    u0 = [{"name": "qingxin-collect-g-5.scope", "kind": "collect", "pids": [50], "since": 5, "declared_mib": 4768,
+           "dev": 0}] + us
+    g0big = {50: {"types": ["C+G"], "mib": 4000}}
+    assert QW.decide_units(u0, 0.0, big, g0big, {50: 8}, None, {50: {"types": ["G"], "mib": 8}}, 60000) == [], \
+        "compute on GPU 0 + 8 MiB graphics on GPU 1: allowed for a GPU-0 unit"
+    assert first(QW.decide_units(u0, 0.0, big, g0big, {50: 900}, None, {50: {"types": ["C"], "mib": 900}}, 60000)) == \
+        ("qingxin-collect-g-5.scope", "gpu0"), "compute on GPU 1 is forbidden for a GPU-0 unit"
+    assert "GPU 1" in QW.decide_units(u0, 0.0, big, g0big, {}, None, {50: {"types": ["G"], "mib": 51}}, 60000)[0][1]
+    acts = QW.decide_units(u0, 0.0, big, g0big, {}, None, None, 60000)
+    assert [a[2] for a in acts] == ["gpu0_unreadable"], "GPU-1 table not read: an alert, no stop"
+    assert first(QW.decide_units(u0, 0.0, big, {20: {"types": ["G"], "mib": 51}, **g0big}, {}, None, {}, 60000)) == \
+        ("qingxin-train-b-2.scope", "gpu0"), "a GPU-1 unit keeps the GPU-0 rule"
+    u0b = [{**u0[0], "declared_mib": 29000}] + us                        # 29000 MiB > 28610 (30 GB) on GPU 0
+    assert first(QW.decide_units(u0b, 0.0, big, g0big, {}, None, {}, 60000)) == ("qingxin-collect-g-5.scope", "gpu0_sum")
+    assert first(QW.decide_units(u0, 0.0, big, g0big, {}, None, {}, 5000)) == ("qingxin-collect-g-5.scope", "gpu0_free")
+    assert QW.decide_units(u0, 0.0, big, {}, {}, None, {}, 5000) == [], "no GPU-0 memory measured: nothing to free"
+    assert first(QW.decide_units(u0, 0.0, big, g0big, {50: 8, 10: 6000}, 5000, {50: {"types": ["G"], "mib": 8}}, 60000)) \
+        == ("qingxin-collect-a-1.scope", "gpu_free"), "GPU-1 free: the GPU-1 holder is stopped, not the GPU-0 unit"
+    assert first(QW.decide_units(u0, 0.0, big, g0big, {50: 8, 10: 69000}, None, {50: {"types": ["G"], "mib": 8}}, 60000)) \
+        == ("qingxin-collect-a-1.scope", "gpu_sum"), "GPU-1 sum: only GPU-1 units are stopped"
+    d = QW.RUN_DIR / "qx"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "qingxin-collect-g-5.dev").write_text("0\n")
+    assert QW.unit_dev("qingxin-collect-g-5.scope") == 0 and QW.unit_dev("qingxin-collect-none-9.scope") == 1
     tab = PIDS_TEXT
     assert QW.parse_pid_table(tab) == CO.parse_pid_table(tab) == {1374517: 643, 4242: 7000}
     assert QW.parse_pid_rows(tab) == {1374517: {"types": ["G"], "mib": 643}, 4242: {"types": ["C", "G"], "mib": 7000}}
@@ -993,9 +1024,12 @@ PIDS_TEXT = """GPU 00000000:AC:00.0
 
 
 # ------------------------------------------------------------------------------------------------------------- 8
-def fake_tools(tmp: Path, units="", gpu0="", fail="", free=60000, declared=None) -> Path:
+def fake_tools(tmp: Path, units="", gpu0="", fail="", free=60000, declared=None, gpu1=None, free0=None,
+               devs=None) -> Path:
     """Fake systemctl / nvidia-smi on PATH; fake /proc and cgroup files. gpu0: "pid type MiB" per line (GPU 0 table);
-    declared: {unit: GPU GB} reservation files."""
+    declared: {unit: GPU GB} reservation files; gpu1: "pid type MiB" rows of GPU 1 (None: pid 777 with 9000 MiB and
+    no type line, as before); free / free0: memory.free of GPU 1 / GPU 0 (free0 None = free); devs: {unit: 0 / 1}
+    placement files qx/<unit>.dev (2026-11-29)."""
     b = tmp / "bin"
     b.mkdir(exist_ok=True)
     (tmp / "units").write_text(units)
@@ -1016,12 +1050,20 @@ esac
     for u, gb in (declared or {}).items():
         (tmp / "run" / "qx").mkdir(parents=True, exist_ok=True)
         (tmp / "run" / "qx" / f"{u}.gpu").write_text(str(gb))
+    for u, dv in (devs or {}).items():
+        (tmp / "run" / "qx").mkdir(parents=True, exist_ok=True)
+        (tmp / "run" / "qx" / f"{u}.dev").write_text(str(dv))
+    g1 = ("        Process ID : 777\\n            Used GPU Memory : 9000 MiB\\n" if gpu1 is None else
+          "".join(f"        Process ID : {r.split()[0]}\\n            Type : {r.split()[1]}\\n"
+                  f"            Used GPU Memory : {r.split()[2]}{'' if r.split()[2] == 'N/A' else ' MiB'}\\n"
+                  for r in gpu1.strip().splitlines() if r.strip()))
     (b / "nvidia-smi").write_text(f"""#!/bin/bash
 [ "{fail}" = nvidia ] && exit 1
 case "$*" in
   *--query-gpu=index,uuid*) printf '0, GPU-zero\\n1, GPU-one\\n' ;;
   *-i\\ GPU-zero*) printf '{g0}' ;;
-  *-i\\ GPU-one*) printf '        Process ID : 777\\n            Used GPU Memory : 9000 MiB\\n' ;;
+  *-i\\ GPU-one*) printf '{g1}' ;;
+  *--id=GPU-zero*memory.free*) echo {free if free0 is None else free0} ;;
   *memory.free*) echo {free} ;;
 esac
 """)
@@ -1078,6 +1120,31 @@ def test_caps(tmp: Path):
     assert r.returncode == 1 and "declared" in r.stdout, r.stdout
     r = caps(t("p2"), "qx_check collect 4G 500% 7", units=u2, free=30000)
     assert r.returncode == 0, r.stdout
+    # placement (2026-11-29, header "Placement"): a unit on GPU 0 computes there; on GPU 1 only graphics <= 50 MiB
+    u1 = "qingxin-collect-g-1.scope\n"
+    on0 = {"qingxin-collect-g-1": 0}
+    r = caps(t("q1"), "qx_check collect 4G 500% 5 0", units=u1, devs=on0, gpu0="888 C 5000", gpu1="777 G 8")
+    assert r.returncode == 0 and "on GPU 0" in r.stdout, r.stdout + r.stderr
+    for rows in ("777 C 100", "777 G 51", "777 C+G 8", "777 G N/A"):
+        r = caps(t("q2" + str(abs(hash(rows)))), "qx_check collect 4G 500% 5 0", units=u1, devs=on0, gpu0="888 C 5000",
+                 gpu1=rows)
+        assert r.returncode == 1 and "GPU 1" in r.stdout and "forbidden" in r.stdout, (rows, r.stdout)
+    r = caps(t("q3"), "qx_check collect 4G 500% 5 0", units=u1, gpu0="888 C 5000", gpu1="777 G 8")
+    assert r.returncode == 1 and "GPU 0" in r.stdout, "the same unit without a .dev file is on GPU 1: GPU 0 forbidden"
+    r = caps(t("q4"), "qx_check collect 4G 500% 5 0", units=u1, devs=on0, declared={"qingxin-collect-g-1": 26},
+             gpu0="888 C 5000", gpu1="777 G 8")                                          # 26 + 5 GB > 30 GB
+    assert r.returncode == 1 and "30 GB" in r.stdout, r.stdout
+    r = caps(t("q5"), "qx_check collect 4G 500% 5 0", units=u1, devs=on0, gpu0="888 C 5000", gpu1="777 G 8",
+             free0=15000)                                                                 # 15000 - 4768 < 11444 MiB
+    assert r.returncode == 1 and "GPU 0 has 15000 MiB free" in r.stdout, r.stdout
+    r = caps(t("q6"), "qx_check collect 4G 500% 5 1", units=u1, devs=on0, gpu0="888 C 5000", gpu1="777 G 8",
+             free0=15000)
+    assert r.returncode == 0, ("a GPU-1 start does not read GPU 0's free memory", r.stdout)
+    r = caps(t("q7"), "qx_check collect 4G 500% 5 2")
+    assert r.returncode == 1 and "device" in r.stdout, r.stdout
+    r = caps(t("q8"), "cl_static_budget 7 11G 400% 5 0 || echo no0; cl_static_budget 5 11G 400% 5 0 && echo ok0; "
+                      "cl_static_budget 7 11G 400% 5 && echo ok1")
+    assert "no0" in r.stdout and "ok0" in r.stdout and "ok1" in r.stdout and "30 GB on GPU 0" in r.stdout, r.stdout
     # the watcher may start under memory pressure / low MemAvailable (256M); others may not
     d = t("w")
     fake_tools(d)
@@ -1140,8 +1207,9 @@ def test_caps(tmp: Path):
     for k, val, key in (("WM_AUTOMATE_SOCKET_DRAW", "per_grasp", "socket_draw"), ("WM_KIT_GPU", "0", "kit_gpu")):
         r = caps(d, f"rm -f {d}/sw2.env; cl_write_switches {d}/sw2.env {WM}; echo rc=$?; ls {d}/sw2.env",
                  env_extra={k: val})
-        assert "rc=1" in r.stdout and "not approved" in r.stderr + r.stdout and key in r.stderr + r.stdout \
-            and "No such file" in r.stderr, (k, r.stdout, r.stderr)
+        out = r.stderr + r.stdout                 # WM_KIT_GPU=0 with the default forbidden GPU 0: refused at import
+        assert "rc=1" in r.stdout and ("not approved" in out or "placement pair" in out) and \
+            (key in out or k in out) and "No such file" in r.stderr, (k, r.stdout, r.stderr)
     # the old start box ("entrance", diagnostics only since 2026-11-23) exported by the launching shell: refused, even
     # with WM_AUTOMATE_DIAGNOSTIC=1 there (cl_write_switches drops it)
     r = caps(d, f"rm -f {d}/sw2.env; cl_write_switches {d}/sw2.env {WM}; echo rc=$?; ls {d}/sw2.env",

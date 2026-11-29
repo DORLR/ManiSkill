@@ -788,6 +788,7 @@ def test_f1_claim_order(tmp: Path) -> str:
 def test_f2_f3_inputs(tmp: Path) -> str:
     """Fixes 2, 3, 4, 10: frozen assets (prepare, worker_checks), switches as a whole and the physics device, transfer,
     code identity, collect --smoke-grasp on a training grasp only, the QX_GPU_GB message, tries_before."""
+    from wm.online import automate320 as A
     from wm.sim_automate import assets as AS
     from wm.sim_automate import collect as CO
     from wm.sim_automate import config as C
@@ -820,6 +821,17 @@ def test_f2_f3_inputs(tmp: Path) -> str:
     g5 = collection(tmp / "f2e", plan_overrides={"switches": {**C.switches(), "cam_scale": 2}})
     refused(lambda: RAA.build_job(job_args(g5, ckpt(tmp / "f2e.pt", D.split_identity(g5)), out=str(tmp / "o"))),
             "switches differ from plan.json")
+    # the GPU placement (2026-11-29) is not part of the comparison with plan.json: a plan recorded on "gpu1" and a
+    # prepare on "gpu0" agree; any other switch still has to equal plan.json's
+    oldp = (C.KIT_GPU, C.FORBIDDEN_GPU)
+    try:
+        C.KIT_GPU, C.FORBIDDEN_GPU = 0, 1
+        pl = json.loads((grasps / "plan.json").read_text())
+        assert A.check_switches(pl)["kit_gpu"] == 0
+        C.KIT_GPU, C.FORBIDDEN_GPU = 0, 0
+        refused(lambda: A.check_switches(pl), "not approved")
+    finally:
+        C.KIT_GPU, C.FORBIDDEN_GPU = oldp
     g6 = collection(tmp / "f2f", plan_overrides={"physics_device": "cuda" if C.PHYSICS_DEVICE == "cpu" else "cpu"})
     refused(lambda: RAA.build_job(job_args(g6, ckpt(tmp / "f2f.pt", D.split_identity(g6)), out=str(tmp / "o"))),
             "physics device")
@@ -837,10 +849,23 @@ def test_f2_f3_inputs(tmp: Path) -> str:
         C.PHYSICS_DEVICE = old_dev
         refused(lambda: RAA.worker_checks({**job, "code": {**job["code"], "physics_code_sha256": "0" * 64}}),
                 "running code")
+        # placement (2026-11-29): CUDA_VISIBLE_DEVICES must be KIT_GPU; a gpu0 worker runs the job prepared on gpu1
+        os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+        refused(lambda: RAA.worker_checks(job), "must be exactly 1")
+        C.KIT_GPU, C.FORBIDDEN_GPU = 0, 1
+        RAA.worker_checks(job)
+        os.environ["CUDA_VISIBLE_DEVICES"] = "1"
+        refused(lambda: RAA.worker_checks(job), "must be exactly 0")
+        C.KIT_GPU, C.FORBIDDEN_GPU = 0, 0
+        os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+        refused(lambda: RAA.worker_checks(job), "placement")
+        C.KIT_GPU, C.FORBIDDEN_GPU = 1, 0
+        os.environ["CUDA_VISIBLE_DEVICES"] = "1"
         os.environ["QX_GPU_GB"] = "2"
         refused(lambda: RAA.worker_checks(job), "does not include Kit's own GPU memory")
     finally:
         AS.ASSET_DIR, C.PHYSICS_DEVICE = SHARED_ASSETS["dir"], old_dev
+        C.KIT_GPU, C.FORBIDDEN_GPU = 1, 0
         for k, v in env.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -865,7 +890,8 @@ def test_f2_f3_inputs(tmp: Path) -> str:
     assert RAA.tries_before(f, 1) == (1, 0) and RAA.tries_before(f, 2) == (1, 1)
     f.write_text(json.dumps({"error": "x", "error_kind": "crash", "tries": 2, "claim_kept": True, "claim_attempt": 2}))
     assert RAA.tries_before(f, 2) == (2, 0) and RAA.tries_before(f, 3) == (2, 1)
-    return "assets, asset_files, transfer, switches, device refused; worker_checks refuses; code identity recorded"
+    return "assets, asset_files, transfer, switches, device refused; placement ignored by check_switches, CVD = KIT_GPU " \
+        "in worker_checks; worker_checks refuses; code identity recorded"
 
 
 def test_f5_pairing(tmp: Path) -> str:

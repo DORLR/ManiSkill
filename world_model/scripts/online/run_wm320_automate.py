@@ -19,13 +19,16 @@ by scripts/automate/online_automate.sh (rounds beside the learner) or scripts/au
            a checkpoint whose step is below --min-step. Recorded in job.json: the asset folder, the code identity
            (the frozen tree's code.sha256 and collect.physics_code_identity()). A job.json that exists must be the
            same job (a restart resumes it).
-  worker   (Isaac; one capped systemd scope per start, scripts/automate/online_worker.sh, GPU 1 only) the AutoMate
+  worker   (Isaac; one capped systemd scope per start, scripts/automate/online_worker.sh, on the GPU of its placement:
+           GPU 1 by default, GPU 0 with QX_WORKER_GPU=0, config.PLACEMENTS) the AutoMate
            collector's worker infrastructure (wm.sim_automate.collect): heartbeat <job>/heartbeat (qx_watch.py), STOP
            file <job>/STOP, SIGTERM / SIGINT handlers, a flock claim per grasp <job>/claims/<port>/<grasp>/.claim,
            deaths <job>/deaths, scene-build failures <job>/build_failures (the collector's per-assembly skip limits),
            app.PRE_EXIT_HOOKS (the collector's: claim released, STOP on exit 7; this file's: the held grasp's result
            written as a crash before exit 8). The Isaac app starts BEFORE torch and the agent are imported (app.launch:
-           Kit's GPU = config.KIT_GPU, the GPU-0 rule, exits 7 / 8). CUDA_VISIBLE_DEVICES must be 1; QX_GPU_GB (the
+           Kit's GPU = config.KIT_GPU, the forbidden-GPU rule, exits 7 / 8). CUDA_VISIBLE_DEVICES must be
+           config.KIT_GPU (the placement pair (KIT_GPU, FORBIDDEN_GPU) one of config.PLACEMENTS; the switches equal
+           the job's except that pair, which each grasp result records as gpu_placement); QX_GPU_GB (the
            scope's declaration) must exceed --torch-mib + 1 GB (the CUDA context); torch's allocator is capped at
            --torch-mib. The asset folder and the running code (code_identity) must be job.json's. One scene per assembly (closed by robot.sc.close() when
            the assembly changes); claim order: collect takes the grasps strictly in job.json's order (the round's
@@ -483,8 +486,12 @@ def worker_checks(job: dict) -> None:
     from wm.sim_automate import config as C
     if job.get("format") != JOB_FORMAT:
         raise SystemExit(f"job.json format {job.get('format')!r}, this code reads {JOB_FORMAT}")
-    if os.environ.get("CUDA_VISIBLE_DEVICES") != "1":
-        raise SystemExit(f"CUDA_VISIBLE_DEVICES must be exactly 1 (GPU 1 only), found {os.environ.get('CUDA_VISIBLE_DEVICES')!r}")
+    placement = (C.KIT_GPU, C.FORBIDDEN_GPU)                    # config.PLACEMENTS (2026-11-29: workers may run on GPU 0)
+    if placement not in C.PLACEMENTS:
+        raise SystemExit(f"placement (WM_KIT_GPU, WM_FORBIDDEN_GPU) = {placement} is not one of {sorted(C.PLACEMENTS)}")
+    if os.environ.get("CUDA_VISIBLE_DEVICES") != str(C.KIT_GPU):
+        raise SystemExit(f"CUDA_VISIBLE_DEVICES must be exactly {C.KIT_GPU} (the render GPU WM_KIT_GPU of this "
+                         f"placement), found {os.environ.get('CUDA_VISIBLE_DEVICES')!r}")
     bad = foreign_wm_modules()
     if bad:
         raise SystemExit(f"wm modules outside the code tree {ROOT}: {bad}")
@@ -493,8 +500,11 @@ def worker_checks(job: dict) -> None:
         raise SystemExit(f"QX_GPU_GB={gb!r}: the scope's GPU declaration must be at least --torch-mib {job['torch_mib']} "
                          "MiB + 1 GB (CUDA context); this check does not include Kit's own GPU memory (size QX_GPU_GB "
                          "from Kit's measured peak in the smoke T7)")
-    if C.switches() != job["switches"]:
-        raise SystemExit(f"switches {C.switches()} differ from the job's {job['switches']}")
+    bad = C.unapproved_switches(placements=C.PLACEMENTS)
+    if bad:
+        raise SystemExit(f"switch values not approved: {bad}")
+    if C.switches_wo_placement(C.switches()) != C.switches_wo_placement(job["switches"]):
+        raise SystemExit(f"switches {C.switches()} differ from the job's {job['switches']} (beyond the GPU placement)")
     if C.PHYSICS_DEVICE != job["physics_device"]:
         raise SystemExit(f"physics device {C.PHYSICS_DEVICE!r} differs from the job's {job['physics_device']!r}")
     from wm.sim_automate import assets as AS
@@ -513,8 +523,10 @@ def run_grasp(robot, fk, agent, g: dict, job: dict, W: Path, beat, tries: int,
     the exception raised again (the run stops)."""
     import torch
     from wm.sim_automate import collect as CO
+    from wm.sim_automate import config as CFG
     s = {**{k: g[k] for k in GRASP_KEYS}, "gi": g["gi"], "grasp_kind": g.get("grasp_kind"), "stop": job["mode"],
          "mode": job["mode"], "round": job["round"], "model_step": agent.step, "switches": job["switches"],
+         "gpu_placement": {"kit_gpu": CFG.KIT_GPU, "forbidden_gpu": CFG.FORBIDDEN_GPU},
          "split_sha256": job["split_identity"]["sha256"], "max_decisions": int(robot.max_decisions),
          "band_above_top_mm": A.band_above_top_mm(robot.port_spec), "code": job["code"], "assets": job["assets"],
          "scene_build_s": None if scene_build_s is None else round(scene_build_s, 1), "starts": [], "entries": [],

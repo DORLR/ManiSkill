@@ -3,8 +3,11 @@
 # worker), started by online_job.sh from a frozen code copy:
 #   bash <code>/scripts/automate/online_worker.sh <code> <switches.env> <job dir> <index> <count> <MemoryMax> <CPUQuota> <GPU GB>
 # <code> is a frozen copy (collect_lib.sh cl_freeze_code: <code>/../code.sha256 holds its hash). Every start goes
-# through caps.sh qx_run (start lock, 90 s between GPU starts, our caps, GPU 1 only, CUDA_VISIBLE_DEVICES=1,
-# QX_GPU_GB = <GPU GB>) as scope qingxin-collect-online-<job name>-w<index>-<k>-<time> (kind "collect": the watcher
+# through caps.sh qx_run (start lock, 90 s between GPU starts, our caps, QX_GPU_GB = <GPU GB>) on the GPU QX_WORKER_GPU
+# (0 or 1, default 1; caps.sh header "Placement", 2026-11-29): qx_run gets QX_JOB_GPU = it (CUDA_VISIBLE_DEVICES), and
+# for 0 the worker runs with WM_KIT_GPU=0 WM_FORBIDDEN_GPU=1 (wm.sim_automate config.PLACEMENTS: Kit renders on GPU 0,
+# GPU 1 is its forbidden GPU); a GPU-0 worker starts only while the live watcher runs this code's qx_watch.py (the
+# placement-aware rules; otherwise one ALERT line and a check every 60 s) as scope qingxin-collect-online-<job name>-w<index>-<k>-<time> (kind "collect": the watcher
 # qx_watch.py treats it as a collection worker: heartbeat <job>/heartbeat, hang kill of the whole scope, shed under
 # memory pressure or GPU-1 overuse). Environment: cl_isaac_env, every inherited WM_* unset and the frozen switches
 # sourced (cl_clean_env), then WM_AUTOMATE_ASSETS = job.json assets (the collection's frozen <collection>/inputs/assets,
@@ -28,6 +31,7 @@
 # (cl_watch_ensure), otherwise one ALERT line, wait 60 s and check again. Why the loop ended: <job>/logs/w<index>.end.
 set -u
 CODE=$1; SW=$2; JOB=$3; I=$4; N=$5; MEM=$6; CPU=$7; GPU=$8
+WGPU=${QX_WORKER_GPU:-1}
 SHED_WAIT_S=600
 SHED_MAX=6
 REFUSED_ALERT_S=1800
@@ -50,18 +54,20 @@ stop_run() {   # <reason>: <job>/STOP for every worker of the job, then end this
   end_loop "$1; STOP written (every worker of this job stops, no restart)" 1
 }
 
+[[ "$WGPU" =~ ^[01]$ ]] || end_loop "QX_WORKER_GPU='$WGPU' must be 0 or 1" 1
 cl_isaac_env
 cl_clean_env "$SW" >> "$LOGS/launcher.log" 2>&1 || end_loop "$SW missing or malformed" 1
+if [ "$WGPU" = 0 ]; then export WM_KIT_GPU=0 WM_FORBIDDEN_GPU=1; fi   # placement "gpu0" (config.PLACEMENTS)
 ASSETS=$("$CL_PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["assets"])' "$JOB/job.json" 2>> "$LOGS/launcher.log") &&
   [ -d "$ASSETS" ] || end_loop "$JOB/job.json names no existing asset folder (assets)" 1
 export WM_AUTOMATE_ASSETS=$ASSETS
 cl_train_env "$CODE"
 export QX_REGISTRY=$LOGS/workers.jsonl
 export OMP_NUM_THREADS=$(( ${CPU%\%} / 100 > 0 ? ${CPU%\%} / 100 : 1 ))
-printf '{"time": "%s", "event": "loop start", "index": %s, "job": "%s", "loop_pid": %s}\n' \
-  "$(date '+%F %T')" "$I" "$JOB" "$$" >> "$LOGS/workers.jsonl"
+printf '{"time": "%s", "event": "loop start", "index": %s, "job": "%s", "loop_pid": %s, "gpu": %s}\n' \
+  "$(date '+%F %T')" "$I" "$JOB" "$$" "$WGPU" >> "$LOGS/workers.jsonl"
 
-crashes=(); sheds=(); nbuild=0; k=0; walert=0; refused_since=0; refused_alert=0
+crashes=(); sheds=(); nbuild=0; k=0; walert=0; wcode=0; refused_since=0; refused_alert=0
 while true; do
   [ -e "$JOB/STOP" ] && end_loop "STOP file" 0
   h=$(cl_code_hash "$CODE") || end_loop "cannot hash the frozen code $CODE" 1
@@ -75,12 +81,21 @@ while true; do
     sleep 60; continue
   fi
   walert=0
+  if [ "$WGPU" = 0 ] && [ "$(cat "$QX_RUN_DIR/watch/code.sha256" 2>/dev/null)" != "$(sha256sum < "$CODE/scripts/automate/qx_watch.py" | cut -c1-64)" ]; then
+    if [ $wcode -eq 0 ]; then
+      echo "$(date '+%F %T') worker $I: GPU-0 placement but the live watcher runs another qx_watch.py than $CODE's" \
+           "(it would stop a GPU-0 worker); not starting until it runs this one" | tee -a "$LOGS/ALERT" >> "$LOGS/launcher.log"
+      wcode=1
+    fi
+    sleep 60; continue
+  fi
+  wcode=0
   kn=$((k + 1))
   log=$LOGS/w${I}_${kn}_$(date +%s).log
   ufile=$LOGS/w${I}_${kn}.unit
   rm -f "$ufile"
   { date; free -g | head -2; env -u CUDA_VISIBLE_DEVICES nvidia-smi --query-gpu=index,uuid,memory.used,memory.total,utilization.gpu --format=csv,noheader; } > "$log"
-  QX_UNIT_FILE=$ufile qx_run collect "$NAME-w${I}-$kn" "$MEM" "$CPU" "$GPU" \
+  QX_JOB_GPU=$WGPU QX_UNIT_FILE=$ufile qx_run collect "$NAME-w${I}-$kn" "$MEM" "$CPU" "$GPU" \
     "$CL_PY" -u "$CODE/scripts/online/run_wm320_attempts.py" automate worker --job "$JOB" --index "$I" --count "$N" >> "$log" 2>&1
   code=$?
   if [ $code -eq 99 ]; then

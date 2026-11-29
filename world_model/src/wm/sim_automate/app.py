@@ -24,12 +24,14 @@ next to N PhysX threads. thread_env() returns the values in force; the batch and
 its variable when numpy is first imported, so a script that imports numpy before launch() keeps the value of its own
 environment for OpenBLAS (collect_expert.py, batch_assemblies.py: OMP_NUM_THREADS / OPENBLAS_NUM_THREADS of the
 launcher).
-GPU 0 rule (the user's decision 2026-11-22: "8 MB does not matter much"). On GPU 0 (config.FORBIDDEN_GPU) a process of
-ours may hold ONLY graphics contexts (nvidia-smi type G) of at most config.FORBIDDEN_GPU_GRAPHICS_MAX_MIB = 50 MiB in
-total, and NO compute context (type C or C+G). assert_off_forbidden_gpu() reads `nvidia-smi -i 0 -q -d PIDS` (type and
-used memory per PID, graphics included, PCI order) after the app start, after every scene build and after the first
-rendered frame, and
-    exit 7 (EXIT_FORBIDDEN_GPU)   this process holds a compute context on GPU 0, or graphics contexts above 50 MiB:
+Forbidden-GPU rule (the user's decision 2026-11-22 for GPU 0: "8 MB does not matter much"; since 2026-11-29 the
+forbidden GPU is the one of the placement pair, config.PLACEMENTS: GPU 0 for "gpu1", GPU 1 for an online worker on
+"gpu0"). On the forbidden GPU (config.FORBIDDEN_GPU) a process of ours may hold ONLY graphics contexts (nvidia-smi type
+G) of at most config.FORBIDDEN_GPU_GRAPHICS_MAX_MIB = 50 MiB in total, and NO compute context (type C or C+G).
+assert_off_forbidden_gpu() reads `nvidia-smi -i <FORBIDDEN_GPU> -q -d PIDS` (type and used memory per PID, graphics
+included, PCI order) after the app start, after every scene build and after the first rendered frame, and
+    exit 7 (EXIT_FORBIDDEN_GPU)   this process holds a compute context on the forbidden GPU, or graphics contexts above
+                                  50 MiB there:
                                   a real violation; every launcher stops the whole run, no restart;
     exit 8 (EXIT_GPU_UNREADABLE)  nvidia-smi gave no answer (error, timeout) or no used-memory value for this
                                   process: handled like a crash (counted, rate-capped), not as a violation.
@@ -106,7 +108,7 @@ def pids_on_gpu(index: int) -> set[int] | None:
 
 
 def gpu_rule(contexts: list[dict] | None, max_graphics_mib: float) -> tuple[int, str]:
-    """The GPU 0 rule (module docstring) for one process's contexts on that GPU -> (exit code or 0, reason):
+    """The forbidden-GPU rule (module docstring) for one process's contexts on that GPU -> (exit code or 0, reason):
         0  no context, or only type-G contexts with a known total <= max_graphics_mib
         7  a context of another type (C, C+G, ...), or type-G contexts above max_graphics_mib in total
         8  a type-G context without a used-memory value (cannot show that the rule holds)."""
@@ -136,8 +138,8 @@ def exit_now(code: int, why: str = ""):
 
 
 def assert_off_forbidden_gpu(where: str = "") -> dict:
-    """Apply the GPU 0 rule of the module docstring to this process; exits (7 or 8, after PRE_EXIT_HOOKS) when it
-    does not hold, else returns {"gpu", "contexts", "reason"}."""
+    """Apply the forbidden-GPU rule of the module docstring (GPU config.FORBIDDEN_GPU) to this process; exits (7 or 8,
+    after PRE_EXIT_HOOKS) when it does not hold, else returns {"gpu", "contexts", "reason"}."""
     from . import config as C
     bad = int(C.FORBIDDEN_GPU)
     ctx = contexts_on_gpu(bad)
@@ -163,7 +165,7 @@ def thread_env() -> dict:
 
 def launch(headless: bool = True, cameras: bool = True):
     """-> the SimulationApp (headless, with the RTX renderer enabled for cameras when `cameras`), on the render GPU of
-    the module docstring, its own thread pools limited to config.PHYSX_CPU_THREADS; the GPU 0 rule checked right after
+    the module docstring, its own thread pools limited to config.PHYSX_CPU_THREADS; the forbidden-GPU rule checked right after
     the start."""
     from . import config as C
     from isaaclab.app import AppLauncher

@@ -25,6 +25,11 @@ Decisions of the user, 2026-11-22 (deviation table; "approved" where it differs 
     GPU 0            our processes may hold on GPU 0 only a graphics context (nvidia-smi type G) of at most 50 MiB per
                      process (Kit's renderer enumerates every GPU through Vulkan), never a compute context (type C or
                      C+G); app.assert_off_forbidden_gpu enforces it                 (decided by the user 2026-11-22)
+    placement        2026-11-29 (the user): the online round / test workers may run on GPU 0 instead (placement
+                     "gpu0": KIT_GPU 0, FORBIDDEN_GPU 1; the learner keeps GPU 1). The rule above then holds with the
+                     GPUs swapped: such a worker may hold on GPU 1 only a graphics context of <= 50 MiB. Placement
+                     pairs (KIT_GPU, FORBIDDEN_GPU): PLACEMENTS; the expert collector, the batches and every check that
+                     calls unapproved_switches() without placements= accept "gpu1" (1, 0) only.
 Decisions of the user, 2026-11-23 (deviation table audit_am_r4/deviations_table.md, rows as numbered there):
     start            (row 14, r4-expert-01 option B) the start box relative to H*: gap g0 6-18 mm measured from the
                      socket top, lateral +-10 mm, +-6 deg per axis; back-off along a  b = L + g_top + g0  with
@@ -89,10 +94,11 @@ hand / finger >= 1 mm from the socket on nominal outside commands.
 Switches read from the environment at import (all recorded by switches(); a collection freezes them in
 <out>/inputs/switches.env): WM_AUTOMATE_SOCKET_DRAW, WM_AUTOMATE_SPIN_AXIS, WM_AUTOMATE_DEVICE, WM_PHYSX_THREADS,
 WM_AUTOMATE_MOUNT, WM_AUTOMATE_WELD, WM_CAM_SCALE, WM_KIT_GPU, WM_FORBIDDEN_GPU, WM_AUTOMATE_START_GAP_FROM. A mount
-other than "table", a camera scale other than 1, a forbidden GPU other than 0 or a start gap other than "socket_top"
-is refused at import unless
+other than "table", a camera scale other than 1, a (KIT_GPU, FORBIDDEN_GPU) pair outside PLACEMENTS or a start gap
+other than "socket_top" is refused at import unless
 WM_AUTOMATE_DIAGNOSTIC=1 (diagnostics only; such a process must never write collection data). APPROVED pins the
-approved value of every switch except the PhysX device; refuse_unapproved() (called by batch_assemblies.py before the
+approved value of every switch except the PhysX device and the placement pair (PLACEMENT_KEYS, checked as a pair
+against the allowed placements; default: "gpu1" only); refuse_unapproved() (called by batch_assemblies.py before the
 app starts, and by the collector at freeze time and in its validation) refuses any other value outside diagnostics.
 """
 
@@ -257,10 +263,17 @@ KIT_GPU = int(os.environ.get("WM_KIT_GPU", "1"))
 # there (the user's decision 2026-11-22: type G only, at most 50 MiB per process).
 FORBIDDEN_GPU = int(os.environ.get("WM_FORBIDDEN_GPU", "0"))
 FORBIDDEN_GPU_GRAPHICS_MAX_MIB = 50
+# Placement pairs (KIT_GPU, FORBIDDEN_GPU) (module docstring, placement; 2026-11-29): "gpu1" = (1, 0), the default and
+# the only one of the expert collection and the batches; "gpu0" = (0, 1), the online round / test workers only
+# (run_wm320_automate.py worker: unapproved_switches(placements=PLACEMENTS), CUDA_VISIBLE_DEVICES = KIT_GPU).
+PLACEMENT_KEYS = ("kit_gpu", "forbidden_gpu")
+PLACEMENT_GPU1 = (1, 0)
+PLACEMENTS = frozenset({PLACEMENT_GPU1, (0, 1)})
 DIAGNOSTIC = os.environ.get("WM_AUTOMATE_DIAGNOSTIC", "0") == "1"
-if not DIAGNOSTIC and (SOCKET_MOUNT, CAM_SCALE, FORBIDDEN_GPU) != ("table", 1, 0):
-    raise RuntimeError(f"WM_AUTOMATE_MOUNT={SOCKET_MOUNT}, WM_CAM_SCALE={CAM_SCALE}, WM_FORBIDDEN_GPU={FORBIDDEN_GPU}: "
-                       "only table / 1 / 0 outside diagnostics (set WM_AUTOMATE_DIAGNOSTIC=1 for a diagnostic run)")
+if not DIAGNOSTIC and ((SOCKET_MOUNT, CAM_SCALE) != ("table", 1) or (KIT_GPU, FORBIDDEN_GPU) not in PLACEMENTS):
+    raise RuntimeError(f"WM_AUTOMATE_MOUNT={SOCKET_MOUNT}, WM_CAM_SCALE={CAM_SCALE}, WM_KIT_GPU={KIT_GPU}, "
+                       f"WM_FORBIDDEN_GPU={FORBIDDEN_GPU}: only table / 1 and a placement pair of {sorted(PLACEMENTS)} "
+                       "outside diagnostics (set WM_AUTOMATE_DIAGNOSTIC=1 for a diagnostic run)")
 
 # ------------------------------------------------------------------ switches (decided by the user 2026-11-22)
 # The success criterion has no switch: AutoMate's check_plug_inserted_in_socket (checks.py), approved 2026-11-22.
@@ -324,20 +337,32 @@ def switches() -> dict:
 
 
 # The switch values a collection or a milestone-1b batch may run with (decisions of 2026-11-22: socket draw per reset,
-# spin about the plug axis, camera unchanged, GPU 0 forbidden; KIT_GPU 1 measured 2026-11-23, see above; weld,
+# spin about the plug axis, camera unchanged, GPU 0 forbidden; KIT_GPU 1 measured 2026-11-23, see above; since
+# 2026-11-29 the GPU pair is checked as a placement (PLACEMENT_KEYS) by unapproved_switches, not pinned here; weld,
 # PhysX threads = the CPUQuota plan of the caps; start_gap_from "socket_top" = option B of r4-expert-01, decided by
 # the user 2026-11-23). The PhysX device is not pinned: CPU is the collection choice and GPU an approved option, used by the
 # CPU-vs-GPU check (r4-decisions-04); the gate compares the device of the batch with the collection's.
 APPROVED = {"socket_draw": "per_reset", "grasp_spin_axis": "plug_axis", "weld_mode": "articulation",
-            "physx_cpu_threads": 5, "kit_gpu": 1, "socket_mount": "table", "cam_scale": 1, "forbidden_gpu": 0,
-            "start_gap_from": "socket_top"}
+            "physx_cpu_threads": 5, "socket_mount": "table", "cam_scale": 1, "start_gap_from": "socket_top"}
 
 
-def unapproved_switches(values: dict | None = None) -> dict:
+def unapproved_switches(values: dict | None = None, placements=frozenset({PLACEMENT_GPU1})) -> dict:
     """{key: (value, approved value)} for every switch of APPROVED whose value differs (values = switches() when None;
-    a key missing from values counts as differing). Empty = every pinned switch has its approved value."""
+    a key missing from values counts as differing), plus "placement": ((kit_gpu, forbidden_gpu), allowed pairs) when
+    that pair (a missing key counts as None) is not in `placements` (default: "gpu1" (1, 0) only; the online workers
+    pass PLACEMENTS). Empty = every pinned switch has its approved value and the placement is allowed."""
     v = switches() if values is None else values
-    return {k: (v.get(k), a) for k, a in APPROVED.items() if v.get(k) != a}
+    bad = {k: (v.get(k), a) for k, a in APPROVED.items() if v.get(k) != a}
+    pair = tuple(v.get(k) for k in PLACEMENT_KEYS)
+    if pair not in placements:
+        bad["placement"] = (pair, sorted(placements))
+    return bad
+
+
+def switches_wo_placement(values: dict) -> dict:
+    """`values` (a switches() dict) without PLACEMENT_KEYS: what must equal between a job and its workers, or a plan
+    and an online job, whatever GPU a worker runs on."""
+    return {k: v for k, v in values.items() if k not in PLACEMENT_KEYS}
 
 
 def refuse_unapproved(where: str, values: dict | None = None):

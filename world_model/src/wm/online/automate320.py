@@ -116,9 +116,11 @@ def check_plan_seeds(plan: dict, eval_seed: int, reset_seeds: list[int]) -> None
 def check_switches(plan: dict) -> dict:
     """SystemExit unless config.SOCKET_DRAW == "per_reset" == plan.json switches.socket_draw and config.START_GAP_FROM ==
     plan.json switches.start_gap_from (the test starts come from the collection's distribution, plan items 4, 6),
-    every switch has its approved value (config.APPROVED, as the collector), config.switches() equals plan.json
-    switches as a whole and config.PHYSICS_DEVICE equals plan.json physics_device (the collection's frozen
-    switches.env). -> config.switches() (recorded)."""
+    every switch has its approved value (config.APPROVED, as the collector; the placement pair kit_gpu / forbidden_gpu
+    may be any of config.PLACEMENTS: prepare runs with the collection's "gpu1", its workers may run on "gpu0"),
+    config.switches() equals plan.json switches as a whole except the placement keys (config.switches_wo_placement)
+    and config.PHYSICS_DEVICE equals plan.json physics_device (the collection's frozen switches.env).
+    -> config.switches() (recorded)."""
     sw = plan.get("switches") or {}
     if C.SOCKET_DRAW != "per_reset" or sw.get("socket_draw") != "per_reset":
         raise SystemExit(f"socket draw: config {C.SOCKET_DRAW!r}, plan.json {sw.get('socket_draw')!r}; the online attempts "
@@ -126,12 +128,12 @@ def check_switches(plan: dict) -> dict:
     if C.START_GAP_FROM != sw.get("start_gap_from"):
         raise SystemExit(f"start gap from: config {C.START_GAP_FROM!r}, plan.json {sw.get('start_gap_from')!r}: the starts "
                          "must come from the collection's start distribution")
-    bad = C.unapproved_switches()
+    bad = C.unapproved_switches(placements=C.PLACEMENTS)
     if bad:
         raise SystemExit(f"switch values not approved: {bad}")
     now = C.switches()
-    if now != sw:
-        diff = sorted(k for k in set(now) | set(sw) if now.get(k) != sw.get(k))
+    if C.switches_wo_placement(now) != C.switches_wo_placement(sw):
+        diff = sorted(k for k in set(now) | set(sw) if k not in C.PLACEMENT_KEYS and now.get(k) != sw.get(k))
         raise SystemExit(f"switches differ from plan.json's in {diff} (config {[now.get(k) for k in diff]}, plan.json "
                          f"{[sw.get(k) for k in diff]}): run with the collection's <collection>/inputs/switches.env")
     if C.PHYSICS_DEVICE != plan.get("physics_device"):
