@@ -240,6 +240,7 @@ def collection(root: Path, plan_overrides: dict | None = None, grasp_seeds: dict
 def ckpt(path: Path, split: dict | None, offset_mode: str = "gap") -> Path:
     import torch
     torch.save({"offset_mode": offset_mode, "offset_weight": 1.0, "step": 77,
+                "tilt_definition": "symmetric_angle", "term_mode": "first_seated", "done_mask": "all_real_post_terminal",
                 "provenance": {"split": split} if split is not None else {}}, path)
     return path
 

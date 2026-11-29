@@ -273,14 +273,16 @@ def encoder_settings(ck: dict) -> dict:
 
 def check_label_rules(ck: dict, ckpt: str) -> None:
     """An AutoMate checkpoint (provenance with a split) must carry this code's AutoMate label rules: tilt_definition
-    symmetric_angle and term_mode first_seated (a checkpoint from before 0bd4d77 has neither and is refused).
-    ManiSkill checkpoints are not checked (their rules never changed)."""
+    symmetric_angle, term_mode first_seated and done_mask WD.DONE_MASK_AUTOMATE (a checkpoint from before 0bd4d77 has
+    none of them, one of 0bd4d77 lacks done_mask; both are refused). ManiSkill checkpoints are not checked (their rules
+    never changed)."""
     if (ck.get("provenance") or {}).get("split") is None:
         return
-    got = (ck.get("tilt_definition", "full_angle"), ck.get("term_mode", "last_step"))
-    if got != ("symmetric_angle", "first_seated"):
-        raise ValueError(f"{ckpt} is an AutoMate checkpoint with tilt_definition={got[0]}, term_mode={got[1]}; this code's "
-                         "AutoMate labels are symmetric_angle / first_seated: train a new one")
+    got = (ck.get("tilt_definition", "full_angle"), ck.get("term_mode", "last_step"), ck.get("done_mask"))
+    if got != ("symmetric_angle", "first_seated", WD.DONE_MASK_AUTOMATE):
+        raise ValueError(f"{ckpt} is an AutoMate checkpoint with tilt_definition={got[0]}, term_mode={got[1]}, "
+                         f"done_mask={got[2]}; this code's AutoMate labels are symmetric_angle / first_seated / "
+                         f"{WD.DONE_MASK_AUTOMATE}: train a new one")
 
 
 def load(ckpt: str, device="cuda") -> "WM320":

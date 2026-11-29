@@ -18,7 +18,8 @@ length only; never from the simulator's truth (the fast copy does not even conta
            AutoMate ("first_seated"): the FIRST decision of a non-random trajectory whose next state is seated (FK):
            `+BONUS`, `term = 1`, and zero terminal shaping potential are placed on that first seated transition
            `k_term`, post-terminal rewards are zeroed, and transition/value masks stop at `n_eff = k_term + 1` while
-           `done_valid` keeps every real post-terminal frame (k + j <= n), seated (done = 1) or bounced out (done = 0),
+           `done_valid` keeps every real post-terminal frame (k + j <= n) of the windows that start before n_eff (so up
+           to frame k_term + H), seated (done = 1) or bounced out (done = 0),
            for the real-observation `done` head (the user's decision 2026-11-29: the stop rule DONE_TIMES = 2 must see
            the bounce-outs as negatives; before, only frames labelled seated were kept). Everything else is cut, not ended -- a jammed
            push too (decided with the researcher 2026-11-17). Labels version LABELS.
@@ -52,6 +53,7 @@ EXECUTE, H = 8, 4                      # control steps per decision; decisions p
 SEATED_M, SEATED_DEG, BONUS = 1.5e-3, 4.0, 10.0
 LABELS = "wm320-labels-3"              # 3: only a seated end is terminal; a jam is cut (no fixed continuation)
 TILT_DEFINITIONS = ("full_angle", "symmetric_angle")     # ManiSkill: full_angle; AutoMate default: symmetric_angle (symmetry_n)
+DONE_MASK_AUTOMATE = "all_real_post_terminal"   # done_valid rule of AutoMate windows (2026-11-29), stored in checkpoints
 TERM_MODES = ("last_step", "first_seated")               # ManiSkill: last_step; AutoMate: first_seated
 OFFSET_MODES = ("along", "gap")        # dim 0 of probe: "along" = hand along axis (legacy); "gap" = pin-tip gap (-along - L, zero-privilege)
 

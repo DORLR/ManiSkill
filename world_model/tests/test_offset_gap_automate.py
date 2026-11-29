@@ -173,6 +173,9 @@ def test_labels():
 
 
 # ------------------------------------------------------------------------------------------------------------- 2
+RULES = {"tilt_definition": "symmetric_angle", "term_mode": "first_seated", "done_mask": WD.DONE_MASK_AUTOMATE}   # AutoMate label rules
+
+
 def ckpt(m: WM320, **extra) -> dict:
     return {"format": "wm320-1", "labels": WD.LABELS, "stem": "standard", "imagenet": False, "offset_weight": 1.0,
             "shaping": 0.3, "cfg": {"gamma": 0.967}, "stats": STATS, "state": m.state_dict(), "step": 1, **extra}
@@ -218,18 +221,18 @@ def test_no_pin_length(tmp: Path):
     split = {"name": "split_automate_v1", "sha256": "a" * 64}
     p = tmp / "am.pt"
     m = WM320("standard", STATS, 0.3, offset_weight=1.0, offset_mode="gap", gamma=0.967).eval()
-    torch.save(ckpt(m, offset_mode="gap", provenance={"split": split}), p)
+    torch.save(ckpt(m, offset_mode="gap", provenance={"split": split}, **RULES), p)
     ag = WMAgent(str(p), "cpu")
     assert ag.offset_mode == "gap"
     z = ag.encode(*observation(1))
     o = ag.offset_mm(z)
     assert ag.gap_mm(z) == float(o[0])
     raises(lambda: ag.gap_mm(z, Poison(21.3)), ValueError, "do not pass pin_length_mm")
-    torch.save(ckpt(m, provenance={"split": split}), tmp / "am_old.pt")            # AutoMate, before decision 6
+    torch.save(ckpt(m, provenance={"split": split}, **RULES), tmp / "am_old.pt")            # AutoMate, before decision 6
     raises(lambda: WMAgent(str(tmp / "am_old.pt"), "cpu"), ValueError, "train a new one")
-    torch.save(ckpt(m, offset_label="gap_mm", provenance={"split": split}), tmp / "am_label.pt")   # pre-merge key only
+    torch.save(ckpt(m, offset_label="gap_mm", provenance={"split": split}, **RULES), tmp / "am_label.pt")   # pre-merge key only
     raises(lambda: WMAgent(str(tmp / "am_label.pt"), "cpu"), ValueError, "train a new one")
-    torch.save(ckpt(m, offset_mode="along", provenance={"split": split}), tmp / "am_along.pt")
+    torch.save(ckpt(m, offset_mode="along", provenance={"split": split}, **RULES), tmp / "am_along.pt")
     raises(lambda: WMAgent(str(tmp / "am_along.pt"), "cpu"), ValueError, "train a new one")
     torch.save(ckpt(m, offset_mode="probe"), tmp / "bad.pt")
     raises(lambda: WMAgent(str(tmp / "bad.pt"), "cpu"), ValueError, "unknown offset_mode")

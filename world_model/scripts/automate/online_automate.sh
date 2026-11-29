@@ -147,7 +147,10 @@ wait_learner() {     # <R> (header)
 success_of() {       # <summary.json> -> the success figure of all selection grasps, or nothing
   "$CL_PY" -I -c "import json,sys
 try:
-    s = json.load(open(sys.argv[1]))['groups']['all'][sys.argv[2] if len(sys.argv) > 2 else 'strict_success']
+    d = json.load(open(sys.argv[1])); key = sys.argv[2] if len(sys.argv) > 2 else 'strict_success'
+    s = d['groups']['all'][key]
+    if key == 'strict_success' and d.get('strict_angle') != 'symmetric':
+        s = None                     # a summary of the code before a657154 (full-angle strict): never compared
     print('' if s is None else s)
 except Exception:
     pass" "$1" "${2:-strict_success}"

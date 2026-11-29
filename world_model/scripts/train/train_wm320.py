@@ -620,12 +620,15 @@ def main():
         raise SystemExit(f"{run}/last.pt has offset_mode={ck.get('offset_mode', 'along')}, --offset-mode is {args.offset_mode}: start a new run")
     tilt_def = "symmetric_angle" if automate else "full_angle"
     t_mode = "first_seated" if automate else "last_step"
+    d_mask = WD.DONE_MASK_AUTOMATE if automate else None
     if ck and ck.get("split_mode", "split320") != args.split_mode:
         raise SystemExit(f"{run}/last.pt has split_mode={ck.get('split_mode', 'split320')}, --split-mode is {args.split_mode}: start a new run")
     if ck and ck.get("tilt_definition", "full_angle") != tilt_def:
         raise SystemExit(f"{run}/last.pt has tilt_definition={ck.get('tilt_definition', 'full_angle')}, this code uses {tilt_def}: start a new run")
     if ck and ck.get("term_mode", "last_step") != t_mode:
         raise SystemExit(f"{run}/last.pt has term_mode={ck.get('term_mode', 'last_step')}, this code uses {t_mode}: start a new run")
+    if ck and ck.get("done_mask") != d_mask:
+        raise SystemExit(f"{run}/last.pt has done_mask={ck.get('done_mask')}, this code uses {d_mask}: start a new run")
     data_max_pin_mm = max([20.0] + [float(math.ceil(float(e["pin_length_m"]) * 1000.0))
                                     for e in by["train"] if e.get("pin_length_m") is not None])
     if ck:
@@ -689,7 +692,7 @@ def main():
     if ddp:          # the model was built identically everywhere (same seed); from here each process draws its own
         torch.manual_seed(args.seed + RS * rank + step)     # shifts, noise and dropout (a resumed run: a fresh stream from the step on)
     info0 = {"format": "wm320-1", "labels": WD.LABELS, "stem": args.stem, "imagenet": args.imagenet, "offset_weight": args.offset_weight, **enc_set,
-             "offset_mode": args.offset_mode, "split_mode": args.split_mode, "tilt_definition": tilt_def, "term_mode": t_mode,
+             "offset_mode": args.offset_mode, "split_mode": args.split_mode, "tilt_definition": tilt_def, "term_mode": t_mode, "done_mask": d_mask,
              "max_pin_mm": max_pin_mm, "shaping": args.shaping, "cfg": {"gamma": args.gamma}, "stats": stats, "provenance": prov}
 
     def checkpoint(full: bool):
@@ -706,7 +709,7 @@ def main():
         validation={k: [len(v[0]) * 16, len(v[1]) * 16, len(v[2]) * 16, len(v[3]) * 32] for k, v in sets.items()},
         params_m=sum(p.numel() for p in model.parameters() if p.requires_grad) / 1e6, imagenet=args.imagenet, imagenet_tensors_copied=copied,
         tokens_per_picture=model.enc.pic.n_tokens, **enc_set, max_pin_mm=max_pin_mm, ret_max=float(model.ret_max),
-        tilt_definition=tilt_def, term_mode=t_mode, provenance=prov,
+        tilt_definition=tilt_def, term_mode=t_mode, done_mask=d_mask, provenance=prov,
         select_grasps=len({e["grasp"] for e in by["select"]}), heldout_grasps=len({e["grasp"] for e in by["heldout"]}),
         **({"gpu_cap_GB": gpu_cap_gb} if gpu_cap_gb is not None else {}), args=vars(args))
     wo = int(round(args.online_frac * args.wm_batch)) if args.online else 0

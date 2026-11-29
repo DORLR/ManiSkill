@@ -86,6 +86,7 @@ import eval_policy320 as E  # noqa: E402
 import run_wm320_attempts as RA  # noqa: E402
 from wm.online import automate320 as A  # noqa: E402
 from wm.online.common320 import check_offset_mode  # noqa: E402
+from wm.tdmpc.wm320 import check_label_rules  # noqa: E402
 from wm.tdmpc import demo320 as D  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]                   # world_model/
@@ -223,7 +224,8 @@ def summarise_automate(out: Path, gs: list[dict], starts: int, extra: dict) -> t
                 a = st["attempt"]
                 rows.append((grp, cl, bool(a["success"]), a["stopped"], g["grasp"], g["port"],
                              float(a.get("band_above_top_mm", 0.0)) > 0.0, bool(a.get("start_success")),
-                             a.get("strict_success")))
+                             a.get("strict_success") if "strict_success_full" in a else None,   # before a657154: full angle
+                             a.get("strict_success_full")))
             else:
                 outc[st.get("outcome", "unknown")] += 1
                 if st.get("outcome") in ("reference_failed", "reset_failed", "contact_report_error"):
@@ -235,8 +237,11 @@ def summarise_automate(out: Path, gs: list[dict], starts: int, extra: dict) -> t
         miss = sum(r[8] is None for r in sel)               # results of the code before strict_success: no strict figure
         st = (E.cluster_rate([bool(r[8]) for r in sel], [r[1] for r in sel]) if not miss
               else {"success": None, "se": None, "ci95": None})
+        sf = (E.cluster_rate([bool(r[9]) for r in sel], [r[1] for r in sel]) if not miss
+              else {"success": None})                       # the full-angle strict figure, information only
         groups[name] = {**E.cluster_rate([r[2] for r in sel], [r[1] for r in sel]),
                         "strict_success": st["success"], "strict_se": st["se"], "strict_ci95": st["ci95"], "strict_missing": miss,
+                        "strict_success_full": sf["success"],
                         "grasps": len({r[4] for r in sel}),
                         "assemblies": len({r[5] for r in sel}),
                         "ended": dict(Counter(f"{r[3]}/{'success' if r[2] else 'failure'}" for r in sel)),
@@ -247,6 +252,7 @@ def summarise_automate(out: Path, gs: list[dict], starts: int, extra: dict) -> t
                "planned_starts": len(gs) * starts, "judged_starts": len(rows),
                "placement_failed_starts": outc["placement_failed"], "reference_failed_starts": outc["reference_failed"],
                "reset_failed_starts": outc["reset_failed"], "contact_report_error_starts": outc["contact_report_error"],
+               "strict_angle": "symmetric",   # strict_success: checks.tilt_spin tilt_symmetric_deg (2026-11-29)
                "start_success_attempts": sum(r[7] for r in rows), "unusable_grasps": count["setup"],
                "reference_failures_per_assembly": ref_fail,
                "crashed_grasps": count["crash"] + count["missing"],
@@ -338,6 +344,7 @@ def build_job(args) -> tuple[Path, dict]:
     ck_offset_mode = str(ck.get("offset_mode", "along"))
     try:
         check_offset_mode(ck_offset_mode, "automate")
+        check_label_rules(ck, args.ckpt)
     except ValueError as exc:
         raise SystemExit(str(exc))
     if args.inside_mm is not None:

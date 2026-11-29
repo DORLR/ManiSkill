@@ -837,6 +837,22 @@ def test_automate_train(tmp: Path):
     ck_leg.pop("max_pin_mm")
     torch.save(ck_leg, p_leg)
     assert load(str(p_leg), device="cpu").max_pin_mm == 20.0 and WMAgent(str(p_leg), device="cpu").m.max_pin_mm == 20.0
+    # check_label_rules (2026-11-29): ManiSkill unchecked; AutoMate needs symmetric_angle / first_seated / done_mask
+    from wm.tdmpc.wm320 import check_label_rules
+    from wm.tdmpc import wmdata320 as WDm
+    good = {"provenance": {"split": {"name": "s", "sha256": "a" * 64}}, "tilt_definition": "symmetric_angle",
+            "term_mode": "first_seated", "done_mask": WDm.DONE_MASK_AUTOMATE}
+    check_label_rules({"provenance": {}}, "maniskill.pt")
+    check_label_rules({}, "maniskill_old.pt")
+    check_label_rules(good, "automate.pt")
+    for k, bad in (("tilt_definition", "full_angle"), ("term_mode", "last_step"), ("done_mask", None)):
+        for ck_bad in ({**good, k: bad}, {kk: vv for kk, vv in good.items() if kk != k}):
+            try:
+                check_label_rules(ck_bad, "bad.pt")
+            except ValueError as exc:
+                assert "train a new one" in str(exc)
+            else:
+                raise AssertionError(f"check_label_rules accepted {k}={ck_bad.get(k)!r}")
     return (f"2 optimiser steps on 3 training trajectories (resnet34, token_dim 8), validation over select / heldout / "
             f"heldout_shape / heldout_grasp; provenance with this tree's wm, the split identity, the stats sha256, the "
             f"completeness and the converter's code record; face_items_kept logged per split; with --offset-weight 1.0: offset_weight 1.0, offset_mode gap "
