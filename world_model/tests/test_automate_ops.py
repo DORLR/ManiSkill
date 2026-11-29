@@ -1149,13 +1149,14 @@ esac
     return b
 
 
-def caps(tmp: Path, script: str, env_extra=None, **kw) -> subprocess.CompletedProcess:
+def caps(tmp: Path, script: str, env_extra=None, timeout: float = 180, **kw) -> subprocess.CompletedProcess:
+    """The script with caps.sh / collect_lib.sh sourced and the fake tools on PATH; a hang fails (TimeoutExpired)."""
     b = fake_tools(tmp, **kw)
     pre = (f"source {WM}/scripts/automate/caps.sh; source {WM}/scripts/automate/collect_lib.sh; "
            f"QX_PROC={tmp}/proc QX_CGROOT={tmp}/cg QX_RUN_DIR={tmp}/run; ")
     env = {**os.environ, "PATH": f"{b}:{os.environ['PATH']}", **(env_extra or {})}
     env.pop("CUDA_VISIBLE_DEVICES", None)
-    return subprocess.run(["bash", "-c", pre + script], capture_output=True, text=True, env=env)
+    return subprocess.run(["bash", "-c", pre + script], capture_output=True, text=True, env=env, timeout=timeout)
 
 
 def test_caps(tmp: Path):
@@ -1269,7 +1270,7 @@ def test_caps(tmp: Path):
     # QX_WORKER_GPU (A6): validated by online_automate.sh and online_worker.sh; 0 refused on the AutoDL backend
     env0 = {k: v for k, v in os.environ.items() if k not in ("QX_WORKER_GPU", "QX_AUTODL", "CUDA_VISIBLE_DEVICES")}
     r = subprocess.run(["bash", str(WM / "scripts/automate/online_automate.sh")] + ["x"] * 11, capture_output=True,
-                       text=True, env={**env0, "QX_WORKER_GPU": "2"})
+                       text=True, env={**env0, "QX_WORKER_GPU": "2"}, timeout=60)
     assert r.returncode == 1 and "QX_WORKER_GPU='2' must be 0 or 1" in r.stdout, (r.stdout, r.stderr)
     for extra, want in (({"QX_WORKER_GPU": "2"}, "must be 0 or 1"), ({"QX_WORKER_GPU": "0", "QX_AUTODL": "1"}, "rs2 only")):
         job = t("wk" + str(abs(hash(want))))
@@ -1297,7 +1298,7 @@ def test_caps(tmp: Path):
     row_a = f"src/wm/online/a.py {h(lt / 'src/wm/online/a.py')} {h(pt / 'src/wm/online/a.py')}"
     row_b = f"src/wm/online/b.py - {h(pt / 'src/wm/online/b.py')}"
     chk = lambda table: subprocess.run([sys.executable, "-I", str(rc_py), str(pt), str(lt)], input=table,  # noqa: E731
-                                       capture_output=True, text=True)
+                                       capture_output=True, text=True, timeout=120)
     r = chk(f"# comment\n{row_a}\n{row_b}\n")
     assert r.returncode == 0 and "OK: 2 differing" in r.stdout and "src/wm sha256: pool" in r.stdout, r.stdout + r.stderr
     r = chk(row_a + "\n")
@@ -1321,9 +1322,20 @@ def test_caps(tmp: Path):
     assert "listed twice" in chk(f"{row_a}\n{row_a}\n{row_b}\n").stderr, "duplicate allowlist paths refused"
     # qx_run (and qx_run_retry) with --gpu / --watch-hash as the last argument: an error (2), never a loop (round 3, item 5)
     for opt in ("--gpu", "--watch-hash", "--gpu 0 --watch-hash"):
-        r = caps(t("ov" + str(abs(hash(opt)))), f"timeout 20 bash -c 'source {WM}/scripts/automate/caps.sh; qx_run {opt}'; "
-                                                f"echo rc=$?; qx_run_retry {opt}; echo rc=$?")
+        r = caps(t("ov" + str(abs(hash(opt)))),
+                 f"timeout 20 bash -c 'source {WM}/scripts/automate/caps.sh; qx_run {opt}'; echo rc=$?; "
+                 f"timeout 20 bash -c 'source {WM}/scripts/automate/caps.sh; qx_run_retry {opt}'; echo rc=$?", timeout=60)
         assert r.stdout.count("rc=2") == 2 and "needs a value" in r.stdout, (opt, r.stdout, r.stderr)
+        # the AutoDL backend's qx_run (autodl_overrides.sh), the same trailing options
+        r = subprocess.run(["timeout", "20", "bash", "-c", f"source {WM}/scripts/automate/caps.sh; "
+                            f"source {WM}/scripts/automate/autodl_overrides.sh 2>/dev/null; "
+                            f"qx_run {opt.replace('--gpu 0', '--gpu 1')}; echo rc=$?"],      # AutoDL refuses --gpu 0 first
+                           capture_output=True, text=True, timeout=60)
+        assert "rc=2" in r.stdout and "needs a value" in r.stdout, ("AutoDL", opt, r.stdout, r.stderr)
+    r = subprocess.run(["timeout", "20", "bash", "-c", f"source {WM}/scripts/automate/caps.sh; "
+                        f"source {WM}/scripts/automate/autodl_overrides.sh 2>/dev/null; qx_run --gpu 0 collect x 1G 100% 1 true; "
+                        "echo rc=$?"], capture_output=True, text=True, timeout=60)
+    assert "rc=2" in r.stdout and "rs2 only" in r.stdout, ("AutoDL: no GPU-0 placement", r.stdout)
     # smoke/budget_log.py (round 3, item 1): qx_budget's 7-column rows (dev, GPU1 / GPU0 measured) and the older 5-column
     # rows; peaks per unit
     spec_b = importlib.util.spec_from_file_location("budget_log", WM / "scripts/automate/smoke/budget_log.py")
@@ -1344,6 +1356,15 @@ def test_caps(tmp: Path):
     assert bp["gpu0_measured_mib"] == {"qingxin-train-a-1.scope": 0, "qingxin-collect-b-2.scope": 4300}, bp
     assert bp["memory_peak_bytes"] == {"qingxin-train-a-1.scope": 456}, bp
     assert "from budget_log import budget_peaks" in (WM / "scripts/automate/smoke/online_smoke_check.py").read_text()
+    # round 4 D: real qx_budget output (fake tools) parsed by budget_peaks; its header is the 7 columns read above
+    r = caps(t("bud"), "qx_budget", units=uAB, pids=pAB, devs=dAB, declared={"qingxin-train-a-1": 60},
+             gpu0="201 C 3000", gpu1="101 C 50000\n201 G 8")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert r.stdout.splitlines()[0].split() == ["unit", "MemoryMax_B", "CPU_%", "dev", "GPUdecl_MiB", "GPU1meas_MiB",
+                                                "GPU0meas_MiB"], r.stdout
+    bp = BL.budget_peaks(r.stdout)
+    assert bp["gpu1_measured_mib"] == {"qingxin-train-a-1.scope": 50000, "qingxin-collect-b-2.scope": 8}, (bp, r.stdout)
+    assert bp["gpu0_measured_mib"] == {"qingxin-train-a-1.scope": 0, "qingxin-collect-b-2.scope": 3000}, (bp, r.stdout)
     # B3 (caps side): the GPU-1 graphics of a GPU-0 unit (20 pids x 50 MiB) is not summed on GPU 1; counted, it would
     # put the learner (70 GB declared) + 1 GB over 68664 MiB
     many = " ".join(str(201 + i) for i in range(20))
@@ -1373,12 +1394,13 @@ def test_caps(tmp: Path):
     # that unit; an unknown code.sha256 does nothing; a failed stop removes the marker and the watch goes on
     want, other = "ef" * 32, "01" * 32
 
-    def guard(name, code_txt, sleep_s, active=True, stopfail=False, alive_age=0):
+    def guard(name, code_txt, sleep_s, active=True, stopfail=False, alive_age=0, alive_missing=False):
         d = t(name)
         fake_tools(d)
         (d / "run" / "watch").mkdir(parents=True, exist_ok=True)
         (d / "run" / "watch" / "code.sha256").write_text(code_txt)
-        (d / "run" / "watch.alive").touch()
+        if not alive_missing:
+            (d / "run" / "watch.alive").touch()
         if alive_age:
             os.utime(d / "run" / "watch.alive", (time.time() - alive_age, time.time() - alive_age))
         (d / "unit").write_text("qingxin-collect-u-1\n")
@@ -1413,16 +1435,24 @@ def test_caps(tmp: Path):
         and "watcher not alive" in guard.alert and "no job STOP" in guard.alert, (stops, mtxt, guard.alert)
     r, stops, marked, _ = guard("wg9", want + "\n", 0.15, alive_age=600)
     assert stops == "" and not marked, "one stale check alone: no action"
-    r, stops, marked, _ = guard("wg10", want + "\n", 1.0, alive_age=100)
-    assert stops == "" and not marked, "watch.alive 100 s old is alive (<= 180 s)"
+    r, stops, marked, _ = guard("wg10", want + "\n", 1.0, alive_age=250)
+    assert stops == "" and not marked, "watch.alive 250 s old is alive (<= 300 s, round 4 B)"
+    r, stops, marked, mtxt = guard("wg11", want + "\n", 3, alive_missing=True)            # round 4 F
+    assert stops.strip() == "--user stop --no-block qingxin-collect-u-1.scope" and "watcher not alive" in mtxt \
+        and "missing or older than 300 s" in mtxt, (stops, mtxt)
     # online_worker.sh (N2): the mismatch end is checked only after exit 7 and the watcher's forbidden-GPU stop, only for
     # a clean stop (5 / 143), ends the loop with an ALERT and never writes the job's STOP
     ow = (WM / "scripts/automate/online_worker.sh").read_text()
-    i7, ig, im = ow.index('    7) stop_run "forbidden-GPU'), ow.index('[ $gpu0 -eq 1 ] && stop_run'), ow.index('5|143) [ -e "$mm" ] && end_loop')
-    assert i7 < ig < im and 'end_loop "$(cut -d\' \' -f3- "$mm"); this start was stopped by its loop (exit $code), no job STOP' in ow, \
-        "order / exit codes / the guard's reason"
+    i7, ig, im = ow.index('    7) stop_run "forbidden-GPU'), ow.index('[ $gpu0 -eq 1 ] && stop_run'), ow.index('    5|143)\n      if [ -e "$mm" ]')
+    assert i7 < ig < im, "order: exit 7, the watcher's forbidden-GPU stop, then the guard's stop"
+    blk = ow[im:ow.index("\n  esac", im)]
+    alive = blk[blk.index('"watcher not alive"*)'):blk.index(";;", blk.index('"watcher not alive"*)'))]
+    assert "continue" in alive and "end_loop" not in alive and "stop_run" not in alive, \
+        ("round 4 A: after 'watcher not alive' the loop goes back to its pre-start checks", alive)
+    assert '*) end_loop "$why; this start was stopped by its loop (exit $code), no job STOP' in blk and "stop_run" not in blk, \
+        "after a code mismatch the loop ends, never with the job's STOP"
     pre = ow[ow.index('if [ "$WGPU" = 0 ] && { [ "$(cat "$QX_RUN_DIR/watch/code.sha256"'):]
-    assert 'stat -c %Y "$QX_RUN_DIR/watch.alive"' in pre[:400] and "-gt 180" in pre[:400], "a start needs a fresh watch.alive"
+    assert 'stat -c %Y "$QX_RUN_DIR/watch.alive"' in pre[:400] and "-gt 300" in pre[:400], "a start needs a fresh watch.alive"
     assert 'cl_watch_guard "$qpid" "$ufile" "$WANT_WATCH" "$mm" 10 &' in ow and '--watch-hash "$WANT_WATCH"' in ow
     # paired() of online_automate.sh (T1): the act_done / wm tests must name one and the same GPU placement
     oa = (WM / "scripts/automate/online_automate.sh").read_text()
@@ -1437,7 +1467,7 @@ def test_caps(tmp: Path):
             (d / name / "job.json").write_text(json.dumps({"seed": 1, "starts": 4, "grasps": [{"grasp": "g0"}]}))
             (d / name / "summary.json").write_text(json.dumps({} if pl is None else {"gpu_placements": pl}))
         r = subprocess.run(["bash", "-c", f"CL_PY={sys.executable}\n{fn}\npaired {d}/a/job.json {d}/b/job.json; echo rc=$?"],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, timeout=60)
         return r.stdout + r.stderr                                          # the refusal message is on stderr
     g0p, g1p = {"kit_gpu=0,forbidden_gpu=1": 5}, {"kit_gpu=1,forbidden_gpu=0": 5}
     assert "rc=0" in pair(g0p, dict(g0p)), "the same placement"

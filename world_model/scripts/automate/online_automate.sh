@@ -59,7 +59,8 @@
 #        (train_automate.sh, collect or online scripts of an older copy): its cl_watch_ensure may start an older
 #        qx_watch.py, which stops every GPU-0 worker as a GPU-0 violation and writes the job's STOP (online_worker.sh,
 #        cl_watch_guard, stops a worker only after two readings: the old watcher may act first); a GPU-0 worker also
-#        stops itself (no job STOP) when the watcher is not alive (watch.alive older than 180 s twice);
+#        stops its start (no job STOP) when the watcher is not alive (watch.alive missing or older than 300 s twice)
+#        and starts again once a watcher of its code is alive;
 #      - resume the learner only after the GPU-0 workers have ended, or in a new run dir from code of d8b8c3e or
 #        later: the learner's frozen caps.sh (b313334) refuses every start while one of our pids computes on GPU 0.
 # Log: <pool>/logs/online.log. Stop: date > <pool>/STOP (checked between steps) and date > <job>/STOP for a running job.

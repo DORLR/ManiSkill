@@ -37,14 +37,18 @@
 #                                      (online_automate.sh header, 4)
 #   cl_watch_guard <pid> <unit file> <sha256> <marker> [period s, default 10]
 #                                      while <pid> lives: every period reads QX_RUN_DIR/watch/code.sha256 and the age
-#                                      of QX_RUN_DIR/watch.alive; an empty or unreadable code.sha256 is unknown (no
-#                                      action); after two consecutive readings that differ from <sha256> ("watcher code
-#                                      mismatch"), or watch.alive older than 180 s at two consecutive checks ("watcher
-#                                      not alive": the watcher died; GPU-0 workers never run unwatched), once the unit
-#                                      named in <unit file> is active, writes <marker> ("<date> <time> <reason>") and
-#                                      stops that unit only (systemctl --user stop --no-block; the worker releases its
-#                                      claim on SIGTERM); a stop that fails (e.g. not loaded) removes the marker and the
-#                                      watch goes on (online_worker.sh, GPU-0 workers)
+#                                      of QX_RUN_DIR/watch.alive (a missing file counts as stale). An empty or
+#                                      unreadable code.sha256 is unknown: it neither counts as a mismatch nor resets the
+#                                      mismatch count, and it does not stop the "not alive" check. After two
+#                                      consecutive mismatching readings ("watcher code mismatch"), or watch.alive older
+#                                      than 300 s at two consecutive checks ("watcher not alive": the watcher died;
+#                                      GPU-0 workers never run unwatched), once the unit named in <unit file> is
+#                                      active, it writes <marker> ("<date> <time> <reason>") and an ALERT line and stops
+#                                      that unit only (systemctl --user stop --no-block; the worker releases its claim
+#                                      on SIGTERM); a stop that fails (e.g. not loaded) removes the marker and the
+#                                      watch goes on. online_worker.sh then ends its loop after a code mismatch, and
+#                                      after "not alive" goes back to its pre-start checks (it starts again once a
+#                                      watcher of the right code is alive)
 #   cl_isaac_env                       exports our Isaac environment (HOME, caches, tmp on storage3)
 #   cl_write_switches <file> <code>    writes the effective switches of wm.sim_automate.config (CL_SWITCHES) as the
 #                                      code tree <code> computes them from the caller's environment (its defaults when
@@ -223,15 +227,15 @@ cl_watch_guard() {  # <pid> <unit file> <sha256> <marker> [period]: header
   while kill -0 "$qpid" 2>/dev/null; do
     sleep "$period"
     m=$(stat -c %Y "$QX_RUN_DIR/watch.alive" 2>/dev/null) || m=0
-    if [ $(( $(date +%s) - m )) -gt 180 ]; then stale=$(( stale + 1 )); else stale=0; fi
+    if [ $(( $(date +%s) - m )) -gt 300 ]; then stale=$(( stale + 1 )); else stale=0; fi
     have=$(cat "$QX_RUN_DIR/watch/code.sha256" 2>/dev/null) || have=""
     if [[ "$have" =~ ^[0-9a-f]{64}$ ]]; then                       # empty / unreadable: unknown, the count stays
       if [ "$have" = "$want" ]; then bad=0; else bad=$(( bad + 1 )); fi
     fi
     # the counts keep growing past 2 while the unit is not active yet or a stop failed: the next check acts again
     why=""
-    [ $bad -ge 2 ] && why="watcher code mismatch: live watcher qx_watch.py $have != this code's $want (two consecutive readings)"
-    [ $stale -ge 2 ] && why="watcher not alive: $QX_RUN_DIR/watch.alive older than 180 s at two consecutive checks"
+    [ $bad -ge 2 ] && why="watcher code mismatch: live watcher qx_watch.py ${have:-unknown} != this code's $want (two consecutive mismatching readings)"
+    [ $stale -ge 2 ] && why="watcher not alive: $QX_RUN_DIR/watch.alive missing or older than 300 s at two consecutive checks"
     [ -n "$why" ] || continue
     u=$(cat "$ufile" 2>/dev/null)
     [ -n "$u" ] && systemctl --user is-active --quiet "$u.scope" || continue   # not loaded / active yet: keep watching

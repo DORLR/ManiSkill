@@ -2,15 +2,17 @@
 
     python online_smoke_check.py <smoke out> <grasps collection>
 
-Per job (act_done, wm, pool/r1): the worker starts' GPU-0 check lines and exit codes (logs/w*_*.log), per attempt the
+Per job (act_done, wm, pool/r1): the worker starts' forbidden-GPU check lines ("GPU check ...": GPU 0 for a worker on GPU
+1, GPU 1 for a worker placed on GPU 0) and exit codes (logs/w*_*.log), per attempt the
 reference acceptance, placement (attempts, failures, start error), timing (reset, reference, transfer, decisions),
 decisions / max_decisions, stop reason, success (AutoMate's rule), start_success, seated_fk; per grasp, in the
 order the worker ran them (started_unix), the worker pid, the scene build's seconds (scene_build_s; None: the scene of
 the grasp before was used) and the worker's memory after the grasp; for the collect job also a compact table
 "rebuilds" of these per grasp, in order (rebuild cost and memory growth over repeated scene rebuilds), and whether
 one worker process ran them all. The worker's
-memory (CO._memory: process maxrss, scope memory.peak, GPU MiB on GPU 0 / 1). From budget.log the largest measured
-GPU-1 MiB and memory.peak per unit (the learner's unit among them). The pool: every entry's simulator and split_sha256
+memory (CO._memory: process maxrss, scope memory.peak, GPU MiB on GPU 0 / 1). From budget.log (budget_log.py) the
+largest measured GPU-1 and GPU-0 MiB (qx_budget's 7-column rows; the 5-column rows of older code give GPU 1 only) and
+memory.peak per unit (the learner's unit among them). The pool: every entry's simulator and split_sha256
 against the collection's split identity, DONE, and train_wm320.online_entries(pool, sha256) (the learner's reader).
 Nothing is judged here beyond the hard checks (entries' split, simulator): the numbers are for the user.
 """

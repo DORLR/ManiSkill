@@ -11,11 +11,12 @@
 #   - each start is `qx_run --gpu 0 --watch-hash <its qx_watch.py sha256>` (qx/<unit>.watch: collect_lib.sh
 #     cl_watch_ensure refuses to start another watcher while this unit is active) and happens only while the live
 #     watcher's code.sha256 equals it (otherwise one ALERT line and a check every 60 s);
-#   - while it runs, collect_lib.sh cl_watch_guard compares every 10 s (an empty or unreadable code.sha256 is unknown);
-#     after two consecutive real mismatches, or when watch.alive is older than 180 s at two consecutive checks (the
-#     watcher died), it stops this worker's own scope (the worker releases its claim on SIGTERM, exit 5 / 143) and the
-#     loop ends with an ALERT ("watcher code mismatch" / "watcher not alive"), WITHOUT the job's STOP; a start also
-#     needs a fresh watch.alive (<= 180 s);
+#   - while it runs, collect_lib.sh cl_watch_guard checks every 10 s (an empty or unreadable code.sha256 is unknown);
+#     after two consecutive mismatching readings, or when watch.alive is missing or older than 300 s at two
+#     consecutive checks (the watcher died), it stops this worker's own scope (the worker releases its claim on
+#     SIGTERM, exit 5 / 143), WITHOUT the job's STOP: after "watcher code mismatch" the loop ends with an ALERT; after
+#     "watcher not alive" an ALERT line and the loop goes back to its pre-start checks (cl_watch_ensure starts a
+#     watcher from this tree if none runs, and a start needs a fresh watch.alive), so it heals itself;
 #   - the rule while GPU-0 workers are active: restart the watcher only from the code tree whose qx_watch.py matches
 #     the qx/<unit>.watch hashes of the active GPU-0 units (cl_watch_ensure refuses any other), and never start a
 #     launcher frozen before d8b8c3e (it would start its own, older watcher, which may act first and STOP the job).
@@ -97,11 +98,12 @@ while true; do
     sleep 60; continue
   fi
   walert=0
+  # the same 300 s as cl_watch_guard; cl_watch_ensure above already required <= 180 s (cl_watch_ok) for any start
   if [ "$WGPU" = 0 ] && { [ "$(cat "$QX_RUN_DIR/watch/code.sha256" 2>/dev/null)" != "$WANT_WATCH" ] ||
-                          [ $(( $(date +%s) - $(stat -c %Y "$QX_RUN_DIR/watch.alive" 2>/dev/null || echo 0) )) -gt 180 ]; }; then
+                          [ $(( $(date +%s) - $(stat -c %Y "$QX_RUN_DIR/watch.alive" 2>/dev/null || echo 0) )) -gt 300 ]; }; then
     if [ $wcode -eq 0 ]; then
       echo "$(date '+%F %T') worker $I: GPU-0 placement but the live watcher runs another qx_watch.py than $CODE's" \
-           "(it would stop a GPU-0 worker) or is not alive (watch.alive older than 180 s); not starting until this one" \
+           "(it would stop a GPU-0 worker) or is not alive (watch.alive missing or older than 300 s); not starting until this one" \
            "runs" | tee -a "$LOGS/ALERT" >> "$LOGS/launcher.log"
       wcode=1
     fi
@@ -160,7 +162,18 @@ while true; do
   # N2: a stop by cl_watch_guard ("watcher code mismatch" / "watcher not alive") is a clean SIGTERM stop (exit 5 / 143),
   # checked after exit 7 and the watcher's own forbidden-GPU stop
   case $code in
-    5|143) [ -e "$mm" ] && end_loop "$(cut -d' ' -f3- "$mm"); this start was stopped by its loop (exit $code), no job STOP, log $log" 1 ;;
+    5|143)
+      if [ -e "$mm" ]; then
+        why=$(cut -d' ' -f3- "$mm")
+        case "$why" in
+          "watcher not alive"*)                     # round 4, A: back to the pre-start checks, the loop heals itself
+            echo "$(date '+%F %T') worker $I: $why; this start was stopped by its loop (exit $code), no job STOP;" \
+                 "waiting for a live watcher of this code, log $log" | tee -a "$LOGS/ALERT" >> "$LOGS/launcher.log"
+            rm -f "$mm"
+            continue ;;
+          *) end_loop "$why; this start was stopped by its loop (exit $code), no job STOP, log $log" 1 ;;
+        esac
+      fi ;;
   esac
   if [ $shed -eq 1 ]; then
     why=$(head -c 300 "$QX_RUN_DIR/shed/$unit.scope" 2>/dev/null); rm -f "$QX_RUN_DIR/shed/$unit.scope"
