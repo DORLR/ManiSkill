@@ -841,7 +841,18 @@ def test_f2_f3_inputs(tmp: Path) -> str:
     assert wsw == {**job["switches"], "kit_gpu": 0, "forbidden_gpu": 1} and job["switches"]["kit_gpu"] == 1
     assert RAA.placement_counts([{"gpu_placement": {"kit_gpu": 0, "forbidden_gpu": 1}}] * 2 + [{}]) == \
         {"kit_gpu=0,forbidden_gpu=1": 2, "unrecorded": 1}
+    # finish (T3): gpu_placements always; switches carry the placement only when every grasp result records one and the same
+    g0r, g1r = {"gpu_placement": {"kit_gpu": 0, "forbidden_gpu": 1}}, {"gpu_placement": {"kit_gpu": 1, "forbidden_gpu": 0}}
+    s1 = RAA.apply_placements({"switches": dict(job["switches"])}, [g0r, g0r], job["switches"])
+    assert s1["gpu_placements"] == {"kit_gpu=0,forbidden_gpu=1": 2} and s1["switches"]["kit_gpu"] == 0 \
+        and s1["switches"]["forbidden_gpu"] == 1 and C.switches_wo_placement(s1["switches"]) == C.switches_wo_placement(job["switches"])
+    for rows in ([g0r, g1r], [g0r, {}], []):
+        s2 = RAA.apply_placements({"switches": dict(job["switches"])}, rows, job["switches"])
+        assert s2["switches"] == job["switches"], (rows, s2)
+    assert RAA.apply_placements({}, [g0r, g1r], job["switches"])["gpu_placements"] == \
+        {"kit_gpu=0,forbidden_gpu=1": 1, "kit_gpu=1,forbidden_gpu=0": 1}
     import inspect
+    assert "apply_placements(summary, rows, job[\"switches\"])" in inspect.getsource(RAA.finish)
     src = inspect.getsource(RAA.run_grasp)
     assert "worker_switches(job[\"switches\"]" in src and "job[\"plan\"], wsw," in src, \
         "run_grasp records and writes the trajectories' meta with the worker's own switches"

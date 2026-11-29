@@ -27,9 +27,19 @@
 #                                      start) differs from <code>/scripts/automate/qx_watch.py gives a WARNING line
 #                                      (still 0): restart it by its exact unit name (systemctl --user stop <unit>).
 #                                      When no watcher is alive, it refuses (WARNING, 1) to start one from <code> while
-#                                      a unit of ours placed on GPU 0 is active (QX_RUN_DIR/qx/*.dev = 0) and <code>'s
-#                                      qx_watch.py differs from QX_RUN_DIR/watch/required.sha256 (written by such
-#                                      workers, online_worker.sh): an older watcher would stop them (2026-11-29)
+#                                      an active unit of ours placed on GPU 0 (QX_RUN_DIR/qx/<unit>.dev = 0) needs
+#                                      another qx_watch.py (its qx/<unit>.watch, written by qx_run --watch-hash for the
+#                                      online workers): an older watcher would stop it and STOP its job (2026-11-29).
+#                                      This cannot reach launchers frozen before d8b8c3e: while GPU-0 units are active,
+#                                      never restart the watcher and never start such a launcher (online_automate.sh
+#                                      header, 4)
+#   cl_watch_guard <pid> <unit file> <sha256> <marker> [period s, default 10]
+#                                      while <pid> lives: every period reads QX_RUN_DIR/watch/code.sha256; an empty or
+#                                      unreadable value is unknown (no action); after two consecutive readings that
+#                                      differ from <sha256>, once the unit named in <unit file> is active, writes
+#                                      <marker> and stops that unit only (systemctl --user stop --no-block; the worker
+#                                      releases its claim on SIGTERM); a stop that fails (e.g. not loaded) removes the
+#                                      marker and the watch goes on (online_worker.sh, GPU-0 workers)
 #   cl_isaac_env                       exports our Isaac environment (HOME, caches, tmp on storage3)
 #   cl_write_switches <file> <code>    writes the effective switches of wm.sim_automate.config (CL_SWITCHES) as the
 #                                      code tree <code> computes them from the caller's environment (its defaults when
@@ -203,6 +213,24 @@ cl_watch_ok() {    # an active qingxin-watch-* scope and watch.alive touched wit
   [ $(( $(date +%s) - m )) -le 180 ]
 }
 
+cl_watch_guard() {  # <pid> <unit file> <sha256> <marker> [period]: header
+  local qpid=$1 ufile=$2 want=$3 mark=$4 period=${5:-10} have u bad=0
+  while kill -0 "$qpid" 2>/dev/null; do
+    sleep "$period"
+    have=$(cat "$QX_RUN_DIR/watch/code.sha256" 2>/dev/null) || have=""
+    [[ "$have" =~ ^[0-9a-f]{64}$ ]] || continue                   # empty / unreadable: unknown, no action
+    if [ "$have" = "$want" ]; then bad=0; continue; fi
+    bad=$(( bad + 1 ))
+    [ $bad -ge 2 ] || continue                                    # two consecutive real mismatches
+    u=$(cat "$ufile" 2>/dev/null)
+    [ -n "$u" ] && systemctl --user is-active --quiet "$u.scope" || continue   # not loaded / active yet: keep watching
+    echo "$(date '+%F %T') live watcher qx_watch.py $have != this code's $want (two consecutive readings)" > "$mark"
+    systemctl --user stop --no-block "$u.scope" 2>/dev/null && return 0
+    rm -f "$mark"                                                 # the stop failed (not loaded?): keep watching
+  done
+  return 0
+}
+
 cl_watch_code() {  # WARNING when the live watcher's code differs from <code>'s qx_watch.py (r4-ops-08); always 0
   local want have
   want=$(sha256sum < "$1/scripts/automate/qx_watch.py" 2>/dev/null | cut -c1-64)
@@ -222,19 +250,18 @@ cl_watch_ensure() {
   touch "$QX_RUN_DIR/watch/wanted"                 # the watcher does not exit while launchers ask for it
   cl_watch_ok && { cl_watch_code "$code"; return 0; }
   local req own f u
-  req=$(cat "$QX_RUN_DIR/watch/required.sha256" 2>/dev/null)
   own=$(sha256sum < "$code/scripts/automate/qx_watch.py" 2>/dev/null | cut -c1-64)
-  if [ -n "$req" ] && [ "$req" != "$own" ]; then                 # header: never an older watcher beside GPU-0 units
-    for f in "$QX_RUN_DIR"/qx/*.dev; do
-      [ -f "$f" ] && [ "$(cat "$f")" = 0 ] || continue
-      u=$(basename "$f" .dev)
-      if qx_unit_active "$u"; then
-        echo "WARNING: not starting a watcher from $code (qx_watch.py $own): our unit $u runs on GPU 0 and needs" \
-             "qx_watch.py $req (QX_RUN_DIR/watch/required.sha256)"
-        return 1
-      fi
-    done
-  fi
+  for f in "$QX_RUN_DIR"/qx/*.dev; do                           # header: never another watcher beside GPU-0 units
+    [ -f "$f" ] && [ "$(cat "$f")" = 0 ] || continue
+    u=$(basename "$f" .dev)
+    req=$(cat "$QX_RUN_DIR/qx/$u.watch" 2>/dev/null) || continue
+    if [ "$req" != "$own" ] && qx_unit_active "$u"; then
+      echo "WARNING: not starting a watcher from $code (qx_watch.py $own): our unit $u runs on GPU 0 and needs" \
+           "qx_watch.py $req (qx/$u.watch). Rule: while GPU-0 units are active, never restart the watcher and never" \
+           "start a launcher frozen before d8b8c3e (online_automate.sh header, 4)"
+      return 1
+    fi
+  done
   if ! $CL_TMUX has-session -t =qingxin-watch 2>/dev/null; then
     $CL_TMUX new -d -s qingxin-watch \
       "bash -c 'source $code/scripts/automate/caps.sh; qx_run watch main 256M 5% 0 /usr/bin/python3 -u $code/scripts/automate/qx_watch.py >> $QX_RUN_DIR/watch.log 2>&1'" ||

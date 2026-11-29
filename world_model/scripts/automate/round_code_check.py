@@ -31,7 +31,7 @@ def files(root: Path) -> dict[str, str]:
     base = root / "src" / "wm"
     if base.is_dir():
         for p in sorted(base.rglob("*")):
-            if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc":
+            if p.is_file() and "__pycache__" not in p.relative_to(root).parts and p.suffix != ".pyc":
                 out[p.relative_to(root).as_posix()] = sha256(p)
     for s in ROUND_SCRIPTS:
         if (root / s).is_file():
@@ -58,6 +58,8 @@ def parse_allow(text: str) -> dict[str, tuple[str, str]]:
         parts = ln.split()
         if len(parts) != 3:
             raise SystemExit(f"allowlist line {ln!r}: want '<path> <learner sha256> <pool sha256>'")
+        if parts[0] in allow:
+            raise SystemExit(f"allowlist: {parts[0]} is listed twice")
         allow[parts[0]] = (parts[1], parts[2])
     return allow
 

@@ -90,10 +90,14 @@ qx_check() (
 )
 
 qx_run() {
-  if [ "${1:-}" = --gpu ]; then                              # caps.sh's option; the rs2 placement "gpu0" is not here
-    [ "${2:-}" = 1 ] || { echo "error: qx_run --gpu '${2:-}': the GPU-0 placement exists on rs2 only (AutoDL: GPU 1)"; return 2; }
-    shift 2
-  fi
+  while true; do                                             # caps.sh's options; the rs2 placement "gpu0" is not here
+    case "${1:-}" in
+      --gpu) [ "${2:-}" = 1 ] || { echo "error: qx_run --gpu '${2:-}': the GPU-0 placement exists on rs2 only (AutoDL: GPU 1)"; return 2; }
+             shift 2 ;;
+      --watch-hash) shift 2 ;;                               # no qx_watch.py rules here (autodl_watch.py)
+      *) break ;;
+    esac
+  done
   local kind=$1 name=$2 mem=$3 cpu=$4 gpu_gb=$5; shift 5
   local lk msg unit cvd=$QX_WORKER_GPU now last pid rc
   mkdir -p "$QX_RUN_DIR/qx" "$QX_RUN_DIR/units" || { echo "refused: $QX_RUN_DIR not writable"; return 99; }

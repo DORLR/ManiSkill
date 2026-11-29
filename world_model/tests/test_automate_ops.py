@@ -1023,6 +1023,42 @@ def test_heartbeat_watch(tmp: Path):
         QW.units, QW.check_heartbeats, QW.CGROOT = old
     alerts = (QW.RUN_DIR / "ALERT").read_text()
     assert "reading memory pressure failed" in alerts and "heartbeat check of" in alerts, alerts
+    # readings() / cycle() per table (S3): a failed GPU-0 table and GPU-0 free value disable only their rules; the
+    # memory-pressure stop and the GPU-1 rules still apply
+    cg = tmp / "cg2" / f"user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service"
+    cg.mkdir(parents=True)
+    (cg / "memory.pressure").write_text("some avg10=0.00 avg60=0\nfull avg10=50.00 avg60=0\n")
+    pr = tmp / "proc2"
+    pr.mkdir()
+    (pr / "meminfo").write_text("MemAvailable: 100000000 kB\n")
+
+    def fake_run(cmd):
+        if "--query-gpu=index,uuid" in cmd:
+            return "0, GZ\n1, GO\n"
+        if any("GZ" in c for c in cmd):
+            raise subprocess.CalledProcessError(9, cmd)                     # GPU 0: table and free value fail
+        if "PIDS" in cmd:
+            return "        Process ID : 60\n            Type : C\n            Used GPU Memory : 100 MiB\n"
+        return "50000\n"
+    old = QW.run, QW.CGROOT, QW.PROC, QW.units, QW.stop, QW.mark, QW.registered_outs
+    acted = []
+    try:
+        QW.run, QW.CGROOT, QW.PROC = fake_run, tmp / "cg2", pr
+        r = QW.readings(os.getuid())
+        assert r["gpu0"] is None and r["free0"] is None and r["gpu1"] == {60: 100} and r["free1"] == 50000, r
+        assert r["psi"]["full"] == 50.0 and r["avail"] > 0
+        QW.units = lambda: [{"name": "qingxin-train-t-1.scope", "kind": "train", "pids": [60], "since": 1,
+                             "declared_mib": 0, "dev": 1}]
+        QW.stop = lambda unit, why: acted.append(("stop", unit, why))
+        QW.mark = lambda kind, unit, why: acted.append(("mark", kind, unit))
+        QW.registered_outs = lambda: []
+        QW.cycle(os.getuid())
+        assert ("mark", "shed", "qingxin-train-t-1.scope") in acted and \
+            any(a[0] == "stop" and "memory pressure" in a[2] for a in acted), ("pressure stop despite GPU 0", acted)
+    finally:
+        QW.run, QW.CGROOT, QW.PROC, QW.units, QW.stop, QW.mark, QW.registered_outs = old
+    alerts = (QW.RUN_DIR / "ALERT").read_text()
+    assert "reading GPU 0 processes failed" in alerts and "reading GPU 0 memory.free failed" in alerts, alerts
     assert QW.wanted_recently(time.time()) is False
     (QW.RUN_DIR / "watch" / "wanted").touch()
     assert QW.wanted_recently(time.time()) is True
@@ -1065,6 +1101,7 @@ case "$*" in
   *CPUQuotaPerSecUSec*) echo 5s ;;
   *ControlGroup*) echo /fake/${{@: -1}} ;;
   *is-active*) [ -e {tmp}/active ] ;;
+  *\\ stop\\ *) echo "$*" >> {tmp}/stops; [ ! -e {tmp}/stopfail ] ;;
   *) exit 0 ;;
 esac
 """)
@@ -1281,6 +1318,136 @@ def test_caps(tmp: Path):
     allow = RCC.parse_allow(tab)
     assert allow and all(p.startswith("src/wm/") or p in RCC.ROUND_SCRIPTS for p in allow), sorted(allow)
     assert not any(p.startswith("src/wm/tdmpc/") for p in allow), "the model, its labels and data never differ"
+    assert "listed twice" in chk(f"{row_a}\n{row_a}\n{row_b}\n").stderr, "duplicate allowlist paths refused"
+    # B3 (caps side): the GPU-1 graphics of a GPU-0 unit (20 pids x 50 MiB) is not summed on GPU 1; counted, it would
+    # put the learner (70 GB declared) + 1 GB over 68664 MiB
+    many = " ".join(str(201 + i) for i in range(20))
+    r = caps(t("b3"), "qx_check collect 4G 500% 1 1", units=uAB, devs=dAB, declared={"qingxin-train-a-1": 70},
+             pids={"qingxin-train-a-1": "101", "qingxin-collect-b-2": many}, gpu0="201 C 3000",
+             gpu1="101 C 60000\n" + "\n".join(f"{201 + i} G 50" for i in range(20)))
+    assert r.returncode == 0 and "GPU-1 66757 MiB" in r.stdout, ("66757 + 1000 + 953 > 68664 if summed", r.stdout)
+    # qx_run --watch-hash: qx/<unit>.watch while it runs, removed with .dev; an invalid hash is an error (2)
+    wh = "ab" * 32
+    d = t("wh1")
+    r = caps(d, f"qx_run --gpu 0 --watch-hash {wh} collect jw 4G 100% 5 bash -c 'cat {d}/run/qx/*.watch'; echo rc=$?; "
+                "ls " + str(d / "run" / "qx"))
+    assert wh in r.stdout and "rc=0" in r.stdout and ".watch" not in r.stdout.split("rc=0")[1], (r.stdout, r.stderr)
+    r = caps(t("wh2"), "qx_run --gpu 0 --watch-hash xyz collect jw 4G 100% 5 true; echo rc=$?")
+    assert "rc=2" in r.stdout and "sha256" in r.stdout, r.stdout
+    # cl_watch_ensure: no watcher alive and an active GPU-0 unit that needs another qx_watch.py -> refused, nothing started
+    d = t("we")
+    fake_tools(d)
+    (d / "active").touch()
+    (d / "run" / "qx").mkdir(parents=True, exist_ok=True)
+    (d / "run" / "qx" / "qingxin-collect-g-1.dev").write_text("0\n")
+    (d / "run" / "qx" / "qingxin-collect-g-1.watch").write_text("cd" * 32 + "\n")
+    r = caps(d, f"cl_watch_ensure {d}/job {WM}; echo rc=$?")
+    assert "rc=1" in r.stdout and "never restart the watcher" in r.stdout and "qingxin-collect-g-1" in r.stdout, r.stdout
+    # cl_watch_guard (B2, N1, N3): acts only after two consecutive real mismatches, on the active unit only, stops only
+    # that unit; an unknown code.sha256 does nothing; a failed stop removes the marker and the watch goes on
+    want, other = "ef" * 32, "01" * 32
+
+    def guard(name, code_txt, sleep_s, active=True, stopfail=False):
+        d = t(name)
+        fake_tools(d)
+        (d / "run" / "watch").mkdir(parents=True, exist_ok=True)
+        (d / "run" / "watch" / "code.sha256").write_text(code_txt)
+        (d / "unit").write_text("qingxin-collect-u-1\n")
+        if active:
+            (d / "active").touch()
+        if stopfail:
+            (d / "stopfail").touch()
+        r = caps(d, f"sleep {sleep_s} & q=$!; cl_watch_guard $q {d}/unit {want} {d}/mark 0.2; echo rc=$?")
+        stops = (d / "stops").read_text() if (d / "stops").exists() else ""
+        return r, stops, (d / "mark").exists(), (d / "mark").read_text() if (d / "mark").exists() else ""
+    r, stops, marked, mtxt = guard("wg1", other + "\n", 3)
+    assert stops.strip() == "--user stop --no-block qingxin-collect-u-1.scope" and marked and "two consecutive" in mtxt, \
+        (stops, r.stdout, r.stderr)
+    r, stops, marked, _ = guard("wg2", "", 1.0)
+    assert stops == "" and not marked, "an empty code.sha256 is unknown: no action"
+    r, stops, marked, _ = guard("wg3", "garbage", 1.0)
+    assert stops == "" and not marked, "an unreadable value is unknown: no action"
+    r, stops, marked, _ = guard("wg4", other + "\n", 0.15)
+    assert stops == "" and not marked, "one mismatch alone: no action"
+    r, stops, marked, _ = guard("wg5", other + "\n", 1.0, active=False)
+    assert stops == "" and not marked, "the unit is not active yet: no action"
+    r, stops, marked, _ = guard("wg6", other + "\n", 1.0, stopfail=True)
+    assert stops.count("qingxin-collect-u-1.scope") >= 2 and not marked, ("a failed stop: marker removed, the watch goes "
+                                                                          "on", stops)
+    r, stops, marked, _ = guard("wg7", want + "\n", 1.0)
+    assert stops == "" and not marked, "the live watcher runs the wanted code"
+    # online_worker.sh (N2): the mismatch end is checked only after exit 7 and the watcher's forbidden-GPU stop, only for
+    # a clean stop (5 / 143), ends the loop with an ALERT and never writes the job's STOP
+    ow = (WM / "scripts/automate/online_worker.sh").read_text()
+    i7, ig, im = ow.index('    7) stop_run "forbidden-GPU'), ow.index('[ $gpu0 -eq 1 ] && stop_run'), ow.index("watcher code mismatch: $(cat")
+    assert i7 < ig < im and '5|143) [ -e "$mm" ] && end_loop "watcher code mismatch' in ow, "order / exit codes"
+    assert 'cl_watch_guard "$qpid" "$ufile" "$WANT_WATCH" "$mm" 10 &' in ow and '--watch-hash "$WANT_WATCH"' in ow
+    # paired() of online_automate.sh (T1): the act_done / wm tests must name one and the same GPU placement
+    oa = (WM / "scripts/automate/online_automate.sh").read_text()
+    fn = oa[oa.index("paired() {"):oa.index("\n}\n", oa.index("paired() {")) + 3]
+
+    npair = iter(range(100))
+
+    def pair(pa, pb):
+        d = t(f"pr{next(npair)}")
+        for name, pl in (("a", pa), ("b", pb)):
+            (d / name).mkdir()
+            (d / name / "job.json").write_text(json.dumps({"seed": 1, "starts": 4, "grasps": [{"grasp": "g0"}]}))
+            (d / name / "summary.json").write_text(json.dumps({} if pl is None else {"gpu_placements": pl}))
+        r = subprocess.run(["bash", "-c", f"CL_PY={sys.executable}\n{fn}\npaired {d}/a/job.json {d}/b/job.json; echo rc=$?"],
+                           capture_output=True, text=True)
+        return r.stdout + r.stderr                                          # the refusal message is on stderr
+    g0p, g1p = {"kit_gpu=0,forbidden_gpu=1": 5}, {"kit_gpu=1,forbidden_gpu=0": 5}
+    assert "rc=0" in pair(g0p, dict(g0p)), "the same placement"
+    out = pair(g0p, g1p)
+    assert "rc=1" in out and "GPU placements" in out, ("gpu0 vs gpu1", out)
+    assert "rc=1" in pair({**g0p, **g1p}, {**g0p, **g1p}), "a mixed set on both sides"
+    assert "rc=0" in pair(None, None), "both unrecorded (summaries of older code)"
+    # online_automate.sh (T2) runs round_code_check.py: a learner differing in a non-allowlisted file is refused; and
+    # QX_WORKER_GPU=0 with round code that is not this tree's is refused
+    def tree(dst, edits):
+        shutil.copytree(WM, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        for rel in edits:
+            with open(dst / rel, "a") as fh:
+                fh.write("\n# test edit\n")
+        return dst
+
+    def chash(path):
+        return caps(t("h" + str(abs(hash(str(path))))), f"cl_code_hash {path}").stdout.strip()
+
+    def unlock(p):
+        subprocess.run(["chmod", "-R", "u+w", str(p)], capture_output=True)
+    gr = t("oa_gr")
+    (gr / "inputs").mkdir()
+    (gr / "plan.json").write_text("{}")
+    (gr / "inputs" / "switches.env").write_text("")
+    lrun = t("oa_l1")
+    tree(lrun / "code", ["src/wm/tdmpc/wm320.py", "scripts/automate/online_job.sh"])
+    (lrun / "code.sha256").write_text(chash(lrun / "code") + "\n")
+    pool = tmp / "oa_p1"
+    try:
+        r = subprocess.run(["bash", str(WM / "scripts/automate/online_automate.sh"), str(lrun), str(lrun), str(pool),
+                            str(gr), "1", "3000", "4G", "100%", "5", "1", "5000"], capture_output=True, text=True,
+                           env=env0, timeout=600)
+        log = (pool / "logs" / "online.log").read_text()
+        assert r.returncode == 1 and "NOT ALLOWED src/wm/tdmpc/wm320.py" in log and "beyond the allowlist" in log, \
+            (r.stdout[-2000:], r.stderr[-2000:])
+    finally:
+        unlock(pool)
+    lrun2 = t("oa_l2")
+    tree(lrun2 / "code", ["scripts/automate/online_worker.sh"])            # still has the placement, but older
+    (lrun2 / "code.sha256").write_text(chash(lrun2 / "code") + "\n")
+    pool2 = t("oa_p2")
+    tree(pool2 / "code", ["scripts/automate/online_worker.sh"])             # a <pool>/code kept from an earlier start
+    (pool2 / "code.sha256").write_text(chash(pool2 / "code") + "\n")
+    try:
+        r = subprocess.run(["bash", str(WM / "scripts/automate/online_automate.sh"), str(lrun2), str(lrun2), str(pool2),
+                            str(gr), "1", "3000", "4G", "100%", "5", "1", "5000"], capture_output=True, text=True,
+                           env={**env0, "QX_WORKER_GPU": "0"}, timeout=600)
+        log = (pool2 / "logs" / "online.log").read_text()
+        assert r.returncode == 1 and "OK: 0 differing" in log and "is not this tree's" in log, (log[-3000:], r.stderr[-2000:])
+    finally:
+        unlock(pool2)
     # the watcher may start under memory pressure / low MemAvailable (256M); others may not
     d = t("w")
     fake_tools(d)

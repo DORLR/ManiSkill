@@ -48,8 +48,10 @@
 #
 #   qx_check <kind> <MemoryMax e.g. 18G> <CPUQuota e.g. 400%> <GPU GB, 0 = no GPU> [device 0 / 1, default 1]
 #       0 when the start is allowed, else prints "refused: ..." and returns 1.
-#   qx_run [--gpu <0 / 1>] <kind> <name> <MemoryMax> <CPUQuota> <GPU GB> <command...>   (--gpu: header "Placement";
-#       an invalid device returns 2 at once, before the lock: an error of the caller, never retried)
+#   qx_run [--gpu <0 / 1>] [--watch-hash <sha256>] <kind> <name> <MemoryMax> <CPUQuota> <GPU GB> <command...>
+#       (--gpu: header "Placement"; --watch-hash: the qx_watch.py sha256 this unit needs, kept atomically in
+#       qx/<unit>.watch with .dev / .gpu (collect_lib.sh cl_watch_ensure); an invalid value returns 2 at once, before
+#       the lock: an error of the caller, never retried)
 #   qx_run <kind> <name> <MemoryMax> <CPUQuota> <GPU GB> <command...>
 #       Takes the start lock (flock -w 600 $QX_RUN_DIR/qx.lock), waits until QX_START_GAP_S have passed since the
 #       last GPU start (GPU starts only), runs qx_check, records the declared GPU GB, starts the command in scope
@@ -308,15 +310,22 @@ qx_slice_caps() {  # the hard limits of our slice (a runtime drop-in of qingxin.
 }
 
 qx_run() {
-  local dev=1
-  if [ "${1:-}" = --gpu ]; then dev=${2:-}; shift 2; fi    # header "Placement": an option, never the environment
+  local dev=1 whash=""
+  while true; do                                         # header "Placement": options, never the environment
+    case "${1:-}" in
+      --gpu) dev=${2:-}; shift 2 ;;
+      --watch-hash) whash=${2:-}; shift 2 ;;
+      *) break ;;
+    esac
+  done
   [[ "$dev" =~ ^[01]$ ]] || { echo "error: qx_run --gpu '$dev' must be 0 or 1"; return 2; }
+  [ -z "$whash" ] || [[ "$whash" =~ ^[0-9a-f]{64}$ ]] || { echo "error: qx_run --watch-hash '$whash' must be a sha256"; return 2; }
   local kind=$1 name=$2 mem=$3 cpu=$4 gpu_gb=$5; shift 5
   local lk msg unit cvd=$dev now last pid rc i f u m
   mkdir -p "$QX_RUN_DIR/qx" || { echo "refused: $QX_RUN_DIR not writable"; return 99; }
   exec {lk}>>"$QX_RUN_DIR/qx.lock"
   if ! flock -w 600 "$lk"; then echo "refused: start lock busy for 600 s"; exec {lk}>&-; return 99; fi
-  for f in "$QX_RUN_DIR"/qx/*.gpu "$QX_RUN_DIR"/qx/*.dev; do   # files of units that are gone (older than 5 min)
+  for f in "$QX_RUN_DIR"/qx/*.gpu "$QX_RUN_DIR"/qx/*.dev "$QX_RUN_DIR"/qx/*.watch; do   # files of units that are gone (> 5 min)
     [ -e "$f" ] || continue
     u=$(basename "$f"); u=${u%.*}
     systemctl --user is-active --quiet "$u.scope" && continue   # the file holds the scope name without its suffix
@@ -340,6 +349,9 @@ qx_run() {
     "$(date '+%F %T')" "$unit" "$kind" "$mem" "$cpu" "$gpu_gb" "$dev" "$$" >> "$QX_REGISTRY"
   echo "$dev" > "$QX_RUN_DIR/qx/$unit.dev"
   echo "$gpu_gb" > "$QX_RUN_DIR/qx/$unit.gpu"
+  if [ -n "$whash" ]; then                 # the watcher code this unit needs (collect_lib.sh cl_watch_ensure), atomically
+    echo "$whash" > "$QX_RUN_DIR/qx/$unit.watch.tmp$$" && mv -f "$QX_RUN_DIR/qx/$unit.watch.tmp$$" "$QX_RUN_DIR/qx/$unit.watch"
+  fi
   [ "$gpu_gb" = "0" ] && cvd=""
   systemd-run --user --scope -q --collect --slice="$QX_SLICE" --unit="$unit" -p MemoryMax="$mem" -p MemorySwapMax=0 \
     -p CPUQuota="$cpu" env CUDA_VISIBLE_DEVICES=$cvd CUDA_DEVICE_ORDER=PCI_BUS_ID QX_GPU_GB="$gpu_gb" "$@" {lk}>&- &
@@ -355,13 +367,15 @@ qx_run() {
   # the scope can outlive its main process (children): its reservation and device stay while it is active, so that
   # a child keeps its placement (B1 of 2026-11-29); the stale cleanup above removes them once it is inactive
   for i in $(seq 1 60); do systemctl --user is-active --quiet "$unit.scope" || break; sleep 0.5; done
-  systemctl --user is-active --quiet "$unit.scope" || rm -f "$QX_RUN_DIR/qx/$unit.gpu" "$QX_RUN_DIR/qx/$unit.dev"
+  systemctl --user is-active --quiet "$unit.scope" ||
+    rm -f "$QX_RUN_DIR/qx/$unit.gpu" "$QX_RUN_DIR/qx/$unit.dev" "$QX_RUN_DIR/qx/$unit.watch"
   return $rc
 }
 
 qx_run_retry() {   # qx_run, retried every 60 s on exit 99 (a caps refusal) for up to QX_RETRY_MAX_S (header)
-  local max=${QX_RETRY_MAX_S:-3600} t0 rc waited msg nm=$2
-  [ "${1:-}" = --gpu ] && nm=${4:-}                       # qx_run [--gpu d] kind name ...
+  local max=${QX_RETRY_MAX_S:-3600} t0 rc waited msg nm a=("$@")
+  while [ "${a[0]:-}" = --gpu ] || [ "${a[0]:-}" = --watch-hash ]; do a=("${a[@]:2}"); done   # qx_run's options
+  nm=${a[1]:-}
   [[ "$max" =~ ^[0-9]+$ ]] || { echo "refused: QX_RETRY_MAX_S=$max is not a whole number of seconds"; return 99; }
   t0=$(date +%s)
   while true; do

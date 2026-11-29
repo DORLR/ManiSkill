@@ -496,6 +496,17 @@ def placement_counts(rows: list[dict]) -> dict:
     return dict(sorted(c.items()))
 
 
+def apply_placements(summary: dict, rows: list[dict], job_switches: dict) -> dict:
+    """finish (2026-11-29): summary["gpu_placements"] = placement_counts(rows); summary["switches"] = the job's switches
+    with the placement the workers ran with when every grasp result records one and the same, else left as prepare's
+    (gpu_placements shows the mix). online_automate.sh's paired check compares gpu_placements. -> summary."""
+    summary["gpu_placements"] = placement_counts(rows)
+    one = [r["gpu_placement"] for r in rows if r.get("gpu_placement")]
+    if rows and len(one) == len(rows) and all(p == one[0] for p in one):
+        summary["switches"] = {**job_switches, **one[0]}
+    return summary
+
+
 def worker_checks(job: dict) -> None:
     """Before the Isaac start (exit 3 on failure)."""
     from wm.sim_automate import config as C
@@ -797,19 +808,16 @@ def finish(argv: list[str]) -> int:
              "left_m": "0.06 + L", "physics_device": job["physics_device"], "assets": job["assets"], "code": job["code"],
              "min_step": job["min_step"],
              # report only: the online code's physics identity beside the collection's (plan.json m1b_code: the
-             # milestone-1b results' physics_code_sha256, or their code_files_sha256 when field says so)
+             # milestone-1b results' physics_code_sha256, or their code_files_sha256 when field says so). Since
+             # d8b8c3e it differs from the collection's: sim_automate/config.py is one of collect.PHYSICS_CODE_FILES
+             # and changed there for the GPU placement only (PLACEMENTS, switches_wo_placement); no physics changed
              "physics_code_sha256": {"online": job["code"]["physics_code_sha256"],
                                      "collection_m1b": (job["plan"].get("m1b_code") or {}).get("sha256"),
                                      "collection_m1b_field": (job["plan"].get("m1b_code") or {}).get("field")}}
     summary, complete = summarise_automate(out, gs, job["starts"], extra)
     rows = [json.loads((out / g["port"] / f"{g['grasp']}.json").read_text()) for g in gs
             if E.grasp_state(out / g["port"] / f"{g['grasp']}.json") == "done"]
-    # the workers' GPU placements (2026-11-29): counted per grasp; "switches" carries the placement they ran with when
-    # it is one (else prepare's, and gpu_placements shows the mix); online_automate.sh's paired check compares them
-    summary["gpu_placements"] = placement_counts(rows)
-    one = [r["gpu_placement"] for r in rows if r.get("gpu_placement")]
-    if one and all(p == one[0] for p in one) and len(one) == len(rows):
-        summary["switches"] = {**job["switches"], **one[0]}
+    apply_placements(summary, rows, job["switches"])
     att = [st["attempt"] for r in rows for st in r.get("starts", []) if "attempt" in st]
     summary["attempts"] = len(att)
     summary["seated_fk"] = float(np.mean([x["seated_fk"] for x in att])) if att else None

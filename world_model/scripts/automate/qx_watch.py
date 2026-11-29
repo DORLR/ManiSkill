@@ -30,6 +30,9 @@ Before a stop by 1 or 2 the watcher writes QX_RUN_DIR/shed/<unit> (the restart l
 failure); before a stop by 3 it writes QX_RUN_DIR/gpu0/<unit> and <out>/STOP of every registered collection whose
 heartbeat names that unit (a GPU-0 violation stops the run; no restart).
 At most one stop for 1-3 per period. Every action is a line in QX_RUN_DIR/ALERT (and <out>/logs/ALERT for 3 and 4).
+Readings (readings(), 2026-11-29): each is taken on its own; a failed GPU process table or free-memory value disables
+only the rules that need it (an ALERT line). Memory pressure and MemAvailable are needed by every decision: when either
+cannot be read, no unit is stopped by rules 1-3 that period (as before; rule 4, the heartbeats, still runs).
 At its start the watcher writes QX_RUN_DIR/watch/code.sha256 (sha256 of this file): collect_lib.sh cl_watch_ensure
 warns when a launcher's frozen qx_watch.py differs from the live one (one watcher serves all our runs).
 A failing reading or check never ends the watcher (ALERT, next period). It touches QX_RUN_DIR/watch.alive every period

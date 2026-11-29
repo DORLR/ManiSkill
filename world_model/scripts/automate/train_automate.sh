@@ -23,6 +23,10 @@
 #    at a GPU check) is reported as such. A stop by qx_watch.py for memory pressure or GPU-1 memory (QX_RUN_DIR/shed/
 #    <unit>) is named in the ALERT line with the watcher's reason and the newest checkpoint of <run dir> (no
 #    automatic restart; the marker is consumed).
+# GPU-0 placement of the online workers (2026-11-29, online_automate.sh header 4): resume a learner only after the GPU-0
+# workers have ended, or in a new run dir from code of d8b8c3e or later; a learner frozen before d8b8c3e refuses every
+# start while one of our pids computes on GPU 0 (its caps.sh knows only the GPU-0 rule), and its cl_watch_ensure could
+# start an older watcher that stops the GPU-0 workers.
 set -u
 if [ "${1:-}" = "--inside" ]; then                       # the tmux side, from the frozen copy
   shift

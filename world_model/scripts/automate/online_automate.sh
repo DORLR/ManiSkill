@@ -8,7 +8,7 @@
 # learner's --out (log.jsonl, last.pt, DONE.json); the learner must have been started with --online <pool>.
 # <grasps collection>: the AutoMate collection the learner's fast copy was made from (plan.json, split_automate_v1.json):
 # the rounds collect on its training grasps, the tests use its selection grasps. Resources per worker are the caller's
-# (no defaults; from the smoke T7: MemoryMax >= the measured scope peak, GPU GB >= Kit's measured GPU-1 peak +
+# (no defaults; from the smoke T7: MemoryMax >= the measured scope peak, GPU GB >= Kit's measured peak on the worker GPU +
 # <torch MiB> + 1 GB); every start is checked against the live sums of all our units, the learner's included
 # (caps.sh: 180 GB / 4800 % / 72 GB of GPU 1 since 2026-11-25, the user's plan B; before 125 GB / 3200 % / 48 GB; 30 GB
 # of GPU 0 for workers placed there since 2026-11-29). If the planned workers do not fit beside the learner, the starts wait
@@ -50,7 +50,16 @@
 # 4. Placement (2026-11-29): QX_WORKER_GPU (0 or 1, default 1) is the GPU the round's collection and test workers
 #    compute on (online_worker.sh: CUDA_VISIBLE_DEVICES, WM_KIT_GPU = it, WM_FORBIDDEN_GPU = the other; caps.sh header
 #    "Placement"). The learner keeps its own GPU (train_automate.sh: GPU 1). <GPU GB> per worker is then checked
-#    against the cap of that GPU (72 GB on GPU 1, 30 GB on GPU 0).
+#    against the cap of that GPU (72 GB on GPU 1, 30 GB on GPU 0). QX_WORKER_GPU=0 needs round code that is this
+#    script's own tree (the round files equal, or <pool>/code frozen from it) and knows the placement; the start is
+#    logged in one prominent line. Operating rules while GPU-0 workers are active (no code can enforce them in copies
+#    frozen earlier):
+#      - never restart the watcher, and never start a launcher frozen before d8b8c3e (train_automate.sh, collect or
+#        online scripts of an older copy): its cl_watch_ensure may start an older qx_watch.py, which stops every
+#        GPU-0 worker as a GPU-0 violation and writes the job's STOP (online_worker.sh, cl_watch_guard, stops a worker
+#        only after two readings: the old watcher may act first);
+#      - resume the learner only after the GPU-0 workers have ended, or in a new run dir from code of d8b8c3e or
+#        later: the learner's frozen caps.sh (b313334) refuses every start while one of our pids computes on GPU 0.
 # Log: <pool>/logs/online.log. Stop: date > <pool>/STOP (checked between steps) and date > <job>/STOP for a running job.
 set -u
 [ $# -ge 11 ] || { echo "usage: bash online_automate.sh <learner run dir> <learner out> <pool> <grasps> <workers> <torch MiB> <MemoryMax> <CPUQuota> <GPU GB> <last round> <min_step> [starts]"; exit 1; }
@@ -81,7 +90,7 @@ olog() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
 # the commit that wrote this table.
 ROUND_CODE_ALLOW=$(cat <<'ALLOW'
 # path  learner sha256 (b313334)  pool sha256 (this commit)
-scripts/online/run_wm320_automate.py 5db13c163511731594bb5456a3d362261f9d2d9c87a1d4463701699b32b5417a 339ed5ed91b696694e43c0e0c24e71d8d2599677c82aaae2986b46429ee4d0a4
+scripts/online/run_wm320_automate.py 5db13c163511731594bb5456a3d362261f9d2d9c87a1d4463701699b32b5417a 335c512064edff05e008457161017ba6cb8dc5c14629bb247040769c6e9ce062
 src/wm/online/automate320.py fb1711177492d2450c001fc1980b784d3da5c86d7d07464b588459e624832dbe c2c3d965147ba1996c28c85d914244ecb43efca2ce66d38d889399bd300cb6bc
 src/wm/sim_automate/app.py a0b454ca5c8b8f3cb26ea3eb66db1cbb15ac8512fcc5d1d97a75d88953bf270f f0e30f3e23fbc5eecb16ea2dd96381ced8830847a19807c892ecfa4b508a920b
 src/wm/sim_automate/config.py 26fc57d29334f1eb0b8d0ad295ddbda9dd4552613511d067a4ba586b1a29d9da 702c32a0231614494570a32ce63402337b832e4c6ff8f1e5edb18dd54b99c799
@@ -107,7 +116,7 @@ if [ -z "$differ" ]; then
   CODE=$LCODE
   olog "the rounds run with the learner's frozen code $CODE (sha256 $(cat "$LRUN/code.sha256")); its round files equal $LIVE's"
 else
-  olog "the learner's code differs from $LIVE in the round files:$differ; freezing $LIVE to $P/code (src/wm must equal the learner's)"
+  olog "the learner's code differs from $LIVE in the round files:$differ; freezing $LIVE to $P/code (then the code identity check against ROUND_CODE_ALLOW)"
   cl_freeze_code "$LIVE" "$P" | tee -a "$LOG"; [ ${PIPESTATUS[0]} -eq 0 ] || exit 1
   CODE=$P/code
   ok=$("$CL_PY" -I "$LIVE/scripts/automate/round_code_check.py" "$CODE" "$LCODE" <<< "$ROUND_CODE_ALLOW" 2>&1); rc=$?
@@ -118,11 +127,16 @@ fi
 # item 4: GPU-0 workers need round code that knows the placement (an older <pool>/code kept from an earlier start, or the
 # learner's own frozen code, would run them as GPU-1 workers or refuse them half-way)
 if [ "$QX_WORKER_GPU" = 0 ]; then
-  grep -q '^PLACEMENTS = ' "$CODE/src/wm/sim_automate/config.py" 2>/dev/null &&
+  own=""
+  [ -z "$(round_files_differ "$CODE" "$LIVE")" ] && own=1
+  [ "$(cl_code_hash "$CODE")" = "$(cl_code_hash "$LIVE")" ] && own=1
+  [ -n "$own" ] && grep -q '^PLACEMENTS = ' "$CODE/src/wm/sim_automate/config.py" 2>/dev/null &&
     grep -q 'QX_WORKER_GPU' "$CODE/scripts/automate/online_worker.sh" 2>/dev/null &&
     grep -q -- '--gpu' "$CODE/scripts/automate/caps.sh" 2>/dev/null ||
-    { olog "refused: QX_WORKER_GPU=0 but the round code $CODE has no GPU placement (config.PLACEMENTS," \
-           "online_worker.sh QX_WORKER_GPU, caps.sh qx_run --gpu)"; exit 1; }
+    { olog "refused: QX_WORKER_GPU=0 but the round code $CODE is not this tree's ($LIVE: round files equal or a frozen" \
+           "copy of it) or has no GPU placement (config.PLACEMENTS, online_worker.sh QX_WORKER_GPU, caps.sh qx_run --gpu)"; exit 1; }
+  olog "################ GPU-0 PLACEMENT: the round workers compute on GPU 0 (QX_WORKER_GPU=0). While they run: no" \
+       "watcher restart, no launcher frozen before d8b8c3e, learner resumed only after they end (header 4) ################"
 fi
 olog "round workers on GPU $QX_WORKER_GPU (QX_WORKER_GPU; the learner keeps its own GPU)"
 
