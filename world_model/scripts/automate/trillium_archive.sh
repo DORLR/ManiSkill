@@ -14,6 +14,11 @@
 # Ends: when the learner's run dir has DONE.json (after one more archive pass), or on its own stop file
 # <local pool>/archive.STOP (checked every second). Restart: the same command (one instance per local pool and run:
 # flock <local pool>/.archive.lock; the rounds ALERT at their start when nobody holds it).
+# The lock fd is held by this shell only: ssh / rsync (trillium_remote_lib.sh rcall) and sleep run with it closed,
+# so children of a killed archiver never keep the lock.
+# Detached start (closing the ssh session must not end it):
+#   tmux -L qingxin new-session -d -s archive_<run> "bash -c 'source <tree>/scripts/automate/caps.sh; qx_run prep \
+#        archive-tri-<run> 1G 50% 0 bash <tree>/scripts/automate/trillium_archive.sh <run> <local pool>' < /dev/null > <out> 2>&1"
 # Log: <local pool>/logs/archive.log (+ archive.err for remote stderr, archive.fails, ALERT).
 set -u
 [ $# -eq 2 ] || { echo "usage: bash trillium_archive.sh <run name> <local pool>"; exit 1; }
@@ -30,7 +35,7 @@ mkdir -p "$P/logs" || exit 1
 exec {LK}>>"$P/.archive.lock"
 flock -n "$LK" || { echo "refused: another trillium_archive.sh runs for $P ($P/.archive.lock)"; exit 1; }
 STOPF=$P/archive.STOP
-pause() { local t=0; while [ $t -lt "$POLL_S" ] && [ ! -e "$STOPF" ]; do sleep 1; t=$(( t + 1 )); done; }
+pause() { local t=0; while [ $t -lt "$POLL_S" ] && [ ! -e "$STOPF" ]; do sleep 1 {LK}>&-; t=$(( t + 1 )); done; }
 olog "archiver start: run $RUN_NAME, local pool $P (stop file $STOPF)"
 until resolve_remote; do
   [ -e "$STOPF" ] && { olog "$STOPF: the archiver ends"; exit 0; }

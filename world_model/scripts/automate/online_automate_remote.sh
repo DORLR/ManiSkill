@@ -69,7 +69,10 @@
 #    of online_automate.sh's (tested), with min_step = need_R.
 # Log: <local pool>/logs/online.log (+ remote.err, ALERT). Stop: date > <local pool>/STOP (checked between steps).
 # At its exit (any path, also TERM / HUP / INT) the running stream is flagged to stop and the stream and publish
-# processes are killed with their children; no background process keeps the pool lock (a restart is never blocked).
+# processes are killed with their children, but only a process that is still a direct child of this shell with the
+# start time recorded at its spawn (a reused PID is never touched); no background process keeps the pool lock (a
+# restart is never blocked). Detached start (closing the ssh session must not end it), with the qx_run line below:
+#   tmux -L qingxin new-session -d -s rounds_<run> "<the bash -c 'source ... qx_run ...' command> < /dev/null > <out> 2>&1"
 set -u
 [ $# -ge 10 ] || { echo "usage: bash online_automate_remote.sh <run> <pool> <local pool> <grasps> <workers> <torch MiB> <MemoryMax> <CPUQuota> <GPU GB> <last round> [starts]"; exit 1; }
 RUN_NAME=$1; POOL_NAME=$2; P=$(readlink -m "$3"); GR=$(readlink -f "$4")
@@ -312,6 +315,44 @@ sys.exit(0 if ok else 4)
 EOF
 }
 
+pstat() {   # <pid> <field> -> /proc/<pid>/stat field after "pid (comm)": 1 state, 2 ppid, 20 start time (ticks)
+  local s
+  s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+  s=${s##*) }
+  echo "$s" | awk -v f="$2" '{print $f}'
+}
+
+own_child() {   # <pid> <start time recorded at spawn>: 0 only when that process still runs, is a direct child of this
+                # shell and started when recorded (a reused PID of another process is never ours)
+  [[ "${1:-}" =~ ^[0-9]+$ ]] && [ -n "${2:-}" ] || return 1
+  [ "$(pstat "$1" 2)" = "$$" ] && [ "$(pstat "$1" 20)" = "$2" ]
+}
+
+descendants() {   # <pid> -> its descendants (children before grandchildren)
+  local c
+  for c in $(ps -o pid= --ppid "$1" 2>/dev/null); do echo "$c"; descendants "$c"; done
+}
+
+kill_tree() {   # <pid> <start time>: when own_child holds (else 1), its descendants are listed first, then TERM to
+                # it, then to them
+  local d
+  own_child "$1" "$2" || return 1
+  d=$(descendants "$1")
+  kill "$1" 2>/dev/null
+  # shellcheck disable=SC2086
+  [ -n "$d" ] && kill $d 2>/dev/null
+  return 0
+}
+
+on_exit() {   # header: stop the stream, end this shell's own background processes, never leave an orphan holding the pool
+  [ -n "${R:-}" ] && touch "$P/logs/stream_r$R.stop"
+  local p
+  for p in "${SPID:-}:${SPID_T:-}" "${PUBPID:-}:${PUBPID_T:-}"; do
+    kill_tree "${p%%:*}" "${p#*:}" && wait "${p%%:*}" 2>/dev/null
+  done
+  SPID=""; PUBPID=""
+}
+
 [ -n "${TRA_SOURCE_ONLY:-}" ] && return 0 2>/dev/null
 
 # ------------------------------------------------------------------------------------------------------------ main
@@ -375,18 +416,7 @@ olog "split identity: the Trillium learner, the rs2 learner and the grasps colle
 if ( exec {a}>>"$P/.archive.lock"; flock -n "$a" ); then
   ralert "the checkpoint archiver is not running for $P: start trillium_archive.sh $RUN_NAME $P (header 6)"
 fi
-kill_tree() {   # <pid>: TERM to it and its descendants (children first listed, then itself)
-  local c
-  for c in $(ps -o pid= --ppid "$1" 2>/dev/null); do kill_tree "$c"; done
-  kill "$1" 2>/dev/null
-}
-on_exit() {   # header: stop the stream, end the background processes, never leave an orphan holding the pool
-  [ -n "${R:-}" ] && touch "$P/logs/stream_r$R.stop"
-  local p
-  for p in ${SPID:-} ${PUBPID:-}; do kill_tree "$p"; done
-  wait 2>/dev/null
-}
-SPID=""; PUBPID=""
+SPID=""; SPID_T=""; PUBPID=""; PUBPID_T=""
 trap on_exit EXIT
 trap 'exit 143' TERM HUP INT
 job() {   # <job dir> <prepare args...> (online_automate.sh)
@@ -395,7 +425,7 @@ job() {   # <job dir> <prepare args...> (online_automate.sh)
 pub_wait() {   # the previous round's background publish must be complete before the next round (R4)
   local rc
   [ -n "${PUBPID:-}" ] || return 0
-  wait "$PUBPID"; rc=$?; PUBPID=""
+  wait "$PUBPID"; rc=$?; PUBPID=""; PUBPID_T=""
   [ $rc = 0 ] && return 0
   [ $rc = 3 ] && { olog "$P/STOP: rounds end (round $PUBR not published)"; exit 0; }
   olog "round $PUBR could not be published (exit $rc); rounds stop"; exit 1
@@ -422,18 +452,18 @@ for R in $(seq 1 "$r1"); do
     esac
     olog "round $R collects with $D/model.pt (model.json: $(cat "$D/model.json")); $workers workers x $MEM / $CPU / $GPU GB on GPU 1; extra options: ${ATT_EXTRA:-none}"
     rm -f "$P/logs/stream_r$R.stop"
-    stream_round "$R" {LK}>&- & SPID=$!
+    stream_round "$R" {LK}>&- & SPID=$!; SPID_T=$(pstat "$SPID" 20)
     job "$D" --grasps "$GR" --ckpt "$D/model.pt" --mode collect --split train --pool "$P" --round "$R" --starts "$starts" \
       --torch-mib "$tmib" --max-retries 0 --min-step "$min_step" "${att_extra[@]}" >> "$LOG" 2>&1
     rc=$?
-    touch "$P/logs/stream_r$R.stop"; wait "$SPID"; src=$?; SPID=""
+    touch "$P/logs/stream_r$R.stop"; wait "$SPID"; src=$?; SPID=""; SPID_T=""
     [ $src = 2 ] && { olog "round $R: streaming refused (.origin); rounds stop"; exit 1; }
     stop_on_start_success "$rc" "round $R collection"
     [ -e "$D/DONE" ] || { olog "round $R has no DONE (job exit $rc); rounds stop"; exit 1; }
   fi
   min_step=$("$CL_PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["need"])' "$D/model.json") ||
     { olog "round $R: $D/model.json unreadable"; exit 1; }
-  publish_loop "$R" {LK}>&- & PUBPID=$!; PUBR=$R
+  publish_loop "$R" {LK}>&- & PUBPID=$!; PUBPID_T=$(pstat "$PUBPID" 20); PUBR=$R
   # ---- the selection tests and the stop rule: verbatim online_automate.sh (test_trillium_remote.py checks it) ----
   for m in act_done wm; do
     O=$D/select_$m

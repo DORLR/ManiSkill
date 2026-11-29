@@ -43,7 +43,15 @@ tri_ok() { echo 0 > "$RFAILS.tmp.$BASHPID" && mv -f "$RFAILS.tmp.$BASHPID" "$RFA
 
 rcall() {   # <timeout s> <what> <command...>: stderr to RERR, transport failures counted; the exit code
   local t=$1 what=$2 rc e=$RERR.$BASHPID; shift 2
-  timeout -k 5 "$t" "$@" 2> "$e"; rc=$?
+  if [ "$BASHPID" != "$$" ]; then                             # in a subshell, e.g. out=$(rcmd ...): it drops its copies of
+    [ -n "${LK:-}" ] && exec {LK}>&-                          # the caller's lock fds, so a killed caller's subshells
+    [ -n "${lk:-}" ] && exec {lk}>&-                          # never keep its lock while they wait for ssh / rsync
+  fi
+  if [ -n "${LK:-}" ]; then                                   # the caller's lock fd is never inherited by ssh / rsync
+    timeout -k 5 "$t" "$@" 2> "$e" {LK}>&-; rc=$?
+  else
+    timeout -k 5 "$t" "$@" 2> "$e"; rc=$?
+  fi
   [ -s "$e" ] && sed "s/^/$(date '+%F %T') $what (exit $rc): /" "$e" >> "$RERR"
   rm -f "$e"
   case $rc in 124|137|255|12|30|35) tri_fail "$what" "exit $rc" ;; *) tri_ok ;; esac
@@ -79,20 +87,33 @@ resolve_remote() {   # $SCRATCH / $PROJECT on Trillium, once; a failed call is c
   remote_paths
 }
 
-mirror_alerts() {   # the learner's ALERT / STOP on Trillium: new lines into ALERT here (both callers, under a lock)
-  local f r n m lk
+mirror_alerts() {   # the learner's ALERT / STOP on Trillium -> ALERT here (both callers, under a lock). A file is
+                    # read again when its "inode size mtime" there differs from <mirror>/.<f>.seen (missing or empty:
+                    # never seen); a pure append (same inode, larger, the earlier copy a prefix) reports the new lines,
+                    # any other change (rewritten, replaced, shrunk) reports the whole file again
+  local f r sig ino sz mt old oino osz off lk
   mkdir -p "$MIR"
   exec {lk}>>"$MIR/.alerts.lock"
   flock -w 600 "$lk" || { exec {lk}>&-; return 1; }
   for f in ALERT STOP; do
     rcmd "test -f $RRUN/$f"; r=$?
     [ $r = 0 ] || continue
-    rsync_tri "$TRI_HOST:$RRUN/$f" "$MIR/$f" || continue
-    n=$(wc -l < "$MIR/$f"); m=$(cat "$MIR/.$f.seen" 2>/dev/null || echo 0)
-    if [ "$n" -gt "$m" ]; then
-      while read -r ln; do ralert "Trillium $f: $ln"; done < <(tail -n "$(( n - m ))" "$MIR/$f")
-      echo "$n" > "$MIR/.$f.seen"
+    sig=$(rcmd "stat -c '%i %s %Y' $RRUN/$f") || continue
+    [[ "$sig" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] || { tri_fail "stat $f" "malformed answer '$sig'"; continue; }
+    old=$(cat "$MIR/.$f.seen" 2>/dev/null)
+    [ "$sig" = "$old" ] && continue
+    read -r ino sz mt <<< "$sig"
+    read -r oino osz _ <<< "${old:-x 0 0}"
+    rsync_tri "$TRI_HOST:$RRUN/$f" "$MIR/$f.new" || continue
+    off=0
+    if [ "$ino" = "$oino" ] && [[ "$osz" =~ ^[0-9]+$ ]] && [ "$osz" -gt 0 ] && [ -f "$MIR/$f" ] &&
+       [ "$(stat -c %s "$MIR/$f")" = "$osz" ] && [ "$(stat -c %s "$MIR/$f.new")" -gt "$osz" ] &&
+       cmp -s -n "$osz" "$MIR/$f" "$MIR/$f.new"; then
+      off=$osz
     fi
+    while read -r ln; do [ -n "$ln" ] && ralert "Trillium $f: $ln"; done < <(tail -c +"$(( off + 1 ))" "$MIR/$f.new")
+    mv -f "$MIR/$f.new" "$MIR/$f"
+    echo "$ino $(stat -c '%s %Y' "$MIR/$f")" > "$MIR/.$f.seen"
   done
   exec {lk}>&-
   return 0

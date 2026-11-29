@@ -311,6 +311,7 @@ def test_learner_job(tmp: Path) -> str:
     guard("777 RUNNING am_learn_r1\n779 PENDING am_learn_r1\n", 0, "only this job runs")
     assert "another job of am_learn_r1 is running (775" in guard("777 RUNNING am_learn_r1\n775 COMPLETING am_learn_r1\n", 1, "another job runs")
     guard("777 RUNNING am_learn_r1\n775 RUNNING am_learn_other\n", 0, "another run's job does not count")
+    guard("777 RUNNING am_learn_r1\n775 CONFIGURING am_learn_r1\n", 1, "a CONFIGURING job of the run counts")
     (run / "alive").write_text("job 770 step 5 time x\n")
     guard("777 RUNNING am_learn_r1\n", 0, "a fresh alive of a predecessor that Slurm has purged (Invalid job id) passes")
     assert nlines(tmp / "sq_calls") == 2, "Invalid job id is an answer, not retried"
@@ -386,7 +387,14 @@ echo "$n PENDING $name ${{dep:-(null)}}" >> {tmp}/sq; echo "$*" >> {tmp}/q_calls
     assert [x[0] for x in q] == ["901", "902", "903"] and [x[3] for x in q] == ["(null)", "afterany:901", "afterany:902"], q
     assert "903 PENDING afterany:902" in r.stdout and "--no-requeue" in (tmp / "q_calls").read_text()
     r = que("q1 p1 3")
-    assert r.returncode == 0 and "3 running or pending" in r.stdout and nlines(tmp / "q_calls") == 3, "already N: nothing submitted"
+    assert r.returncode == 0 and "3 pending, configuring or running" in r.stdout and nlines(tmp / "q_calls") == 3, "already N"
+    r = sh(f"exec 9>>{qrun}/.queue.lock; flock -n 9; bash {L}/trillium_queue.sh q1 p1 5", qe, path_dir=tmp / "bin")
+    assert r.returncode == 3 and "another trillium_queue.sh" in r.stdout and nlines(tmp / "q_calls") == 3, "one queue at a time"
+    saved = (tmp / "sq").read_text()
+    (tmp / "sq").write_text("901 CONFIGURING am_learn_q1 (null)\n")
+    r = que("q1 p1 1")
+    assert r.returncode == 0 and nlines(tmp / "q_calls") == 3, "a CONFIGURING job counts"
+    (tmp / "sq").write_text(saved)
     (tmp / "sq").write_text("901 RUNNING am_learn_q1 (null)\n902 PENDING am_learn_q1 afterany:901\n")
     r = que("q1 p1 4")
     q = [ln.split() for ln in (tmp / "sq").read_text().splitlines()]
@@ -413,7 +421,10 @@ echo "$n PENDING $name ${{dep:-(null)}}" >> {tmp}/sq; echo "$*" >> {tmp}/q_calls
     sub = lambda a, **kw: sh(f"bash {L}/trillium_submit.sh {a}", {**se, **kw}, path_dir=tmp / "bin")  # noqa: E731
     (tmp / "sq").write_text("779 PENDING am_learn_r1\n")
     r = sub("r1 p1")
-    assert r.returncode == 3 and "already running, completing or pending" in r.stdout, r.stdout
+    assert r.returncode == 3 and "already pending, configuring, running or completing" in r.stdout, r.stdout
+    (tmp / "sq").write_text("779 CONFIGURING am_learn_r1\n")
+    assert sub("r1 p1").returncode == 3, "a CONFIGURING job blocks a manual submission"
+    (tmp / "sq").write_text("779 PENDING am_learn_r1\n")
     for dep in ("--dependency afterany:5", "--dependency=afterany:5", "-d afterany:5", "-dafterany:5"):
         r = sub(f"r1 p1 {dep}")
         assert r.returncode == 0 and "Submitted" in r.stdout, (dep, r.stdout, r.stderr)
@@ -614,32 +625,36 @@ exit "${{FAKE_RC:-0}}"
     shim(tmp / "bin", "pychainfail", f'[ "${{3:-}}" = chain ] && {{ echo boom >&2; exit 1; }}; exec {sys.executable} "$@"\n')
     r, _, run = job("cf", "911", good, TL_PY=str(tmp / "bin" / "pychainfail"))
     assert r.returncode == 1 and "the chain check failed" in (run / "ALERT").read_text() and nsub() == n, (r.stdout, r.stderr)
+    early = lambda run: json.loads((run / "jobs.log").read_text().splitlines()[-1])["rc"] == 1 and \
+        "chain-spin guard" in (run / "STOP").read_text()  # noqa: E731
+    assert early(run), "a failure before torchrun is a job record; STOP"
     (tmp / "sq").write_text("905 RUNNING am_learn_busy\n")
     r, _, run = job("busy", "912", good)
     assert r.returncode == 0 and "another job of am_learn_busy is running" in (run / "ALERT").read_text() and nsub() == n
+    assert not (run / "jobs.log").exists() and not (run / "STOP").exists(), "a guard exit is not a job record"
     (tmp / "sq").write_text("")
     r, _, run = job("nosq", "913", good, TL_SQUEUE=str(tmp / "nothing"))
     assert r.returncode == 0 and "not executable" in (run / "ALERT").read_text() and nsub() == n
     r, _, run = job("code", "914", good, TL_EXPECT_CODE="0" * 64)
-    assert r.returncode == 1 and "must run b313334" in (run / "ALERT").read_text() and nsub() == n
+    assert r.returncode == 1 and "must run b313334" in (run / "ALERT").read_text() and nsub() == n and early(run)
     r, _, run = job("tdm", "915", good, TL_EXPECT_TDMPC2="0" * 64)
-    assert r.returncode == 1 and "TDMPC2_DIR" in (run / "ALERT").read_text() and nsub() == n
+    assert r.returncode == 1 and "TDMPC2_DIR" in (run / "ALERT").read_text() and nsub() == n and early(run)
     r, _, run = job("nccl", "916", good, TL_NCCL=str(tmp / "none.so"))
-    assert r.returncode == 1 and "NCCL 2.27.7" in (run / "ALERT").read_text() and nsub() == n
+    assert r.returncode == 1 and "NCCL 2.27.7" in (run / "ALERT").read_text() and nsub() == n and early(run)
     (L / "args_reference.json").rename(L / "args_reference.json.off")
     r, _, run = job("noref", "917", good)
-    assert r.returncode == 1 and "args_reference.json unusable" in (run / "ALERT").read_text() and nsub() == n
+    assert r.returncode == 1 and "args_reference.json unusable" in (run / "ALERT").read_text() and nsub() == n and early(run)
     (L / "args_reference.json").write_text(json.dumps({"args": REF_ARGS, "windows_per_step": 160, "imitation_samples_per_step": 320}))
     r, _, run = job("nosplit", "919", good)
-    assert r.returncode == 1 and "missing / wrong: split" in (run / "ALERT").read_text() and nsub() == n
+    assert r.returncode == 1 and "missing / wrong: split" in (run / "ALERT").read_text() and nsub() == n and early(run)
     (L / "args_reference.json.off").rename(L / "args_reference.json")
     r, _, run = job("novenv", "918", good, TL_PROJECT=str(tmp / "nowhere"))
-    assert r.returncode == 1 and "cannot activate" in (run / "ALERT").read_text() and nsub() == n
+    assert "timeout -k 5 120 bash \"$HERE/trillium_submit.sh\"" in (AUTO / "trillium_learner.sh").read_text()
+    assert r.returncode == 1 and "cannot activate" in (run / "ALERT").read_text() and nsub() == n and early(run)
     return "a clean job (LD_PRELOAD on torchrun, args, gate OK, startup / val500 logged, successor, jobs.log, alive " \
            "ended, caches, no ALERT); a gate difference -> STOP, torchrun killed within a minute; STOP / chain-check " \
            "failure / running job / no squeue / code / TDMPC2 / NCCL / args_reference.json missing or without split / " \
-           "venv each end before " \
-           "the successor"
+           "venv each end before the successor; the pre-torchrun ones are job records that write STOP, guard exits not"
 
 
 # ---------------------------------------------------------------------------------------------------------------- 4
@@ -797,6 +812,16 @@ def test_upload(tmp: Path) -> str:
     assert t.count("Trillium ALERT: a1 hang") == 1 and t.count("Trillium ALERT: a2 slow") == 1 and "Trillium STOP: s1 gate" in t, t[-1500:]
     a = ALERT.read_text()
     assert a.count("Trillium ALERT: a1 hang") == 1 and a.count("Trillium ALERT: a2 slow") == 1 and a.count("Trillium STOP: s1 gate") == 1
+    remote(tmp, "mirror_learner")
+    assert ALERT.read_text() == a, "unchanged files are not reported again"
+    (run / "STOP").write_text("s2 gate\n")                          # rewritten in place: same inode and size
+    later = time.time() + 5
+    os.utime(run / "STOP", (later, later))
+    remote(tmp, "mirror_learner")
+    assert ALERT.read_text().count("Trillium STOP: s2 gate") == 1, "a rewritten STOP is mirrored again"
+    (lp / "learner" / "r1" / ".STOP.seen").write_text("")
+    remote(tmp, "mirror_learner")
+    assert ALERT.read_text().count("Trillium STOP: s2 gate") == 2, "an empty .seen counts as never seen"
     (run / "ALERT").unlink()
     (run / "STOP").unlink()
     assert remote(tmp, "online_mismatch").stdout.strip() == ""
@@ -832,6 +857,25 @@ def test_upload(tmp: Path) -> str:
            {"TRA_SOURCE_ONLY": "1", "TRI_SSH": str(tmp / "bin" / "fakessh"), "TRI_BASE": str(tmp / "tri"), "TRI_PROJ": str(tmp / "proj")},
            path_dir=tmp / "bin")
     assert "rc=0" in r.stdout and (tmp / "stdin_seen").read_text() == "", "rcmd reads stdin from /dev/null"
+    # on_exit kills only this shell's own children with the start time recorded at spawn: an unrelated process that
+    # holds the recorded PID (a reused PID) survives, an own child with another start time survives, an own child with
+    # its recorded start time dies with its descendants
+    other = subprocess.Popen(["sleep", "300"])
+    try:
+        r = remote(tmp, f"SPID={other.pid}; SPID_T=$(pstat {other.pid} 20); PUBPID={other.pid}; PUBPID_T=$SPID_T; R=9; on_exit; "
+                        f"bash -c 'sleep 300 & echo $! > {tmp}/gc; wait' & SPID=$!; sleep 0.5; SPID_T=$(pstat $SPID 20); "
+                        "sleep 300 & PUBPID=$!; PUBPID_T=123; K=$PUBPID; S=$SPID; on_exit; kill -0 $K && echo pub-alive; kill $K; "
+                        "kill -0 $S 2>/dev/null || echo s-dead; [ -z \"$SPID$PUBPID\" ] && echo cleared", timeout=60)
+        time.sleep(0.5)
+        assert other.poll() is None, "an unrelated process holding the recorded PID survives"
+        gc = (tmp / "gc").read_text().strip()
+        st = Path(f"/proc/{gc}/stat")
+        assert not st.exists() or st.read_text().rsplit(") ", 1)[1].split()[0] == "Z", "the grandchild is killed too"
+        assert "pub-alive" in r.stdout and "s-dead" in r.stdout and "cleared" in r.stdout, (r.stdout, r.stderr)
+    finally:
+        other.kill()
+        other.wait()
+    (lp / "logs" / "stream_r9.stop").unlink()
     # kept checkpoints archived to the project side (temp + rename); a changed file is archived again
     pr = tmp / "proj" / "automate" / "runs" / "r1"
     (run / "step5000.pt").write_bytes(b"k" * 10)
@@ -870,6 +914,12 @@ def test_upload(tmp: Path) -> str:
     assert pa.wait(timeout=15) == 0 and "archive.STOP: the archiver ends" in alog.read_text()
     (lp / "archive.STOP").unlink()
     pa = start()
+    time.sleep(1.2)                                                     # inside a slow (2 s) copy
+    pa.kill()
+    pa.wait()
+    assert sh(f"flock -n {lp}/.archive.lock true").returncode == 0, "the children of a killed archiver hold no lock"
+    time.sleep(2.5)
+    pa = start()
     time.sleep(1.5)
     (run / "DONE.json").write_text("{}")
     assert pa.wait(timeout=30) == 0 and "the learner has DONE.json: the archiver ends" in alog.read_text()
@@ -878,9 +928,10 @@ def test_upload(tmp: Path) -> str:
            ".origin written and checked, stream flag stops within 3 s; publish manifest then DONE, sha256sum failure / " \
            "empty / junk = retry (K1); origin / DONE refusals; mirror DONE.json + Trillium ALERT/STOP lines once; " \
            "online mismatch ALERT in wait_round; datamover ALERT (TRI_FAIL_ALERT 0 safe), resolve_remote counts once; " \
-           "stdin /dev/null; archive re-archives a changed file; trillium_archive.sh: caps / $PROJECT refusals, " \
+           "stdin /dev/null; on_exit spares a reused PID and kills only its own children's trees; archive re-archives a changed file; trillium_archive.sh: caps / $PROJECT refusals, " \
            "ignores the rounds' STOP, copy under the transfer timeout, ALERT mirror once, own lock, own stop file, " \
-           "restart, ends at DONE.json"
+           "restart, ends at DONE.json, a killed archiver's children hold no lock; mirror keyed on inode / size / " \
+           "mtime (rewritten STOP again, empty .seen = unseen)"
 
 
 def test_gate(tmp: Path) -> str:

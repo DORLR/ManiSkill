@@ -12,8 +12,8 @@
 #      running job does not (its successor is queued with afterany); to end it write STOP, then scancel the pending
 #      job of the same name.
 #   2. the run-dir guard (squeue only: TL_SQUEUE, default /opt/slurm/bin/squeue, must be executable): another job
-#      named am_learn_<run> in RUNNING / COMPLETING -> exit 0, nothing submitted; <run>/alive counts only while the job
-#      it names is itself RUNNING / COMPLETING (squeue -j), so the chain's own successor, started by afterany right
+#      named am_learn_<run> in CONFIGURING / RUNNING / COMPLETING -> exit 0, nothing submitted; <run>/alive counts
+#      only while the job it names is itself CONFIGURING / RUNNING / COMPLETING (squeue -j), so the chain's own successor, started by afterany right
 #      after its predecessor wrote alive, is never blocked (the predecessor also stamps alive "ended" at its end).
 #      Every squeue call is tried 3 times, TL_SQ_SLEEP (10 s) apart; "Invalid job id" (squeue -j of a job Slurm has
 #      already purged, exit 1) means not running. A squeue still failing after 3 tries ends the job without submitting.
@@ -28,7 +28,7 @@
 #   4. the successor: the chain is queued from a login node by trillium_queue.sh (Trillium refuses sbatch for
 #      compute_full_node from a compute job, smoke 2026-11-29). When no pending job of the same name depends on
 #      afterany:<this job> (squeue -o "%i %E"), the job still tries trillium_submit.sh --dependency=afterany:<this
-#      job> (harmless); if that fails, squeue is asked again: a successor now pending is one log line, none is the
+#      job> (harmless, under `timeout -k 5 120`); if that fails, squeue is asked again: a successor now pending is one log line, none is the
 #      ALERT "chain ends after this job: run trillium_queue.sh on a login node" (rs2 mirrors it). A failing squeue: no
 #      submission, ALERT.
 #   5. the learner: torchrun --standalone --nproc_per_node 4 train_wm320.py with the rs2 learner's arguments except the
@@ -62,6 +62,12 @@
 #      SIGKILL to torchrun's process group and to each rank's own process group (the ranks start in new sessions);
 #      the hang is appended to <run>/hangs.log; 3 hangs within 24 h write <run>/STOP. nvidia-smi runs under
 #      `timeout -k 5 30`; 3 consecutive unreadable power checks, and a failing check, are ALERT lines.
+#   Pre-queued jobs and a broken setup: trillium_queue.sh queues N jobs ahead, and each of them runs these checks.
+#   A failure from the venv on (venv, chain check, code, TDMPC2, NCCL, args_reference.json, cd) is an ALERT and is
+#   recorded in jobs.log as a job with exit 1 and no step progress (tl_fail_early), so the chain-spin guard (9) writes
+#   STOP at once and the remaining queued jobs end at step 1 without using GPUs. Guard exits (2) are not recorded: a
+#   job blocked by another running job, or by squeue failing 3 times, ends with its ALERT, and with squeue broken
+#   each queued job can raise that ALERT in turn.
 #   9. at the end: alive stamped "ended"; <run>/jobs.log gets {"job", "start_step", "end_step", "rc", "killed"};
 #      trillium_lib.py chain-after writes STOP (the user's decision S4): a non-zero exit (not a watchdog kill) without
 #      step progress, two consecutive non-zero exits, or two consecutive jobs without step progress; an unreadable last
@@ -146,14 +152,14 @@ tl_sq() {   # header 2: squeue under a time limit, 3 tries TL_SQ_SLEEP apart; "I
 tl_guard() {   # header 2 -> 0: go on; 1: another job holds the run dir; 2: squeue unusable (each with an ALERT)
   local q others aj a
   [ -x "$SQUEUE" ] || { tl_alert "guard: squeue $SQUEUE is not executable: the job ends, nothing submitted"; return 2; }
-  q=$(tl_sq -h -u "$ME" -n "am_learn_$RUN_NAME" -t RUNNING,COMPLETING -o %i) ||
+  q=$(tl_sq -h -u "$ME" -n "am_learn_$RUN_NAME" -t CONFIGURING,RUNNING,COMPLETING -o %i) ||
     { tl_alert "guard: squeue failed ($q): the job ends, nothing submitted"; return 2; }
   others=$(echo "$q" | grep -E '^[0-9]+$' | grep -vx "$JOB" | tr '\n' ' ')
   if [ -n "$others" ]; then tl_alert "guard: another job of am_learn_$RUN_NAME is running ($others): this job ends, nothing submitted"; return 1; fi
   if [ -f "$RUN/alive" ] && ! grep -q ' ended' "$RUN/alive"; then
     aj=$(awk '{print $2}' "$RUN/alive"); a=$(( $(date +%s) - $(stat -c %Y "$RUN/alive") ))
     if [ "$a" -lt 180 ] && [ "$aj" != "$JOB" ] && [[ "$aj" =~ ^[0-9]+$ ]]; then
-      q=$(tl_sq -h -j "$aj" -t RUNNING,COMPLETING -o %i) || { tl_alert "guard: squeue -j $aj failed ($q): the job ends, nothing submitted"; return 2; }
+      q=$(tl_sq -h -j "$aj" -t CONFIGURING,RUNNING,COMPLETING -o %i) || { tl_alert "guard: squeue -j $aj failed ($q): the job ends, nothing submitted"; return 2; }
       if echo "$q" | grep -qx "$aj"; then
         tl_alert "guard: <run>/alive ($a s old) names job $aj, which is still running: this job ends, nothing submitted"; return 1
       fi
@@ -168,7 +174,7 @@ tl_submit_next() {   # header 4
     { tl_alert "squeue failed ($q): no successor submitted (the chain ends after this job unless one is submitted by hand)"; return 1; }
   n=$(echo "$q" | grep -E '^[0-9]+ ' | grep -c "afterany:$JOB\b")
   if [ "${n:-0}" -gt 0 ]; then tl_log "successor: a pending job of am_learn_$RUN_NAME already depends on afterany:$JOB"; return 0; fi
-  if out=$(bash "$HERE/trillium_submit.sh" "$RUN_NAME" "$POOL_NAME" --dependency="afterany:$JOB" 2>&1); then
+  if out=$(timeout -k 5 120 bash "$HERE/trillium_submit.sh" "$RUN_NAME" "$POOL_NAME" --dependency="afterany:$JOB" 2>&1); then
     tl_log "successor submitted: $out"; return 0
   fi
   # Trillium refuses sbatch for compute_full_node from a compute job (smoke 2026-11-29): the chain is queued from a
@@ -326,6 +332,12 @@ tl_finish() {   # <rc> <start step> (header 9): alive stamped "ended", jobs.log,
   [ "$act" = stop ] && tl_stop "chain-spin guard: $why (remove STOP after checking the cause)"
 }
 
+tl_fail_early() {   # header 9: a failure before torchrun is a job record (non-zero exit, no step progress): the
+                    # chain-spin guard writes STOP, so a broken setup does not use up the queued jobs
+  tl_finish 1 "$(tl_step)"
+  exit 1
+}
+
 [ -n "${TL_SOURCE_ONLY:-}" ] && return 0 2>/dev/null
 
 # ------------------------------------------------------------------------------------------------------------ main
@@ -334,18 +346,18 @@ tl_finish() {   # <rc> <start step> (header 9): alive stamped "ended", jobs.log,
 mkdir -p "$RUN/logs" "$POOL" || exit 1
 module load python/3.11.5 >/dev/null 2>&1
 # shellcheck disable=SC1091
-source "$TL_PROJECT/env/bin/activate" || { tl_alert "cannot activate $TL_PROJECT/env: no successor"; exit 1; }
+source "$TL_PROJECT/env/bin/activate" || { tl_alert "cannot activate $TL_PROJECT/env"; tl_fail_early; }
 PY=${TL_PY:-python}
-chain=$(tl_chain) || { tl_alert "the chain check failed ($chain): no successor (fail closed)"; exit 1; }
+chain=$(tl_chain) || { tl_alert "the chain check failed ($chain) (fail closed)"; tl_fail_early; }
 read -r act why <<< "$chain"
 if [ "$act" = stop ]; then tl_log "the chain ends: $why"; exit 0; fi
 tl_guard; g=$?
 [ $g = 0 ] || exit 0
-tl_freeze || exit 1
-tl_check_tdmpc2 || exit 1
-[ -f "$TL_NCCL" ] || { tl_alert "refused: $TL_NCCL missing (NCCL 2.27.7; the bundled 2.26.2 hangs under DDP)"; exit 1; }
+tl_freeze || tl_fail_early
+tl_check_tdmpc2 || tl_fail_early
+[ -f "$TL_NCCL" ] || { tl_alert "refused: $TL_NCCL missing (NCCL 2.27.7; the bundled 2.26.2 hangs under DDP)"; tl_fail_early; }
 ref=$("$PY" -I "$HERE/trillium_lib.py" check-ref "$HERE/args_reference.json" 2>&1) ||
-  { tl_alert "refused: $HERE/args_reference.json unusable (the args gate's reference, header 7): $(echo "$ref" | tail -2 | tr '\n' ' '): no successor"; exit 1; }
+  { tl_alert "refused: $HERE/args_reference.json unusable (the args gate's reference, header 7): $(echo "$ref" | tail -2 | tr '\n' ' ')"; tl_fail_early; }
 tl_log "versions: $(tl_versions | tr '\n' ' ')"
 tl_submit_next
 mkdir -p "$BASE/cache" && rsync -a "$TL_PROJECT/cache/" "$BASE/cache/" || tl_alert "copying the caches failed"
@@ -357,7 +369,7 @@ ARGS=(--data "$TL_PROJECT/data/automate_v1_prod" --out "$RUN" --stem standard --
       --accum 2 --save-every 500 --lr 3e-4 --enc-lr-scale 0.3 --td-warmup 5000 --bc-weight 1.0
       --gamma 0.9666666666666667 --workers-wm 8 --workers-bc 8 --eval-every 5000 --eval-windows 1024
       --keep-every 5000 --seed 0 --device cuda --resume --online "$POOL")
-cd "$RUN/code" || exit 1
+cd "$RUN/code" || { tl_alert "cannot enter $RUN/code"; tl_fail_early; }
 S0=$(tl_step)
 N0=$(cat "$RUN/log.jsonl" 2>/dev/null | wc -l)                 # the startup time counts this job's records only
 tl_log "start at step $S0: $(timeout -k 5 30 nvidia-smi -L 2>/dev/null | tr '\n' ' ')"
