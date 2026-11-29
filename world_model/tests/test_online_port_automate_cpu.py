@@ -405,7 +405,7 @@ def test_t5(tmp: Path) -> str:
     rel2[0, 0], rel2[7, 0] = -0.03, -0.004
     t2 = A.truth_final(rel2, spec)
     assert t2["success"] and t2["first_success_step"] == 7 and not t2["start_success"] and not t2["success_end"]
-    # strict_success (full angle) vs strict_success_sym (symmetric angle) on a spun round plug seated at the end
+    # strict_success (symmetric angle) vs strict_success_full (full angle) on a spun round plug seated at the end
     from scipy.spatial.transform import Rotation
     rel3 = rel.copy()
     rel3[0, 0], rel3[-1, 0] = -0.03, -0.0005
@@ -413,7 +413,7 @@ def test_t5(tmp: Path) -> str:
     rel3[-1, 3:7] = [q_xyzw[3], q_xyzw[0], q_xyzw[1], q_xyzw[2]]
     spec_round = types.SimpleNamespace(**{**spec.__dict__, "symmetry_n": "round"})
     t3 = A.truth_final(rel3, spec_round)
-    assert t3["strict_success"] is False and t3["strict_success_sym"] is True, t3
+    assert t3["strict_success"] is True and t3["strict_success_full"] is False, t3
     # AutomateTester stops the run on a successful start
     r = make_robot(Robot, H_goal, n_max=3)
     r.H_goal = r.hand_pose().copy()
@@ -669,7 +669,7 @@ def test_loop(tmp: Path) -> str:
             assert any((not d["gate_ok"]) and min(d["gate_adv"]) > 0 for d in off), "no rejection by the margin"
             assert any(d["offered"] for d in pdec if d["k"] < ia), pdec
             assert summ["interventions"] == sum(1 for d in pdec if d.get("pick") == 1), (summ["interventions"], pdec)
-            assert "strict_success" in summ and "strict_success_sym" in summ and "noisy" not in str(pdec)
+            assert "strict_success" in summ and "strict_success_full" in summ and "noisy" not in str(pdec)
             if mode == "collect":
                 dk = summ["decision_kinds"]                 # plans are corrections; random only from the eps moves
                 # an executed plan counts as an intervention, as with the fixed planner, also when the one shift push

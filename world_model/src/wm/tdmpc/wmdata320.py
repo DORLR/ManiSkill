@@ -18,8 +18,9 @@ length only; never from the simulator's truth (the fast copy does not even conta
            AutoMate ("first_seated"): the FIRST decision of a non-random trajectory whose next state is seated (FK):
            `+BONUS`, `term = 1`, and zero terminal shaping potential are placed on that first seated transition
            `k_term`, post-terminal rewards are zeroed, and transition/value masks stop at `n_eff = k_term + 1` while
-           `done_valid` keeps stationary post-terminal seated frames (`done == 1`) for the real-observation `done` head
-           so `DONE_TIMES = 2` sees bottomed-out stationary positives. Everything else is cut, not ended -- a jammed
+           `done_valid` keeps every real post-terminal frame (k + j <= n), seated (done = 1) or bounced out (done = 0),
+           for the real-observation `done` head (the user's decision 2026-11-29: the stop rule DONE_TIMES = 2 must see
+           the bounce-outs as negatives; before, only frames labelled seated were kept). Everything else is cut, not ended -- a jammed
            push too (decided with the researcher 2026-11-17). Labels version LABELS.
   rotation ManiSkill: the full rotation angle arccos((tr(H*_R^T hand_R) - 1) / 2), bit-identical to before ("full_angle").
            AutoMate: defaults to "symmetric_angle" using meta["symmetry_n"] (axis tilt for "round", min over n-fold
@@ -206,8 +207,8 @@ def window(tr: dict, k: int, s0, top, warm_next: bool = True) -> dict:
     """The window of H decisions starting at decision k (0 <= k < n). Picture slots s = 0..H+3 hold the pictures
     2k - 6 + 2s (clamped to [0, 2n]); observation j uses slots j..j+3 and the joints of decision min(k+j, n).
     Under AutoMate first_seated termination (tr['term_mode'] == 'first_seated'), transition/value/imagined masks stop at
-    n_eff = k_term + 1 while done_valid retains real post-terminal stationary seated observations (k + j <= n and
-    done == 1) for the real-latent done classifier. ManiSkill windows are unchanged bit for bit."""
+    n_eff = k_term + 1 while done_valid retains every real post-terminal observation (k + j <= n, whatever its done
+    label) for the real-latent done classifier. ManiSkill windows are unchanged bit for bit."""
     n = tr["n"]
     first_seated = tr.get("term_mode") == "first_seated"
     if first_seated:
@@ -225,7 +226,7 @@ def window(tr: dict, k: int, s0, top, warm_next: bool = True) -> dict:
            "action": np.zeros((H, ACTION_DIM), np.float32), "reward": np.zeros(H, np.float32), "term": np.zeros(H, np.float32),
            "valid": np.zeros(H, np.float32), "a_next": np.zeros((H + 1, ACTION_DIM), np.float32), "a_next_valid": np.zeros(H + 1, np.float32)}
     if first_seated:
-        out["done_valid"] = (((ks <= n_eff) | ((ks <= n) & (tr["done"][dec] > 0.5))) & (k < n_eff)).astype(np.float32)
+        out["done_valid"] = ((ks <= n) & (k < n_eff)).astype(np.float32)   # every real frame, seated or bounced out
     if "gap_mm" in tr:
         out["gap_mm"] = tr["gap_mm"][dec]
     m = max(0, min(H, n_eff - k))

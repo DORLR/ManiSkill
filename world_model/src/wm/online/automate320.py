@@ -190,8 +190,11 @@ def automate_io(beat=None) -> RecorderIO:
 
 
 # The strict criterion (the user's decision of 2026-11-26, "the real number"; AutoMate's own rule is the loose one and is
-# kept beside it): at the attempt's last step, at the plug tip centre, depth left < 1.25 mm, full rotation angle < 4 deg,
-# lateral < 2 mm (the thresholds of the ManiSkill experiment's success, demo320).
+# kept beside it): at the attempt's last step, at the plug tip centre, depth left < 1.25 mm, rotation angle < 4 deg,
+# lateral < 2 mm (the thresholds of the ManiSkill experiment's success, demo320). The rotation angle is the symmetric one
+# (checks.tilt_spin tilt_symmetric_deg: the rotation to the nearest symmetric assembled pose; a round plug's axial spin
+# does not count), the same angle as the training labels (wmdata320 symmetric_angle; the user's decision 2026-11-29).
+# strict_success_full (the full rotation angle, as ManiSkill) is recorded beside it, information only.
 from ..tdmpc.demo320 import SUCCESS as _MS_SUCCESS    # the same numbers, one definition
 STRICT = {"depth_mm": float(_MS_SUCCESS["depth_left_mm"]), "angle_deg": float(_MS_SUCCESS["angle_deg"]),
           "lateral_mm": float(_MS_SUCCESS["lateral_mm"])}
@@ -201,12 +204,12 @@ def truth_final(eval_rel: np.ndarray, spec) -> dict:
     """The summary's success fields of an attempt from its eval_rel (T + 1, 7) (module docstring, success)."""
     st = K.success_steps(np.asarray(eval_rel, np.float64), spec)
     end = K.truth_from_rel_spec(np.asarray(eval_rel[-1], np.float64), spec)
-    strict = bool(end["depth_left_mm"] < STRICT["depth_mm"] and end["angle_deg"] < STRICT["angle_deg"]
+    strict = bool(end["depth_left_mm"] < STRICT["depth_mm"] and end["tilt_symmetric_deg"] < STRICT["angle_deg"]
                   and end["lateral_mm"] < STRICT["lateral_mm"])
-    strict_sym = bool(end["depth_left_mm"] < STRICT["depth_mm"] and end["tilt_symmetric_deg"] < STRICT["angle_deg"]
-                      and end["lateral_mm"] < STRICT["lateral_mm"])
+    strict_full = bool(end["depth_left_mm"] < STRICT["depth_mm"] and end["angle_deg"] < STRICT["angle_deg"]
+                       and end["lateral_mm"] < STRICT["lateral_mm"])
     return {"success": bool(st["success_any"]), "automate_success_any": bool(st["success_any"]), "strict_success": strict,
-            "strict_success_sym": strict_sym,
+            "strict_success_full": strict_full,
             "success_end": bool(st["success_end"]), "first_success_step": st["first_success_step"],
             "start_success": bool(st["start_success"]), "height_mm_end": float(end["height_mm"]),
             "keypoint_dist_mm_end": float(end["keypoint_dist_mm"]),

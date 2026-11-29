@@ -24,7 +24,7 @@ import torch
 
 from ..tdmpc import demo320 as D
 from ..tdmpc import wmdata320 as WD
-from ..tdmpc.wm320 import WM320, encoder_settings
+from ..tdmpc.wm320 import WM320, check_label_rules, encoder_settings
 
 
 # MPPI (the user's decisions of 2026-11-26): TD-MPC2's planner (tdmpc2.py plan(), config.yaml at 332f19e) unchanged in
@@ -61,6 +61,7 @@ class WMAgent:
         ck = torch.load(ckpt, map_location="cpu", weights_only=False)           # as wm320.load, read once
         if ck.get("labels") != WD.LABELS:
             raise ValueError(f"{ckpt} was trained with labels {ck.get('labels')}, this code has {WD.LABELS}")
+        check_label_rules(ck, ckpt)
         self.offset_mode = str(ck.get("offset_mode", "along"))
         if self.offset_mode not in WD.OFFSET_MODES:
             raise ValueError(f"{ckpt} has unknown offset_mode {self.offset_mode!r}; expected one of {WD.OFFSET_MODES}")

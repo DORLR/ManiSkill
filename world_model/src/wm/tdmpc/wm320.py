@@ -271,10 +271,23 @@ def encoder_settings(ck: dict) -> dict:
     return {k: ck.get(k, v) for k, v in ENCODER_DEFAULTS.items()}
 
 
+def check_label_rules(ck: dict, ckpt: str) -> None:
+    """An AutoMate checkpoint (provenance with a split) must carry this code's AutoMate label rules: tilt_definition
+    symmetric_angle and term_mode first_seated (a checkpoint from before 0bd4d77 has neither and is refused).
+    ManiSkill checkpoints are not checked (their rules never changed)."""
+    if (ck.get("provenance") or {}).get("split") is None:
+        return
+    got = (ck.get("tilt_definition", "full_angle"), ck.get("term_mode", "last_step"))
+    if got != ("symmetric_angle", "first_seated"):
+        raise ValueError(f"{ckpt} is an AutoMate checkpoint with tilt_definition={got[0]}, term_mode={got[1]}; this code's "
+                         "AutoMate labels are symmetric_angle / first_seated: train a new one")
+
+
 def load(ckpt: str, device="cuda") -> "WM320":
     ck = torch.load(ckpt, map_location="cpu", weights_only=False)
     if ck.get("labels") != WD.LABELS:
         raise ValueError(f"{ckpt} was trained with labels {ck.get('labels')}, this code has {WD.LABELS}")
+    check_label_rules(ck, ckpt)
     m = WM320(ck["stem"], ck["stats"], ck.get("shaping", 0.0), imagenet=ck.get("imagenet", False),
               offset_weight=ck.get("offset_weight", 0.0), offset_mode=ck.get("offset_mode", "along"),
               max_pin_mm=ck.get("max_pin_mm") or 20.0, **encoder_settings(ck), **ck["cfg"])

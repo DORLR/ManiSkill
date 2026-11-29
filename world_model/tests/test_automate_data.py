@@ -23,7 +23,7 @@
     default = symmetric_angle using symmetry_n (matches checks.tilt_spin across round / None / integer n on tilted
     axes; missing/invalid symmetry_n and unknown tilt_definition refused) + first_seated termination (BONUS, term=1 and
     zero terminal potential on first seated k_term, post-terminal reward=0, transition/value masks stop at n_eff while
-    done_valid retains stationary post-terminal seated frames; effective_decisions filters k >= n_eff); 7-joint slice
+    done_valid keeps every real post-terminal frame, seated or bounced out; effective_decisions filters k >= n_eff); 7-joint slice
   7 AutoMate index: only grasps with grasp.json; rows with "file" name their file, rows without (label_failed,
     placement_failed, error) are skipped; an older grasp.json without "file" by t<idx>_<kind>.npz minus the no-file
     outcomes; a listed missing file raises; split "unassigned"; expert_completed / automate_success_any carried;
@@ -445,11 +445,12 @@ def test_labels():
     assert tr_am["term"].tolist() == [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
     assert np.allclose(tr_am["reward"][3:], 0.0) and tr_am["reward"][2] > 10.0
     s0, top = np.full(WD.ACTION_DIM, 0.05, np.float32), np.full(WD.ACTION_DIM, 0.5, np.float32)
-    # straddling window k=2 (k_term): transitions stop at n_eff=3, done_valid keeps stationary d=4,5 (excludes bounced d=6)
+    # straddling window k=2 (k_term): transitions stop at n_eff=3, done_valid keeps every real frame d=2..6 (bounced d=6 too)
     w2 = WD.window(tr_am, 2, s0, top)
     assert w2["valid"].tolist() == [1.0, 0.0, 0.0, 0.0] and w2["term"].tolist() == [1.0, 0.0, 0.0, 0.0]
     assert w2["obs_valid"].tolist() == [1.0, 1.0, 0.0, 0.0, 0.0]                  # d=2,3 only for imagined/offset
-    assert w2["done_valid"].tolist() == [1.0, 1.0, 1.0, 1.0, 0.0]                 # d=2,3,4,5 (d=6 bounced -> 0!)
+    assert w2["done_valid"].tolist() == [1.0, 1.0, 1.0, 1.0, 1.0]                 # d=2..6 (d=6 bounced: a negative)
+    assert w2["done"].tolist()[-1] == 0.0                                         # the bounced frame is labelled not seated
     assert w2["v_valid"].tolist() == [1.0, 0.0, 0.0, 0.0, 0.0]
     assert w2["a_next_valid"].tolist() == [1.0, 0.0, 0.0, 0.0, 0.0]
     # exact boundary k=n_eff=3: all masks 0 (no crash / negative slice)
@@ -464,7 +465,7 @@ def test_labels():
     assert rnd_am["term"].sum() == 0.0 and WD.effective_decisions(z6, {**am_tr_meta, "kind": "random"}) == n6
     return ("ManiSkill labels = HEAD formula bit for bit (last_step, no done_valid); AutoMate symmetric_angle matches "
             "checks.tilt_spin (tilted axis, round/None/int/float), invalid/missing symmetry_n refused; AutoMate "
-            "first_seated termination + done_valid stationary seated supervision + effective_decisions verified")
+            "first_seated termination + done_valid on every real frame + effective_decisions verified")
 
 
 # ------------------------------------------------------------------------------------------------------------- 7
