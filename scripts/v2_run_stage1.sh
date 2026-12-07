@@ -23,6 +23,9 @@ cleanup() { for p in "${CHILD_PIDS[@]}"; do kill_tree "$p"; done; exit 130; }
 trap cleanup INT TERM
 
 [[ -f "$RES/T_hp_nominal.json" ]] || { echo "[MASTER] missing $RES/T_hp_nominal.json (run v2_calib_grasp.py first)"; exit 1; }
+[[ -s "data_v2/v2_train_states.npz" ]] || { echo "[MASTER] missing data_v2/v2_train_states.npz (run v2_collect_offline_wm.py first)"; exit 1; }
+"$PY" -c 'import json; d = json.load(open("data_v2/v2_train_states_meta.json")); assert d.get("complete") is True and d.get("zero_v1_rows") is True and d.get("protocol") == "dreamin_v2_cadfree"' \
+    || { echo "[MASTER] invalid or incomplete data_v2/v2_train_states_meta.json"; exit 1; }
 
 is_done() {
     local done_f="$1"
@@ -55,7 +58,7 @@ train() {  # train <name> <mode> <extra...>
     local resume=()
     [[ -f "$RUNS/$name/train_state.pt" ]] && resume=(--resume)
     run_step "train_$name" "$RUNS/$name/ckpt_r$LAST.pt" \
-        "$PY" scripts/train_cam_dyna.py --mode "$mode" --seed 0 --rounds "$ROUNDS" --out "$RUNS/$name" --workers 10 "${resume[@]}" "$@"
+        "$PY" scripts/train_cam_dyna.py --states data_v2/v2_train_states.npz --mode "$mode" --seed 0 --rounds "$ROUNDS" --out "$RUNS/$name" --workers 10 "${resume[@]}" "$@"
 }
 
 # ---------------- Phase B: training (3 WM variants) + spiral tuning, in parallel ----------------

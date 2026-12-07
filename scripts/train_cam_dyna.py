@@ -79,7 +79,6 @@ from blindins.core import (  # noqa: E402
     assert_test_split_integrity,
     build_causal_start_obs,
     clone_state_dict,
-    convert_rot_to_lever,
     reward,
     strict_pose,
 )
@@ -298,16 +297,6 @@ def load_grasp_metadata(split_path: Path, grasps_dir: Path) -> tuple[dict[int, d
     if len(train_list) != 32 or {r["gid"] for r in train_list} != split_gids["train"]:
         raise RuntimeError(f"Expected exact 32 train grasps, got {len(train_list)}")
     return by_gid, train_list
-
-
-def build_cond_array(grasp_arr: np.ndarray, meta_by_gid: dict[int, dict]) -> np.ndarray:
-    cond = np.zeros((len(grasp_arr), 6), dtype=np.float32)
-    for gid in np.unique(grasp_arr).tolist():
-        gid_i = int(gid)
-        if gid_i not in meta_by_gid:
-            raise KeyError(f"Unknown gid={gid_i} in state dataset")
-        cond[grasp_arr == gid_i] = meta_by_gid[gid_i]["cond"]
-    return cond
 
 
 def make_train_val_mask(traj: np.ndarray, is_test: np.ndarray, val_frac: float = 0.10, seed: int = 20261205) -> np.ndarray:
@@ -741,117 +730,6 @@ def ppo_update(
         "kl_stop": bool(stopped_early),
         "actor_updated": bool(update_actor and bool(kl_vals)),
     }
-
-
-def _freespace_calib_worker(job: tuple) -> dict:
-    """Collect a small batch of contact-free v2-speed transitions strictly on ONE `train` grasp to calibrate (A_lin, B_lin)."""
-    grasp_rec, grasp_v2, n_eps, steps_ep, seed, allowed_train_gids = job
-    _setup_worker()
-    from mani_skill.envs.tasks.tabletop.wminsertion_v2.ports import get_port_spec
-    from wm.env.robot import Robot
-    from wm.sim.geometry import pose_from_state, port_axes, relative_state
-    from blindins.cam_goal import local_dls_ik
-
-    gid_meta = parse_gid(str(grasp_rec["port"]), str(grasp_rec["grasp"]))
-    if gid_meta != int(grasp_rec["gid"]) or gid_meta not in allowed_train_gids:
-        raise ValueError(f"LEAKAGE VIOLATION in free-space calib worker: gid={gid_meta}")
-
-    out: dict = {"hx": [], "cmd": [], "dx": []}
-    try:
-        if _WORKER_STATE["port"] != grasp_rec["port"]:
-            _close_worker_env()
-            _WORKER_STATE["robot"], _WORKER_STATE["port"] = Robot(grasp_rec["port"]), grasp_rec["port"]
-        robot = _WORKER_STATE["robot"]
-        robot.reset(int(grasp_rec["episode_seed"]), float(grasp_v2[0]), float(grasp_v2[1]))
-        axis = np.asarray(grasp_rec["axis"], dtype=np.float64)
-        H_star, ex, st_reason = setup_standoff_v2(robot, axis)
-        if H_star is None or ex is None:
-            out["error"] = st_reason
-            return out
-        R = port_axes(axis)
-        L_mm = float(get_port_spec(grasp_rec["port"]).pin_length_m) * 1000.0
-        scale = np.r_[np.full(3, 1000.0), np.full(3, float(ROT_LEVER_MM))]
-        st_standoff = clone_state_dict(robot.env.unwrapped.get_state_dict())
-        rng = np.random.default_rng(int(seed) & 0xFFFFFFFF)
-
-        for ep_i in range(int(n_eps)):
-            robot.env.unwrapped.set_state_dict(clone_state_dict(st_standoff))
-            robot.base.agent.controller.reset()
-            stage, _ = place_with_offset_v2(robot, ex, H_star, np.zeros(6), L_mm, st_standoff=st_standoff)
-            if not is_place_ok(stage):
-                continue
-            x = relative_state(robot.hand_pose(), H_star, R) * scale
-            cmd = x.copy()
-            x_prev = x.copy()
-            u_cap_ep = U_CAP_MAX if (ep_i % 2 == 0) else U_CAP_MIN
-            for t in range(int(steps_ep)):
-                if ep_i == 0 and (x[0] + L_mm) < -7.0:
-                    a = np.array([float(ACT_SCALE[0]), 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
-                else:
-                    a = rng.uniform(-1.0, 1.0, size=6) * ACT_SCALE.astype(np.float64)
-                    if (x[0] + L_mm) > -7.0 and a[0] > 0.0:
-                        a[0] = -abs(a[0])
-                new_cmd = np.clip(cmd + a, -BOX.astype(np.float64), BOX.astype(np.float64))
-                lead = new_cmd - x
-                nl = float(np.linalg.norm(lead))
-                if nl > u_cap_ep:
-                    lead *= u_cap_ep / nl
-                cand = x + lead
-                sol = local_dls_ik(robot, pose_from_state(cand / scale, H_star, R), robot.qpos())
-                if sol is None:
-                    break
-                robot._command(sol, 1)
-                x_next = relative_state(robot.hand_pose(), H_star, R) * scale
-                if (x[0] + L_mm) < -float(FREE_SPACE_GATE_MM) and (x_next[0] + L_mm) < -1.0 and t >= 1:
-                    out["hx"].append(np.stack([x_prev, x], axis=0).astype(np.float32))
-                    out["cmd"].append(cand.astype(np.float32))
-                    out["dx"].append((x_next - x).astype(np.float32))
-                x_prev, x, cmd = x, x_next, cand
-    except Exception as exc:  # noqa: BLE001
-        out["error"] = f"{type(exc).__name__}: {exc}"
-        _close_worker_env()
-    return out
-
-
-def collect_v2_freespace_anchor(
-    pool: mp.pool.Pool, train_list: list[dict], seed: int
-) -> tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray], dict]:
-    """Run a ~10 s v2-speed free-space excitation pass on 8 `train` grasps (2/port) to fit exact (A_lin, B_lin)."""
-    train_gids = frozenset(r["gid"] for r in train_list)
-    by_p: dict[str, list[dict]] = {}
-    for r in train_list:
-        by_p.setdefault(r["port"], []).append(r)
-    chosen = [r for p in sorted(by_p) for r in by_p[p][:2]]
-    rng = np.random.default_rng((int(seed) * 31337 + 91) & 0xFFFFFFFF)
-    jobs = [(r, sample_fixed_grasp(rng), 3, 25, int(rng.integers(0, 1 << 30)), train_gids) for r in chosen]
-    hxs, cmds, dxs, errs = [], [], [], []
-    for res in pool.imap_unordered(_freespace_calib_worker, jobs):
-        if "error" in res:
-            errs.append(res["error"])
-        if res["hx"]:
-            hxs.append(np.asarray(res["hx"], dtype=np.float32))
-            cmds.append(np.asarray(res["cmd"], dtype=np.float32))
-            dxs.append(np.asarray(res["dx"], dtype=np.float32))
-    if not hxs:
-        raise RuntimeError(f"v2 free-space anchor calibration collected 0 rows (errors={errs[:3]})")
-    hx_a = np.concatenate(hxs, axis=0)
-    cmd_a = np.concatenate(cmds, axis=0)
-    dx_a = np.concatenate(dxs, axis=0)
-    A_lin, B_lin = fit_free_space_anchor(hx_a, cmd_a, dx_a, pin_mm=None)
-    fl = (
-        np.clip(cmd_a - hx_a[:, -1], -U_PHYS, U_PHYS) @ A_lin.T
-        + np.clip(hx_a[:, -1] - hx_a[:, -2], -V_PHYS, V_PHYS) @ B_lin.T
-    )
-    info = {
-        "source": "v2_freespace_calib_train",
-        "n_free_rows": int(len(dx_a)),
-        "free_resid_rmse_mm": [round(float(v), 4) for v in np.sqrt(((dx_a - fl) ** 2).mean(axis=0))],
-        "free_dx_rms_mm": [round(float(v), 4) for v in np.sqrt((dx_a ** 2).mean(axis=0))],
-        "A_diag": [round(float(v), 4) for v in np.diag(A_lin)],
-        "B_diag": [round(float(v), 4) for v in np.diag(B_lin)],
-        "worker_errors": errs[:3],
-    }
-    return A_lin, B_lin, (hx_a, cmd_a, dx_a), info
 
 
 def _real_rollout_worker(job: tuple) -> dict:
@@ -1414,7 +1292,7 @@ def train_wm_steps(
 def main() -> None:
     ap = argparse.ArgumentParser(description="Clean Online Dyna Co-Training & Controlled Ablation Suite")
     ap.add_argument("--mode", choices=MODES, required=True)
-    ap.add_argument("--states", default="data/merged_train_states.npz")
+    ap.add_argument("--states", default="data_v2/v2_train_states.npz")
     ap.add_argument("--split", default="data/split.json")
     ap.add_argument("--grasps-dir", default="data/wm_v1_src")
     ap.add_argument("--out", required=True)
@@ -1500,17 +1378,29 @@ def main() -> None:
     grasps_dir = _resolve(args.grasps_dir)
 
     split_gids = load_locked_split(split_path)
-    meta_by_gid, train_list = load_grasp_metadata(split_path, grasps_dir)
+    _meta_by_gid, train_list = load_grasp_metadata(split_path, grasps_dir)
 
     with np.load(states_path, allow_pickle=False) as raw_z:
+        if "protocol" not in raw_z or str(raw_z["protocol"].item()) != "dreamin_v2_cadfree":
+            raise ValueError(
+                f"V1 DATA GUARD: {states_path} is not a native DreamIn v2 dataset "
+                "(missing protocol='dreamin_v2_cadfree'; collect via scripts/v2_collect_offline_wm.py)"
+            )
+        if "rot_lever_mm" not in raw_z or not math.isclose(
+            float(raw_z["rot_lever_mm"].item()), float(ROT_LEVER_MM), rel_tol=0.0, abs_tol=1e-4
+        ):
+            raise ValueError(
+                f"ROTATION LEVER GUARD: {states_path} rot_lever_mm != {ROT_LEVER_MM}"
+            )
+        if "cond" not in raw_z:
+            raise ValueError(f"{states_path} missing native per-row fixed-grasp 'cond' array")
         z = {k: raw_z[k] for k in ("x", "xc", "dx", "traj", "t", "grasp", "port", "pin_mm")}
-    # v2: rotation dims stored as rotvec x true pin length -> rotvec x ROT_LEVER_MM (port-agnostic lever)
-    for _k in ("x", "xc", "dx"):
-        z[_k] = convert_rot_to_lever(z[_k], z["pin_mm"])
+        cond = np.asarray(raw_z["cond"], dtype=np.float32)
+    if cond.ndim != 2 or cond.shape != (len(z["x"]), 6) or not bool(np.all(np.isfinite(cond))):
+        raise ValueError(f"Invalid native 'cond' array shape={cond.shape} in {states_path}")
     is_test = ~np.isin(z["grasp"], list(split_gids["train"]))
     assert_test_split_integrity(z, is_test, split_gids=split_gids)
-    cond = build_cond_array(z["grasp"], meta_by_gid)
-    val_mask = make_train_val_mask(z["traj"], is_test, val_frac=0.10, seed=20261205)
+    val_mask = make_train_val_mask(z["traj"], is_test, val_frac=0.10, seed=20261208)
 
     pin_by_gid: dict[int, float] = {}
     for r in train_list:
@@ -1530,18 +1420,54 @@ def main() -> None:
     )
     if len(hx_f) < 1000 or len(hx_v) < 100:
         raise RuntimeError(f"Insufficient transitions: fit={len(hx_f)}, val={len(hx_v)}")
-    A_lin, B_lin = fit_free_space_anchor(hx_f, cmd_f, dx_f, pin_mm=pn_f)
-    _fl = (
-        np.clip(cmd_f - hx_f[:, -1], -U_PHYS, U_PHYS) @ A_lin.T
-        + np.clip(hx_f[:, -1] - hx_f[:, -2], -V_PHYS, V_PHYS) @ B_lin.T
+
+    # Fit exact v2 6-DoF free-space anchor on ALL contact-free rows (including fr < -12 far free air!)
+    fr_all = z["x"][:, 0] + z["pin_mm"]
+    free_fit_mask = (~is_test) & (~val_mask) & (fr_all < -float(FREE_SPACE_GATE_MM)) & np.all(np.isfinite(z["x"]), axis=-1)
+    free_val_mask = (~is_test) & val_mask & (fr_all < -float(FREE_SPACE_GATE_MM)) & np.all(np.isfinite(z["x"]), axis=-1)
+    hx_fs, _hxc_fs, cmd_fs, _cd_fs, pn_fs, dx_fs = extract_1step_transitions(
+        z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], free_fit_mask
     )
-    _free = ((hx_f[:, -1, 0] + pn_f) < -FREE_SPACE_GATE_MM) & ((hx_f[:, -1, 0] + pn_f + dx_f[:, 0]) < -1.0)
+    hx_fsv, _hxc_fsv, cmd_fsv, _cd_fsv, pn_fsv, dx_fsv = extract_1step_transitions(
+        z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], free_val_mask
+    )
+    A_lin, B_lin = fit_free_space_anchor(hx_fs, cmd_fs, dx_fs, pin_mm=pn_fs)
+    _free_fit = ((hx_fs[:, -1, 0] + pn_fs) < -float(FREE_SPACE_GATE_MM)) & ((hx_fs[:, -1, 0] + pn_fs + dx_fs[:, 0]) < -1.0)
+    _fl_fit = (
+        np.clip(cmd_fs[_free_fit] - hx_fs[_free_fit, -1], -U_PHYS, U_PHYS) @ A_lin.T
+        + np.clip(hx_fs[_free_fit, -1] - hx_fs[_free_fit, -2], -V_PHYS, V_PHYS) @ B_lin.T
+    )
+    _free_val = ((hx_fsv[:, -1, 0] + pn_fsv) < -float(FREE_SPACE_GATE_MM)) & ((hx_fsv[:, -1, 0] + pn_fsv + dx_fsv[:, 0]) < -1.0)
+    if bool(_free_val.any()):
+        _fl_val = (
+            np.clip(cmd_fsv[_free_val] - hx_fsv[_free_val, -1], -U_PHYS, U_PHYS) @ A_lin.T
+            + np.clip(hx_fsv[_free_val, -1] - hx_fsv[_free_val, -2], -V_PHYS, V_PHYS) @ B_lin.T
+        )
+        val_free_rmse = [round(float(v), 4) for v in np.sqrt(((dx_fsv[_free_val] - _fl_val) ** 2).mean(axis=0))]
+    else:
+        val_free_rmse = None
     anchor_fit_info = {
-        "n_free_rows": int(_free.sum()),
-        "free_resid_rmse_mm": [round(float(v), 4) for v in np.sqrt(((dx_f[_free] - _fl[_free]) ** 2).mean(axis=0))],
-        "free_dx_rms_mm": [round(float(v), 4) for v in np.sqrt((dx_f[_free] ** 2).mean(axis=0))],
+        "source": "native_v2_offline_train",
+        "n_free_fit_rows": int(_free_fit.sum()),
+        "n_free_val_rows": int(_free_val.sum()),
+        "fit_free_resid_rmse_mm": [round(float(v), 4) for v in np.sqrt(((dx_fs[_free_fit] - _fl_fit) ** 2).mean(axis=0))],
+        "val_free_resid_rmse_mm": val_free_rmse,
+        "free_dx_rms_mm": [round(float(v), 4) for v in np.sqrt((dx_fs[_free_fit] ** 2).mean(axis=0))],
+        "A_diag": [round(float(v), 4) for v in np.diag(A_lin)],
+        "B_diag": [round(float(v), 4) for v in np.diag(B_lin)],
     }
-    print(f"[ANCHOR] v2 free-space anchor fit: {anchor_fit_info}", flush=True)
+    print(f"[ANCHOR] v2 native free-space anchor fit: {anchor_fit_info}", flush=True)
+    # Seed online free-space ring buffer with up to 20,000 native v2 contact-free rows
+    _cap_init = 20_000
+    _idx_fs = np.flatnonzero(_free_fit)
+    if len(_idx_fs) > _cap_init:
+        _idx_fs = np.linspace(0, len(_idx_fs) - 1, _cap_init).round().astype(np.int64)
+        _idx_fs = np.flatnonzero(_free_fit)[_idx_fs]
+    free_buf_init: tuple[np.ndarray, np.ndarray, np.ndarray] = (
+        hx_fs[_idx_fs, -2:].astype(np.float32),
+        cmd_fs[_idx_fs].astype(np.float32),
+        dx_fs[_idx_fs].astype(np.float32),
+    )
 
     eps_sampler = DiskErrorSampler(device=device)
     sampler = TrainStandoffSampler(train_list, pin_by_gid, eps_sampler, device)
@@ -1630,7 +1556,7 @@ def main() -> None:
         eval_start = sampler.sample(256, randomize_u_cap=False, fixed_u_cap=U_CAP)
 
     grasp_stats = {r["gid"]: {"ok": 0, "strict": 0} for r in train_list}
-    free_buf: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+    free_buf: tuple[np.ndarray, np.ndarray, np.ndarray] | None = free_buf_init
     start_round = 0
     stats_initialized = False
     state_path = out_dir / "train_state.pt"
@@ -1751,17 +1677,6 @@ def main() -> None:
     completed_ok = False
 
     try:
-        # Calibrate exact v2-speed free-space linear anchor on 8 train grasps BEFORE Round-0 WM/imagination
-        # (skipped when loading an existing --init-wm bundle so its saved anchor is preserved consistently)
-        if start_round == 0 and pool is not None and not (wm is not None and bool(args.init_wm)):
-            t_fs = time.time()
-            A_lin, B_lin, free_buf, v2_fs_info = collect_v2_freespace_anchor(pool, train_list, int(args.seed))
-            v2_fs_info["elapsed_s"] = round(time.time() - t_fs, 1)
-            anchor_fit_info = v2_fs_info
-            if wm is not None:
-                wm.update_free_space_anchor(A_lin, B_lin)
-            print(f"[ANCHOR] v2 real free-space calibration: {anchor_fit_info}", flush=True)
-
         # Round-0 World Model initialization / pretraining
         if wm is not None and start_round == 0:
             t_r0 = time.time()
