@@ -1673,6 +1673,12 @@ def main() -> None:
                 fb["cmd"].detach().cpu().numpy().astype(np.float32),
                 fb["dx"].detach().cpu().numpy().astype(np.float32),
             )
+        if wm is None:
+            if "A_lin" in ck and "B_lin" in ck:
+                A_lin = ck["A_lin"].detach().cpu().numpy().astype(np.float32)
+                B_lin = ck["B_lin"].detach().cpu().numpy().astype(np.float32)
+            elif free_buf is not None and len(free_buf[2]) >= 200:
+                A_lin, B_lin = fit_free_space_anchor(free_buf[0], free_buf[1], free_buf[2], pin_mm=None)
         if online_bank is not None and "online_bank" in ck:
             online_bank.load_state_dict_cpu(ck["online_bank"], build_quads=False, build_face_strata=True)
         for gid_k, st_v in ck.get("grasp_stats", {}).items():
@@ -1746,7 +1752,8 @@ def main() -> None:
 
     try:
         # Calibrate exact v2-speed free-space linear anchor on 8 train grasps BEFORE Round-0 WM/imagination
-        if start_round == 0 and pool is not None:
+        # (skipped when loading an existing --init-wm bundle so its saved anchor is preserved consistently)
+        if start_round == 0 and pool is not None and not (wm is not None and bool(args.init_wm)):
             t_fs = time.time()
             A_lin, B_lin, free_buf, v2_fs_info = collect_v2_freespace_anchor(pool, train_list, int(args.seed))
             v2_fs_info["elapsed_s"] = round(time.time() - t_fs, 1)
@@ -1767,6 +1774,7 @@ def main() -> None:
                 wm.eval()
                 A_lin = wm.A_lin.detach().cpu().numpy().astype(np.float32)
                 B_lin = wm.B_lin.detach().cpu().numpy().astype(np.float32)
+                anchor_fit_info = {"source": "init_wm", "path": str(init_p)}
                 r0_info = {"loaded_from": str(init_p)}
             else:
                 r0_info = train_wm_steps(
@@ -2164,6 +2172,8 @@ def main() -> None:
                 "opt_pi": opt_pi.state_dict(),
                 "opt_v": opt_v.state_dict(),
                 "grasp_stats": {str(k): v for k, v in grasp_stats.items()},
+                "A_lin": torch.from_numpy(A_lin.copy()),
+                "B_lin": torch.from_numpy(B_lin.copy()),
             }
             if wm is not None:
                 full_state["wm_bundle"] = wm.state_dict_bundle()

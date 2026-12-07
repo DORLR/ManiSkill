@@ -170,7 +170,7 @@ def setup_standoff_v2(robot, axis: np.ndarray) -> tuple[np.ndarray | None, objec
       1. Computes exact zero-slip `H_star = T_goal @ inv(T_hp0)` from the fresh reset (matches `Expert` to
          0.15-0.36 mm / <0.03 deg without Expert's 800-step timeout failures on the fixed grasp).
       2. Lifts vertically off the tabletop in free air, then moves via corridor-verified `place_at_cam_preinsert`
-         to the aligned `Explorer` standoff and calls `ex.remember_standoff()`.
+         to the aligned `Explorer` standoff and records `ex.q_back = robot.qpos().copy()` directly.
     Returns `(H_star, ex, "ok")` on success or `(None, None, reason)` on failure.
     """
     from blindins.cam_goal import _build_fixed_overview_tcp_pose, place_at_cam_preinsert, robust_kinematic_move

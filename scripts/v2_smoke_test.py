@@ -2,7 +2,7 @@
 
 For a few `train` grasps (fixed grasp + jitter) and lateral offsets {0, 3, 5} mm, place the plug at the v2 far
 standoff with `place_with_offset_v2` (exactly the training-collection placement) and roll out 240 steps of:
-  straight_push, default v2 spiral (free_entry 25 mm), random actions (uniform in +-ACT_SCALE).
+  straight_push, default v2 spiral (free_entry 28 mm), random actions (uniform in +-ACT_SCALE).
 Reports: placement stage, true gap, start error vs the intended policy-frame start (`xg0 = [-35,0,...]`),
 IK failures, BOX clips, peak contact force, final depth / lateral / angle, strict success.
 """

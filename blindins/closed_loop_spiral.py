@@ -215,7 +215,7 @@ class ClosedLoopSpiralController:
       0 = APPROACH: advance +x holding initial wrist orientation (`target_cmd_g[3:6] = xg[3:6]`,
           zero IK branch jumps) until true faceplate contact (`xg[0] - xg_init0 >= min_approach_mm`,
           2 consecutive non-stalled steps with `ug[0] >= u_contact_mm` and `|dx0_2step| <= contact_vel_mm`)
-          OR direct free hole entry (`xg[0] - xg_init0 > cfg.free_entry_mm`; v2 tuning uses 25 mm > far gap).
+          OR direct free hole entry (`xg[0] - xg_init0 > cfg.free_entry_mm`; v2 tuning uses 28 mm > far gap).
       1 = SPIRAL_SEARCH: press against faceplate (`u_preload_mm`), center spiral around measured
           contact gravity sag `yz_bias = clip(ug_contact[1:3], -1.2, 1.2)`, bound angular step
           `dth <= 0.30 rad`, hold upright wrist with IK-safe `rot_step_cap_mm` + optional roll dither,

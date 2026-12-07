@@ -869,6 +869,8 @@ def main() -> None:
         raise ValueError("steps >= 1, workers >= 1, finite u_cap > 0 required")
     if not (math.isfinite(args.inject_radius_mm) and args.inject_radius_mm >= 0):
         raise ValueError("--inject-radius-mm must be finite >= 0")
+    if args.diag_only and args.ctrl:
+        raise ValueError("--diag-only cannot be combined with --ctrl")
     if not args.diag_only and not args.ctrl:
         raise ValueError("--ctrl required unless --diag-only")
     if any(s not in ("dev", "dev_inj") for s in args.suites) and not args.allow_test:
@@ -941,7 +943,7 @@ def main() -> None:
             r["grasp"] = [round(ep["pitch_deg"], 4), round(ep["grasp_pos_m"], 6)]
         summ = summarize(recs, names)
         n_exc = int(summ["error_summary"]["n_exceptions"])
-        if n_exc > max(2, int(0.05 * len(plan))):
+        if n_exc > max(2, int(0.05 * len(plan))) or (len(plan) > 0 and n_exc >= len(plan)):
             raise RuntimeError(
                 f"Systematic episode exceptions on {suite}: {n_exc}/{len(plan)} "
                 f"(sample={[r['reason'] for r in recs if r['stage'] == 'exception'][:3]})"
