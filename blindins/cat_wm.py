@@ -32,8 +32,10 @@ import torch.nn.functional as F
 
 from blindins.core import (
     BOX,
+    FREE_SPACE_GATE_MM,
     HIST,
     Policy,
+    ROT_LEVER_MM,
     RewardCfg,
     U_CAP,
     U_PHYS,
@@ -158,12 +160,28 @@ def fit_free_space_anchor(
     u_phys: np.ndarray = U_PHYS,
     v_phys: np.ndarray = V_PHYS,
     ridge: float = 1e-2,
+    pin_mm: np.ndarray | None = None,
+    min_rows: int = 1000,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Fit linear free-space anchor (A_lin, B_lin) on non-test data purely for core.reward r_pred."""
+    """Fit linear free-space anchor (A_lin, B_lin) on non-test data (reward r_pred + v2 free-space WM gate).
+
+    v2: when `pin_mm` is given, the fit uses ONLY contact-free transitions whose current AND next tip
+    positions are more than `FREE_SPACE_GATE_MM` / 1 mm in front of the board.
+    """
     if hist_x.ndim != 3 or hist_x.shape[0] < 1 or hist_x.shape[1] < 2 or hist_x.shape[2] != 6:
         raise ValueError(f"fit_free_space_anchor expects hist_x=(N>=1, T>=2, 6), got {hist_x.shape}")
     if not (np.all(np.isfinite(hist_x)) and np.all(np.isfinite(cmd)) and np.all(np.isfinite(dx))):
         raise ValueError("fit_free_space_anchor received non-finite inputs")
+    if pin_mm is not None:
+        pin_arr = np.asarray(pin_mm, dtype=np.float64)
+        if pin_arr.shape != (hist_x.shape[0],):
+            raise ValueError(f"pin_mm must have shape ({hist_x.shape[0]},), got {pin_arr.shape}")
+        fr_cur = hist_x[:, -1, 0].astype(np.float64) + pin_arr
+        fr_nxt = fr_cur + dx[:, 0].astype(np.float64)
+        keep = (fr_cur < -float(FREE_SPACE_GATE_MM)) & (fr_nxt < -1.0)
+        if int(keep.sum()) < int(min_rows):
+            raise RuntimeError(f"Too few contact-free transitions for free-space anchor fit: {int(keep.sum())} < {min_rows}")
+        hist_x, cmd, dx = hist_x[keep], cmd[keep], dx[keep]
     x = hist_x[:, -1]
     u = np.clip(cmd - x, -u_phys, u_phys).astype(np.float64)
     v = np.clip(hist_x[:, -1] - hist_x[:, -2], -v_phys, v_phys).astype(np.float64)
@@ -644,13 +662,17 @@ class CatARWorldModelEnsemble(nn.Module):
             ).clamp(-1.0, 1.0)
 
         x_cur = hist_x[:, -1]
-        x_next = x_cur + dx_out
         u_now = torch.clamp(cmd - x_cur, -self.u_phys, self.u_phys)
         v_now = torch.clamp(hist_x[:, -1] - hist_x[:, -2], -self.v_phys, self.v_phys)
         f_lin = u_now @ self.A_lin.T + v_now @ self.B_lin.T
+        # v2 free-space kinematic gate: tip >= FREE_SPACE_GATE_MM in front of the board cannot touch anything,
+        # so the next state follows the linear free-space tracking model exactly (r_pred = 0, zero epistemic).
+        free = (x_cur[:, 0] + pin) < -float(FREE_SPACE_GATE_MM)
+        dx_out = torch.where(free[:, None], f_lin, dx_out)
+        x_next = x_cur + dx_out
         r_pred = dx_out - f_lin
         if return_mi:
-            return x_next, r_pred, mi_acc / 6.0
+            return x_next, r_pred, torch.where(free, torch.zeros_like(mi_acc), mi_acc / 6.0)
         return x_next, r_pred
 
     def forward(
@@ -1171,7 +1193,7 @@ def _run_gate0_impl(
         x0[:, 1] = float(lat_mm) * torch.cos(ang_w)
         x0[:, 2] = float(lat_mm) * torch.sin(ang_w)
         if tilt_deg > 0.0:
-            rot_mag = math.radians(float(tilt_deg)) * pn_w
+            rot_mag = math.radians(float(tilt_deg)) * float(ROT_LEVER_MM)
             x0[:, 4] = rot_mag * torch.cos(ang_w)
             x0[:, 5] = rot_mag * torch.sin(ang_w)
         hx = x0[:, None, :].expand(B_w, 4, 6).clone()
@@ -1205,7 +1227,9 @@ def _run_gate0_impl(
             "ghost_15_rate": round(float(ghosted_15.float().mean().item()), 4),
         }
 
-    radial_standoff = {f"r_{r:.1f}mm": _run_standoff_push(r, 0.0, 55) for r in [0.0, 0.5, 1.0, 1.5, 2.0, 2.5]}
+    radial_standoff = {
+        f"r_{r:.1f}mm": _run_standoff_push(r, 0.0, 55) for r in [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0]
+    }
     tilted_slam_5deg = _run_standoff_push(2.0, 5.0, 55)
 
     # 30-step lateral faceplate scrub under load at r=2.0mm (approach 10 steps -> closed-loop tangential scrub 30 steps)
@@ -1336,7 +1360,7 @@ def _run_gate0_impl(
             g_15 = torch.zeros(B, dtype=torch.bool, device=dev)
             crossed = torch.zeros(B, dtype=torch.bool, device=dev)
             clat = torch.full((B,), float("nan"), device=dev)
-            max_tilt = torch.rad2deg(torch.linalg.norm(hx[:, -1, 3:], dim=-1) / pn)
+            max_tilt = torch.rad2deg(torch.linalg.norm(hx[:, -1, 3:], dim=-1) / float(ROT_LEVER_MM))
             for _ in range(roll_horizon):
                 x_cur = hx[:, -1]
                 a, _ = pi.act(ow.reshape(B, HIST * 18), noise=False)
@@ -1346,7 +1370,7 @@ def _run_gate0_impl(
                 ret = ret + reward(xn, rp, pn, rew_cfg)
                 fr = xn[:, 0] + pn
                 lat = torch.linalg.norm(xn[:, 1:3], dim=-1)
-                tilt_deg = torch.rad2deg(torch.linalg.norm(xn[:, 3:], dim=-1) / pn)
+                tilt_deg = torch.rad2deg(torch.linalg.norm(xn[:, 3:], dim=-1) / float(ROT_LEVER_MM))
                 max_tilt = torch.maximum(max_tilt, tilt_deg)
                 isin = fr > 1.0
                 nc = isin & (~crossed)
@@ -1361,7 +1385,7 @@ def _run_gate0_impl(
             st = strict_pose(hx[:, -1], pn)
             cst = st & (~g_raw)
             cst15 = st & (~g_15)
-            end_tilt = torch.rad2deg(torch.linalg.norm(hx[:, -1, 3:], dim=-1) / pn)
+            end_tilt = torch.rad2deg(torch.linalg.norm(hx[:, -1, 3:], dim=-1) / float(ROT_LEVER_MM))
             lred = round(float((init_lat[crossed] - clat[crossed]).median().item()), 3) if crossed.any() else None
             cmed = round(float(clat[crossed].median().item()), 3) if crossed.any() else None
             end_cmd_rot_g = float(torch.linalg.norm(cmd[:, 3:] + eps[:, 3:], dim=-1).mean().item())

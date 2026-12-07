@@ -11,9 +11,10 @@ Modes (`--mode`):
 
 Strict zero-leakage & deployment parity guarantees:
   - Loads `data/split.json` via `load_locked_split`; `dev` (9 grasps) and `test` (12 grasps) are hard-blocked
-    everywhere (WM fitting, `CameraErrorBank`, imagined starts, Gate-0, online CPU workers).
-  - `50%` empirical `CameraErrorBank` (`train` 32 grasps only) + `50%` 4-quadrant balanced uniform `eps`.
-  - Exact deployment-matched free-space standoff starts (`face_rel <= -0.8 mm`, `xg_0 = [-L - gap, 0, 0, 0, 0, 0]`).
+    everywhere (WM fitting, imagined starts, Gate-0, online CPU workers).
+  - DreamIn v2: `DiskErrorSampler` offsets (area-uniform 0-5 mm lateral disk, 4-quadrant balanced), fixed
+    repeatable grasp + small jitter, far 0-CAD-matched standoff start `xg_0 = [-35, 0, 0, 0, 0, 0]` mm
+    (true tip gap 15-21 mm), rotation lever `ROT_LEVER_MM = 17` everywhere, 240-step horizon.
   - Per-episode randomized `U_CAP ~ Uniform(1.25, 2.00) mm` (exposed only to training-time stationary PEB critic).
   - Stubborn-grasp online collection quota strictly within the 32 `train` grasps, with PhysX standoff snapshotting.
   - Deployed `ckpt_r{r}.pt` stores ONLY blind actor weights + metadata (zero critic weights, `weights_only=True` safe).
@@ -45,7 +46,6 @@ ROOT = (
 sys.path.insert(0, str(CODE_ROOT))
 
 from blindins.analysis_common import PORT_TO_ID, load_locked_split, parse_gid  # noqa: E402
-from blindins.cam_goal import CameraErrorBank  # noqa: E402
 from blindins.cat_wm import (  # noqa: E402
     CatARWorldModelEnsemble,
     TransitionBank,
@@ -59,20 +59,32 @@ from blindins.cont_wm import ContMSEWorldModelEnsemble  # noqa: E402
 from blindins.core import (  # noqa: E402
     ACT_SCALE,
     BOX,
+    FIXED_GRASP_PITCH_DEG,
+    FIXED_GRASP_POS_M,
+    FREE_SPACE_GATE_MM,
     GPUMonitor,
+    GRASP_PITCH_JITTER_DEG,
+    GRASP_POS_JITTER_M,
     HIST,
     MLPPolicy,
     OBS_DIM,
+    ROT_LEVER_MM,
     RewardCfg,
     U_CAP,
+    U_PHYS,
+    V2_STEPS,
+    V_PHYS,
+    XG0_AXIAL_MM,
     apply_cmd_limits,
     assert_test_split_integrity,
     build_causal_start_obs,
     clone_state_dict,
+    convert_rot_to_lever,
     reward,
     strict_pose,
 )
 from blindins.gru_policy import AsymGRUValue, BlindGRUPolicy, GRU_IN_DIM, compute_blind_coverage_seq  # noqa: E402
+from blindins.v2_sim import DiskErrorSampler, grasp_cond, place_with_offset_v2, sample_fixed_grasp  # noqa: E402
 
 MODES = ("cat_ar_gru", "cont_mse_gru", "cat_ar_frozen_gru", "cat_ar_mlp", "modelfree_gru")
 PRIV_DIM = 32  # Stationary infinite-horizon PEB critic (Pardo et al., ICML 2018; no t_frac)
@@ -81,22 +93,22 @@ U_CAP_MAX = 2.00
 LOG_STD_MIN = math.log(0.04)
 LOG_STD_MAX = math.log(0.40)
 LOG_STD_INIT = math.log(0.22)
-UNIFORM_EPS_SCALE_MM = (1.0, 2.2, 2.2, 0.55, 0.55, 0.55)
 
 # Fixed physical scale priors for Model-Free PPO Round-0 init (zero offline data, exact ratio=1.0 on Round 0)
+# v2: far start (xg0[0] = -35 mm), 0-5 mm lateral offsets, larger per-step actions
 MF_OBS_MU = [0.0] * GRU_IN_DIM
 MF_OBS_SD = [
-    8.0, 3.0, 3.0, 1.0, 1.0, 1.0,      # xg (6)
+    15.0, 4.0, 4.0, 1.0, 1.0, 1.0,     # xg (6)
     1.0, 1.0, 1.0, 0.2, 0.2, 0.2,      # ug (6)
-    0.5, 0.5, 0.5, 0.05, 0.05, 0.05,   # da (6)
-    2.0, 2.0, 2.0, 2.0, 8.0,           # cov (5)
+    1.2, 1.0, 1.0, 0.08, 0.08, 0.08,   # da (6)
+    4.0, 4.0, 4.0, 4.0, 15.0,          # cov (5)
 ]
 MF_PRIV_MU = [0.0] * PRIV_DIM
 MF_PRIV_SD = [
-    8.0, 3.0, 3.0, 1.0, 1.0, 1.0,      # x (6)
-    1.0, 2.0, 2.0, 0.5, 0.5, 0.5,      # eps (6)
-    8.0, 3.0, 3.0, 1.0, 1.0, 1.0,      # cmd (6)
-    8.0, 2.0, 0.1, 15.0,               # fr, lat, tilt, pin (4)
+    15.0, 4.0, 4.0, 1.0, 1.0, 1.0,     # x (6)
+    1.0, 3.0, 3.0, 0.5, 0.5, 0.5,      # eps (6)
+    15.0, 4.0, 4.0, 1.0, 1.0, 1.0,     # cmd (6)
+    15.0, 4.0, 0.1, 15.0,              # fr, lat, tilt, pin (4)
     1.0, 1.0, 1.0, 1.0, 2.0, 1.0,      # cond (6)
     2.0, 1.0, 1.0, 1.0,                # u_cap, in_hole, st_now, mi (4)
 ]
@@ -319,7 +331,7 @@ def pack_priv_32(
     B = x.shape[0]
     fr = (x[:, 0] + pin).unsqueeze(-1)
     lat = torch.linalg.norm(x[:, 1:3], dim=-1, keepdim=True)
-    tilt = (torch.linalg.norm(x[:, 3:], dim=-1) / pin.clamp(min=1e-3)).unsqueeze(-1)
+    tilt = (torch.linalg.norm(x[:, 3:], dim=-1) / float(ROT_LEVER_MM)).unsqueeze(-1)
     pin_col = pin.unsqueeze(-1)
     uc_col = u_cap.unsqueeze(-1) if u_cap.ndim == 1 else u_cap
     in_hole = (fr > 1.0).to(dtype=x.dtype)
@@ -332,23 +344,27 @@ def pack_priv_32(
 
 
 class TrainStandoffSampler:
-    """Exact live-deployment-matched free-space standoff start sampler strictly over the 32 `train` grasps."""
+    """v2 live-deployment-matched far free-space standoff start sampler strictly over the 32 `train` grasps.
+
+    Start pose in the policy frame g: `xg0 = [XG0_AXIAL_MM, 0, 0, 0, 0, 0] + small hover noise` (identical to the
+    0-CAD live hover `L_HOVER_NOM_MM + HOVER_GAP_MM`), true pose `x0 = xg0 - eps`. The WM condition vector uses the
+    fixed repeatable grasp + per-sample calibration jitter (training-only privileged input).
+    """
 
     def __init__(
         self,
         train_list: list[dict],
         pin_by_gid: dict[int, float],
-        cam_bank: CameraErrorBank,
+        eps_sampler: DiskErrorSampler,
         device: torch.device,
     ):
         self.device = device
-        self.cam_bank = cam_bank
+        self.eps_sampler = eps_sampler
         n = len(train_list)
         if n != 32:
             raise ValueError(f"Expected 32 train grasps, got {n}")
         self.port_id = torch.tensor([r["port_id"] for r in train_list], dtype=torch.int64, device=device)
         self.gid = torch.tensor([r["gid"] for r in train_list], dtype=torch.int64, device=device)
-        self.cond = torch.tensor(np.stack([r["cond"] for r in train_list], axis=0), dtype=torch.float32, device=device)
         self.pin = torch.tensor([float(pin_by_gid[r["gid"]]) for r in train_list], dtype=torch.float32, device=device)
 
     @torch.no_grad()
@@ -367,19 +383,24 @@ class TrainStandoffSampler:
             idx = torch.randint(0, len(self.gid), (B,), device=self.device)
         port_b = self.port_id[idx]
         gid_b = self.gid[idx]
-        cond_b = self.cond[idx]
         pin_b = self.pin[idx]
 
-        eps = self.cam_bank.sample_torch(port_b)  # 50% empirical train eps_cam + 50% 4-quad balanced uniform
-        # Free-space standoff matching live deployment: xg_0 ≈ [-L - gap, 0..0], face_rel = x0 + L <= -0.8 mm
-        gap = torch.empty((B,), dtype=torch.float32, device=self.device).uniform_(2.0, 5.0)
-        gap_eff = torch.maximum(gap, 0.8 - eps[:, 0])
+        # Fixed repeatable grasp + uniform calibration jitter -> WM condition (same encoding as v1 cond)
+        cond_b = torch.zeros((B, 6), dtype=torch.float32, device=self.device)
+        cond_b[torch.arange(B, device=self.device), port_b] = 1.0
+        pitch_b = FIXED_GRASP_PITCH_DEG + (torch.rand((B,), device=self.device) * 2.0 - 1.0) * GRASP_PITCH_JITTER_DEG
+        pos_b = FIXED_GRASP_POS_M + (torch.rand((B,), device=self.device) * 2.0 - 1.0) * GRASP_POS_JITTER_M
+        cond_b[:, 4] = pos_b * 100.0
+        cond_b[:, 5] = pitch_b / 45.0
+
+        eps = self.eps_sampler.sample_torch(port_b)
         xg0 = torch.zeros((B, 6), dtype=torch.float32, device=self.device)
-        xg0[:, 0] = -pin_b - gap_eff
+        xg0[:, 0] = float(XG0_AXIAL_MM)
         xg0[:, :3] = xg0[:, :3] + torch.randn((B, 3), device=self.device) * 0.04
         xg0[:, 3:] = xg0[:, 3:] + torch.randn((B, 3), device=self.device) * 0.005
         x0 = xg0 - eps
-        x0[:, 0] = torch.minimum(x0[:, 0], -pin_b - 0.8)
+        if not bool((x0[:, 0] + pin_b <= -0.8).all().item()):
+            raise RuntimeError("v2 standoff sampler produced a start within 0.8 mm of the board")
 
         hist_x = x0[:, None, :].expand(B, HIST + 1, 6).contiguous()
         hist_xc = x0[:, None, :].expand(B, HIST + 1, 6).contiguous()
@@ -718,6 +739,7 @@ def _real_rollout_worker(job: tuple) -> dict:
     """Run real ManiSkill episodes strictly on ONE `train` grasp with clean PhysX standoff snapshot/restore."""
     (
         grasp_rec,
+        grasp_v2,
         ep_specs,
         policy_type,
         policy_sd_cpu,
@@ -732,14 +754,13 @@ def _real_rollout_worker(job: tuple) -> dict:
     ) = job
     _setup_worker()
     from mani_skill.envs.tasks.tabletop.wminsertion_v2.ports import get_port_spec
-    from wm.collect.explore import Explorer, offset_pose
+    from wm.collect.explore import Explorer
     from wm.data.outcome import diagnosis
     from wm.data.recorder import _truth_rel
     from wm.env.expert import Expert
     from wm.env.robot import Robot
     from wm.sim.geometry import pose_from_state, port_axes, relative_state
-    from blindins.cam_goal import local_dls_ik, robust_kinematic_move
-    from blindins.core import U_PHYS, V_PHYS
+    from blindins.cam_goal import local_dls_ik
 
     gid_meta = parse_gid(str(grasp_rec["port"]), str(grasp_rec["grasp"]))
     if gid_meta != int(grasp_rec["gid"]) or gid_meta not in allowed_train_gids:
@@ -775,22 +796,23 @@ def _real_rollout_worker(job: tuple) -> dict:
             _WORKER_STATE["robot"], _WORKER_STATE["port"] = Robot(grasp_rec["port"]), grasp_rec["port"]
         robot = _WORKER_STATE["robot"]
         expert = Expert(robot)
-        robot.reset(int(grasp_rec["episode_seed"]), float(grasp_rec["pitch_deg"]), float(grasp_rec["grasp_pos_m"]))
+        pitch_v2, pos_v2 = float(grasp_v2[0]), float(grasp_v2[1])
+        robot.reset(int(grasp_rec["episode_seed"]), pitch_v2, pos_v2)
         if not (expert.to_safe_from_spawn() and expert.run("insert", lambda *a: None, seed_offset=0).get("completed")):
             out["error"] = "reference insertion failed"
             return out
         H_star = robot.hand_pose()
         axis = np.asarray(grasp_rec["axis"], dtype=np.float64)
         R = port_axes(axis)
-        L_mm = float(get_port_spec(grasp_rec["port"]).pin_length_m) * 1000.0
-        scale = np.r_[np.full(3, 1000.0), np.full(3, L_mm)]
+        L_mm = float(get_port_spec(grasp_rec["port"]).pin_length_m) * 1000.0  # true pin: face_rel / workspace only
+        scale = np.r_[np.full(3, 1000.0), np.full(3, float(ROT_LEVER_MM))]
         ex = Explorer(robot, H_star, axis)
         if not ex.remember_standoff():
             out["error"] = "standoff not reachable"
             return out
         # Snapshot exact PhysX state at clean standoff so plug slip on episode k NEVER corrupts H_star on episode k+1
         st_standoff = clone_state_dict(robot.env.unwrapped.get_state_dict())
-        cond_vec = np.asarray(grasp_rec["cond"], dtype=np.float32)
+        cond_vec = grasp_cond(int(grasp_rec["port_id"]), pitch_v2, pos_v2)
 
         for ep_spec in ep_specs:
             ep_seed = int(ep_spec["seed"]) & 0xFFFFFFFF
@@ -798,31 +820,11 @@ def _real_rollout_worker(job: tuple) -> dict:
             eps = np.asarray(ep_spec["eps"], dtype=np.float64)
             u_cap_ep = float(ep_spec["u_cap"])
             stochastic = bool(ep_spec["stochastic"])
-            # Exact H*-frame axial gap matching live place_at_cam_preinsert & TrainStandoffSampler:
-            # xg0[0] = -L - gap_cam, x0[0] = xg0[0] - eps[0] = -L - (gap_cam + eps[0]) <= -L - 0.8 mm
-            true_gap_mm = min(11.5, max(float(ep_spec["gap_mm"]) + float(eps[0]), 0.8))
-            lat_m = (-eps[1:3] / 1000.0).tolist()
-            rot_d = (-np.degrees(eps[3:] / L_mm)).tolist()
 
             robot.env.unwrapped.set_state_dict(clone_state_dict(st_standoff))
             robot.base.agent.controller.reset()
-
-            stage = ex.place({
-                "gap_m": true_gap_mm / 1000.0,
-                "lateral_m": lat_m,
-                "rotvec_deg": rot_d,
-            })
-            if stage != "ok":
-                robot.env.unwrapped.set_state_dict(clone_state_dict(st_standoff))
-                robot.base.agent.controller.reset()
-                far_T = offset_pose(H_star, ex.F, -(ex.L + 0.015), lat_m, rot_d)
-                near_T = offset_pose(H_star, ex.F, -(ex.L + true_gap_mm / 1000.0), lat_m, rot_d)
-                if robust_kinematic_move(
-                    robot, far_T, max_lin=0.0015, settle_steps=40, tol_m=0.0015, tol_deg=0.8, fk_trim_iters=2, allow_rrt=False
-                ) and robust_kinematic_move(
-                    robot, near_T, max_lin=0.0012, settle_steps=50, tol_m=0.0010, tol_deg=0.6, fk_trim_iters=3, allow_rrt=False
-                ):
-                    stage = "ok"
+            # v2 far standoff: policy-frame xg0[0] = XG0_AXIAL_MM, true tip gap = 35 - L + eps[0] (in [5, 30] mm)
+            stage, _true_gap_mm = place_with_offset_v2(robot, ex, H_star, eps, L_mm, st_standoff=st_standoff)
             if stage != "ok":
                 out["episodes"].append({"ok": False, "stage": stage, "strict": False, "stochastic": stochastic})
                 continue
@@ -977,7 +979,7 @@ def _real_rollout_worker(job: tuple) -> dict:
 def collect_online_real_round(
     pool: mp.pool.Pool,
     train_list: list[dict],
-    cam_bank: CameraErrorBank,
+    cam_bank: DiskErrorSampler,
     policy: nn.Module,
     policy_type: str,
     hidden_dim: int,
@@ -1035,18 +1037,19 @@ def collect_online_real_round(
         for k in range(n_ep):
             eps = cam_bank.sample_np(pid, rng, quad_id=(round_idx * 4 + ep_global) % 4)
             u_cap_ep = float(rng.uniform(U_CAP_MIN, U_CAP_MAX))
-            gap_mm = float(rng.uniform(2.0, 5.0))
             stoch = True if record_ppo else (((round_idx + ep_global) % 2) == 1)
             ep_specs.append({
                 "seed": int(rng.integers(0, 1 << 30)),
                 "eps": eps.tolist(),
                 "u_cap": u_cap_ep,
-                "gap_mm": gap_mm,
                 "stochastic": stoch,
             })
             ep_global += 1
+        # One fixed-grasp calibration-jitter draw per (grasp slot, round) job (robot.reset is per job)
+        grasp_v2 = sample_fixed_grasp(rng)
         jobs.append((
             r,
+            grasp_v2,
             ep_specs,
             policy_type,
             policy_sd_cpu,
@@ -1262,13 +1265,12 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Clean Online Dyna Co-Training & Controlled Ablation Suite")
     ap.add_argument("--mode", choices=MODES, required=True)
     ap.add_argument("--states", default="data/merged_train_states.npz")
-    ap.add_argument("--cam-bank", default="data/cam_eps_bank.npz")
     ap.add_argument("--split", default="data/split.json")
     ap.add_argument("--grasps-dir", default="data/wm_v1_src")
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--rounds", type=int, default=10)
-    ap.add_argument("--horizon", type=int, default=160)
+    ap.add_argument("--horizon", type=int, default=V2_STEPS)
     ap.add_argument("--wm-steps-r0", type=int, default=6000)
     ap.add_argument("--wm-steps-online", type=int, default=1500)
     ap.add_argument("--wm-batch", type=int, default=512)
@@ -1310,7 +1312,6 @@ def main() -> None:
     ap.add_argument("--gru-hidden", type=int, default=192)
     ap.add_argument("--online-eps-per-round", type=int, default=96)
     ap.add_argument("--workers", type=int, default=10)
-    ap.add_argument("--emp-cam-prob", type=float, default=0.50)
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
 
@@ -1322,8 +1323,8 @@ def main() -> None:
         raise ValueError("ppo-iters >= 1, ppo-batch >= 2, ppo-epochs >= 1, ppo-minibatches >= 1 required")
     if args.wm_batch < 1 or args.wm_steps_r0 < 0 or args.wm_steps_online < 0 or args.workers < 1:
         raise ValueError("wm-batch >= 1, wm-steps >= 0, workers >= 1 required")
-    if not (0.0 <= float(args.emp_cam_prob) <= 1.0):
-        raise ValueError(f"emp-cam-prob must be in [0, 1], got {args.emp_cam_prob}")
+    if not (math.isfinite(float(args.min_p)) and float(args.min_p) > 0.0):
+        raise ValueError(f"--min-p must be finite > 0, got {args.min_p}")
     if int(args.critic_warmup_rounds) < -1:
         raise ValueError(f"--critic-warmup-rounds must be >= -1, got {args.critic_warmup_rounds}")
     if args.init_log_std is not None and not (
@@ -1346,7 +1347,6 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     split_path = _resolve(args.split)
     states_path = _resolve(args.states)
-    cam_bank_path = _resolve(args.cam_bank)
     grasps_dir = _resolve(args.grasps_dir)
 
     split_gids = load_locked_split(split_path)
@@ -1354,6 +1354,9 @@ def main() -> None:
 
     with np.load(states_path, allow_pickle=False) as raw_z:
         z = {k: raw_z[k] for k in ("x", "xc", "dx", "traj", "t", "grasp", "port", "pin_mm")}
+    # v2: rotation dims stored as rotvec x true pin length -> rotvec x ROT_LEVER_MM (port-agnostic lever)
+    for _k in ("x", "xc", "dx"):
+        z[_k] = convert_rot_to_lever(z[_k], z["pin_mm"])
     is_test = ~np.isin(z["grasp"], list(split_gids["train"]))
     assert_test_split_integrity(z, is_test, split_gids=split_gids)
     cond = build_cond_array(z["grasp"], meta_by_gid)
@@ -1377,16 +1380,20 @@ def main() -> None:
     )
     if len(hx_f) < 1000 or len(hx_v) < 100:
         raise RuntimeError(f"Insufficient transitions: fit={len(hx_f)}, val={len(hx_v)}")
-    A_lin, B_lin = fit_free_space_anchor(hx_f, cmd_f, dx_f)
-
-    cam_bank = CameraErrorBank(
-        cam_bank_path,
-        device=device,
-        empirical_prob=float(args.emp_cam_prob),
-        uniform_scale_mm=UNIFORM_EPS_SCALE_MM,
-        verify_split=True,
-        split_path=split_path,
+    A_lin, B_lin = fit_free_space_anchor(hx_f, cmd_f, dx_f, pin_mm=pn_f)
+    _fl = (
+        np.clip(cmd_f - hx_f[:, -1], -U_PHYS, U_PHYS) @ A_lin.T
+        + np.clip(hx_f[:, -1] - hx_f[:, -2], -V_PHYS, V_PHYS) @ B_lin.T
     )
+    _free = ((hx_f[:, -1, 0] + pn_f) < -FREE_SPACE_GATE_MM) & ((hx_f[:, -1, 0] + pn_f + dx_f[:, 0]) < -1.0)
+    anchor_fit_info = {
+        "n_free_rows": int(_free.sum()),
+        "free_resid_rmse_mm": [round(float(v), 4) for v in np.sqrt(((dx_f[_free] - _fl[_free]) ** 2).mean(axis=0))],
+        "free_dx_rms_mm": [round(float(v), 4) for v in np.sqrt((dx_f[_free] ** 2).mean(axis=0))],
+    }
+    print(f"[ANCHOR] v2 free-space anchor fit: {anchor_fit_info}", flush=True)
+
+    cam_bank = DiskErrorSampler(device=device)
     sampler = TrainStandoffSampler(train_list, pin_by_gid, cam_bank, device)
     rew_cfg = RewardCfg()
 
@@ -1597,7 +1604,7 @@ def main() -> None:
             policies={},
             device=device,
             min_p=float(args.min_p),
-            roll_horizon=128,
+            roll_horizon=int(args.horizon),
             split_gids=split_gids,
         )
         _atomic_torch_save(wm.state_dict_bundle(), out_dir / "wm_r0.pt")
@@ -1656,8 +1663,20 @@ def main() -> None:
         stats_initialized = True
 
     cfg_meta = vars(args).copy()
-    cfg_meta["emp_cam_prob"] = float(args.emp_cam_prob)
-    cfg_meta["uniform_eps_scale_mm"] = list(UNIFORM_EPS_SCALE_MM)
+    cfg_meta["protocol"] = "dreamin_v2_cadfree"
+    cfg_meta["eps_sampler"] = cam_bank.describe()
+    cfg_meta["act_scale_mm"] = [float(v) for v in ACT_SCALE]
+    cfg_meta["box_mm"] = [float(v) for v in BOX]
+    cfg_meta["rot_lever_mm"] = float(ROT_LEVER_MM)
+    cfg_meta["xg0_axial_mm"] = float(XG0_AXIAL_MM)
+    cfg_meta["free_space_gate_mm"] = float(FREE_SPACE_GATE_MM)
+    cfg_meta["fixed_grasp"] = {
+        "pitch_deg": FIXED_GRASP_PITCH_DEG,
+        "pos_m": FIXED_GRASP_POS_M,
+        "pitch_jitter_deg": GRASP_PITCH_JITTER_DEG,
+        "pos_jitter_m": GRASP_POS_JITTER_M,
+    }
+    cfg_meta["anchor_fit"] = anchor_fit_info
     cfg_meta["u_cap_range_mm"] = [U_CAP_MIN, U_CAP_MAX]
     cfg_meta["priv_dim"] = PRIV_DIM
     cfg_meta["init_log_std_eff"] = round(float(init_ls), 6)
@@ -1864,7 +1883,7 @@ def main() -> None:
                     policies={"actor": policy},
                     device=device,
                     min_p=float(args.min_p),
-                    roll_horizon=128,
+                    roll_horizon=int(args.horizon),
                     split_gids=split_gids,
                 )
                 if not freeze_wm:

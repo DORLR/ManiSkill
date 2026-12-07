@@ -26,7 +26,7 @@ from blindins.cat_wm import (
     _fork_cuda_devices,
     _resolve_device,
 )
-from blindins.core import U_PHYS, V_PHYS
+from blindins.core import FREE_SPACE_GATE_MM, U_PHYS, V_PHYS
 
 
 class ContMSEWorldModel(nn.Module):
@@ -352,16 +352,20 @@ class ContMSEWorldModelEnsemble(nn.Module):
 
         dx_out = dx_norm * self.dx_sd
         x_cur = hist_x[:, -1]
-        x_next = x_cur + dx_out
         u_now = torch.clamp(cmd - x_cur, -self.u_phys, self.u_phys)
         v_now = torch.clamp(hist_x[:, -1] - hist_x[:, -2], -self.v_phys, self.v_phys)
         f_lin = u_now @ self.A_lin.T + v_now @ self.B_lin.T
+        # v2 free-space kinematic gate (identical to CatARWorldModelEnsemble.step)
+        free = (x_cur[:, 0] + pin) < -float(FREE_SPACE_GATE_MM)
+        dx_out = torch.where(free[:, None], f_lin, dx_out)
+        x_next = x_cur + dx_out
         r_pred = dx_out - f_lin
 
         if return_mi:
             var_d = preds_norm.var(dim=0, unbiased=False)  # (B, 6)
             w = torch.tensor([2.0, 0.8, 0.8, 0.8, 0.8, 0.8], dtype=var_d.dtype, device=var_d.device)
             epistemic = (var_d * w).sum(dim=-1) / 6.0
+            epistemic = torch.where(free, torch.zeros_like(epistemic), epistemic)
             return x_next, r_pred, epistemic.clamp(min=0.0)
         return x_next, r_pred
 

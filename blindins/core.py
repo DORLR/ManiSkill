@@ -1,8 +1,14 @@
 """Core blind insertion constants, memoryless MLP baseline actor, reward, and shared utilities.
 
+DreamIn v2 (0-CAD, far start, larger step, 240 steps):
+  - Rotation coordinates use a FIXED port-agnostic lever `ROT_LEVER_MM = 17.0` (rotation vector x 17 mm)
+    everywhere (offline data, WM, policy obs, reward tilt check, live 0-CAD eval), because the deployed
+    system never knows the true pin length of an unseen connector.
+  - `ACT_SCALE`, `BOX` enlarged for 15-21 mm free-space approach and 0-5 mm lateral search.
+
 Frames and privilege:
   x    hand pose relative to the true inserted pose H* of the episode's grasp
-       (6D: translation mm; rotation = rotation vector x pin length, mm).
+       (6D: translation mm; rotation = rotation vector x ROT_LEVER_MM, mm).
   g    the pose estimate given to the policy (e.g., from wrist D405 camera);
        eps = pose of H* relative to g (6D mm), so g sits at -eps in the H* frame.
   x_g  what the policy sees: x_g = x + eps (100% blind to H*).
@@ -20,18 +26,50 @@ import torch
 import torch.nn as nn
 
 HIST = 8
-ACT_SCALE = np.array([0.5, 0.5, 0.5, 0.05, 0.05, 0.05], np.float32)  # mm per step
-BOX = np.array([40.0, 10.0, 10.0, 2.5, 2.5, 2.5], np.float32)        # mm box around g
+ACT_SCALE = np.array([1.2, 1.0, 1.0, 0.08, 0.08, 0.08], np.float32)  # mm per step (v2)
+BOX = np.array([55.0, 14.0, 14.0, 3.0, 3.0, 3.0], np.float32)       # mm box around g (v2)
 U_CAP = 2.0
 NOISE_STD = 0.1
 OBS_DIM = HIST * 18
-TILT_MM_PER_PIN = math.radians(4.0)  # 4 deg as rotvec, times pin length -> mm
+TILT_MM_PER_PIN = math.radians(4.0)  # 4 deg as rotvec, times rotation lever -> mm
 
 U_PHYS = np.array([3.0, 3.0, 3.0, 0.5, 0.5, 0.5], np.float32)  # mm, physical lead support
 V_PHYS = np.array([2.0, 2.0, 2.0, 0.3, 0.3, 0.3], np.float32)  # mm per step, move support
 
 for _const_arr in (ACT_SCALE, BOX, U_PHYS, V_PHYS):
     _const_arr.setflags(write=False)
+
+# ---------------------------------------------------------------------------
+# DreamIn v2 protocol constants (single source of truth for train / tune / eval)
+# ---------------------------------------------------------------------------
+V2_STEPS = 240                    # Blind control horizon (training == evaluation)
+ROT_LEVER_MM = 17.0               # Fixed port-agnostic rotation lever (rotvec x 17 mm), ZERO per-port CAD
+L_HOVER_NOM_MM = 20.0             # Constant pin-length envelope used for 0-CAD hover (>= longest pin)
+HOVER_GAP_MM = 15.0               # Hover gap beyond L_HOVER_NOM_MM -> true tip gap = 35 - L in [15, 21] mm
+APPROACH_GAP_MM = 25.0            # Pre-hover approach waypoint gap (must exceed HOVER_GAP_MM)
+XG0_AXIAL_MM = -(L_HOVER_NOM_MM + HOVER_GAP_MM)  # Policy-frame start axial coordinate (-35 mm)
+EPS_LAT_RADIUS_MM = 5.0           # Training lateral offset disk radius (area-uniform, 4-quadrant balanced)
+EPS_AX_MM = 1.0                   # Training axial offset half-range (uniform)
+EPS_ROT_MM = 0.75                 # Training rotation offset half-range per axis at ROT_LEVER (~2.5 deg)
+FREE_SPACE_GATE_MM = 4.0          # face_rel < -gate => contact-free; WM uses linear free-space kinematics
+# Fixed, repeatable grasp (environment's narrow-pitch band center + fixed grasp position) + small jitter
+FIXED_GRASP_PITCH_DEG = -35.0
+FIXED_GRASP_POS_M = -0.020
+GRASP_PITCH_JITTER_DEG = 2.0
+GRASP_POS_JITTER_M = 0.001
+
+
+def convert_rot_to_lever(arr: np.ndarray, pin_mm: np.ndarray) -> np.ndarray:
+    """Rescale rotation dims of `(N, 6)` rows stored as rotvec x true pin length into rotvec x ROT_LEVER_MM."""
+    a = np.asarray(arr, dtype=np.float32)
+    p = np.asarray(pin_mm, dtype=np.float32)
+    if a.ndim != 2 or a.shape[1] != 6 or p.shape != (a.shape[0],):
+        raise ValueError(f"convert_rot_to_lever expects arr=(N, 6), pin=(N,), got {a.shape}, {p.shape}")
+    if not (np.all(np.isfinite(p)) and np.all(p > 1.0)):
+        raise ValueError("convert_rot_to_lever requires finite pin_mm > 1 mm")
+    out = a.copy()
+    out[:, 3:] = out[:, 3:] * (float(ROT_LEVER_MM) / p)[:, None]
+    return out
 
 
 def _as_cloned_act_scale(act_scale) -> torch.Tensor:
@@ -115,7 +153,11 @@ class RewardCfg:
 
 
 def strict_pose(x: torch.Tensor, pin_mm: torch.Tensor) -> torch.Tensor:
-    """Registered criterion: depth < 1.25 mm, lateral < 2 mm, tilt < 4 deg."""
+    """Registered criterion: depth < 1.25 mm, lateral < 2 mm, tilt < 4 deg.
+
+    v2: rotation dims are rotvec x ROT_LEVER_MM, so the tilt threshold uses ROT_LEVER_MM; `pin_mm` is kept
+    only for batch-shape validation (callers pass the true pin length, which is used elsewhere for face_rel).
+    """
     if x.shape[-1] != 6:
         raise ValueError(f"strict_pose expects x[..., 6], got {tuple(x.shape)}")
     try:
@@ -131,7 +173,7 @@ def strict_pose(x: torch.Tensor, pin_mm: torch.Tensor) -> torch.Tensor:
     return (
         (x[..., 0].abs() < 1.25)
         & (torch.linalg.norm(x[..., 1:3], dim=-1) < 2.0)
-        & (torch.linalg.norm(x[..., 3:], dim=-1) < TILT_MM_PER_PIN * pin_mm)
+        & (torch.linalg.norm(x[..., 3:], dim=-1) < TILT_MM_PER_PIN * float(ROT_LEVER_MM))
     )
 
 

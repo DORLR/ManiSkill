@@ -47,6 +47,7 @@ class SpiralCfg:
     lat_insert_keep: float = 0.10     # Fraction [0,1] of ug[1:3] kept during insert (gravity support vs release)
     wrist_compliance: float = 0.78    # 0.0 = hold g-orientation (0), 1.0 = full passive follow xg[3:6] inside hole
     enable_recovery: bool = True      # Re-enter spiral if shallow rim catch (< 3.0mm past face) stalls for 18 steps
+    free_entry_mm: float = 7.0        # APPROACH advance beyond which a contact-free hole entry is assumed (v2: > far gap)
 
     def __post_init__(self):
         if not (0.0 < self.u_approach_mm < 1.95):
@@ -73,6 +74,10 @@ class SpiralCfg:
             raise ValueError("pitch_mm, v_lat_mm must be finite > 0 and r_max_mm must be finite > 0.05")
         if not (0.002 <= self.rot_step_cap_mm <= 0.15):
             raise ValueError(f"rot_step_cap_mm must be in [0.002, 0.15], got {self.rot_step_cap_mm}")
+        if not (math.isfinite(self.free_entry_mm) and self.free_entry_mm > self.min_approach_mm):
+            raise ValueError(
+                f"free_entry_mm must be finite and > min_approach_mm ({self.min_approach_mm}), got {self.free_entry_mm}"
+            )
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -210,7 +215,7 @@ class ClosedLoopSpiralController:
       0 = APPROACH: advance +x holding initial wrist orientation (`target_cmd_g[3:6] = xg[3:6]`,
           zero IK branch jumps) until true faceplate contact (`xg[0] - xg_init0 >= min_approach_mm`,
           2 consecutive non-stalled steps with `ug[0] >= u_contact_mm` and `|dx0_2step| <= contact_vel_mm`)
-          OR direct free hole entry (`xg[0] - xg_init0 > 7.0mm`).
+          OR direct free hole entry (`xg[0] - xg_init0 > cfg.free_entry_mm`; v2 tuning uses 25 mm > far gap).
       1 = SPIRAL_SEARCH: press against faceplate (`u_preload_mm`), center spiral around measured
           contact gravity sag `yz_bias = clip(ug_contact[1:3], -1.2, 1.2)`, bound angular step
           `dth <= 0.30 rad`, hold upright wrist with IK-safe `rot_step_cap_mm` + optional roll dither,
@@ -259,7 +264,7 @@ class ClosedLoopSpiralController:
 
             # Blind state transitions
             if self.state[i] == 0:
-                if (xg[0] - self.xg_init0[i]) > 7.0:
+                if (xg[0] - self.xg_init0[i]) > cfg.free_entry_mm:
                     self.state[i] = 2
                     self.x0_face[i] = float(xg[0]) - 1.0
                     self.best_x0_ins[i] = float(xg[0])

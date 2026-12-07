@@ -1,12 +1,14 @@
 """Tune `ClosedLoopSpiralController` strictly on `train` (32 grasps) and verify on `dev` (9 grasps).
 
+DreamIn v2 protocol (identical start distribution to v2 training): fixed repeatable grasp + jitter,
+`DiskErrorSampler` 0-5 mm lateral offsets, far standoff (`xg0[0] = -35 mm`), rotation lever 17 mm, 240 steps.
+
 Zero `test` / unseen-shape peeking:
-  - Grid-searches `SpiralCfg` parameters ONLY on the 32 `train` grasps using `data/cam_eps_bank.npz`
-    (`train`-only empirical camera errors + 4-quadrant uniform mix).
-  - Evaluates the top candidates on `dev` (9 grasps) using the exact locked split and selects the
-    best configuration by `dev` 4-Port Macro strict success rate.
+  - Grid-searches `SpiralCfg` parameters ONLY on the 32 `train` grasps.
+  - Evaluates the top candidates on `dev` (9 grasps) using the exact locked split, ranks them by `dev`
+    4-Port Macro strict success rate, and saves the ranked top-k (final pick is re-done inside the 0-CAD
+    live `dev` sweep together with every learned controller).
   - Restores clean PhysX standoff snapshot before every episode so zero plug slip contaminates `H_star`.
-  - Saves `results/closed_spiral_tuned.json` atomically for `scripts/eval_live_cam.py`.
 """
 from __future__ import annotations
 
@@ -31,10 +33,11 @@ ROOT = (
 )
 sys.path.insert(0, str(CODE_ROOT))
 
-from blindins.analysis_common import PORT_TO_ID, load_locked_split, parse_gid  # noqa: E402
-from blindins.cam_goal import CameraErrorBank, local_dls_ik, robust_kinematic_move  # noqa: E402
+from blindins.analysis_common import load_locked_split, parse_gid  # noqa: E402
+from blindins.cam_goal import local_dls_ik  # noqa: E402
 from blindins.closed_loop_spiral import ClosedLoopSpiralController, SpiralCfg  # noqa: E402
-from blindins.core import BOX, HIST, U_CAP, clone_state_dict  # noqa: E402
+from blindins.core import BOX, HIST, ROT_LEVER_MM, U_CAP, V2_STEPS, clone_state_dict  # noqa: E402
+from blindins.v2_sim import DiskErrorSampler, place_with_offset_v2, sample_fixed_grasp  # noqa: E402
 
 _WSTATE = {"ready": False, "robot": None, "port": None}
 
@@ -70,10 +73,10 @@ def _resolve(p_str: str) -> Path:
 
 
 def _eval_grasp_worker(job: tuple) -> dict:
-    g, cfg_dict, eps_list, steps, allowed_gids = job
+    g, grasp_v2, cfg_dict, eps_list, steps, allowed_gids = job
     _setup()
     from mani_skill.envs.tasks.tabletop.wminsertion_v2.ports import get_port_spec
-    from wm.collect.explore import Explorer, offset_pose
+    from wm.collect.explore import Explorer
     from wm.data.outcome import diagnosis
     from wm.data.recorder import _truth_rel
     from wm.env.expert import Expert
@@ -93,44 +96,24 @@ def _eval_grasp_worker(job: tuple) -> dict:
             _WSTATE["robot"], _WSTATE["port"] = Robot(g["port"]), g["port"]
         robot = _WSTATE["robot"]
         expert = Expert(robot)
-        robot.reset(int(g["episode_seed"]), float(g["pitch_deg"]), float(g["grasp_pos_m"]))
+        robot.reset(int(g["episode_seed"]), float(grasp_v2[0]), float(grasp_v2[1]))
         if not (expert.to_safe_from_spawn() and expert.run("insert", lambda *a: None, seed_offset=0).get("completed")):
             return {"port": g["port"], "gid": gid, "attempted": len(eps_list), "ok": 0, "strict": 0, "error": "ref_insert_fail"}
         H_star = robot.hand_pose()
         axis = np.asarray(g["axis"], dtype=np.float64)
         R = port_axes(axis)
-        L_mm = float(get_port_spec(g["port"]).pin_length_m) * 1000.0
-        scale = np.r_[np.full(3, 1000.0), np.full(3, L_mm)]
+        L_mm = float(get_port_spec(g["port"]).pin_length_m) * 1000.0  # true pin: placement geometry only
+        scale = np.r_[np.full(3, 1000.0), np.full(3, float(ROT_LEVER_MM))]
         ex = Explorer(robot, H_star, axis)
         if not ex.remember_standoff():
             return {"port": g["port"], "gid": gid, "attempted": len(eps_list), "ok": 0, "strict": 0, "error": "standoff_fail"}
         st_standoff = clone_state_dict(robot.env.unwrapped.get_state_dict())
 
-        for eps_raw, gap_mm in eps_list:
+        for eps_raw in eps_list:
             eps = np.asarray(eps_raw, dtype=np.float64)
-            # Exact H*-frame axial gap matching live place_at_cam_preinsert & TrainStandoffSampler
-            true_gap_mm = min(11.5, max(float(gap_mm) + float(eps[0]), 0.8))
-            lat_m = (-eps[1:3] / 1000.0).tolist()
-            rot_d = (-np.degrees(eps[3:] / L_mm)).tolist()
-
             robot.env.unwrapped.set_state_dict(clone_state_dict(st_standoff))
             robot.base.agent.controller.reset()
-            stage = ex.place({
-                "gap_m": true_gap_mm / 1000.0,
-                "lateral_m": lat_m,
-                "rotvec_deg": rot_d,
-            })
-            if stage != "ok":
-                robot.env.unwrapped.set_state_dict(clone_state_dict(st_standoff))
-                robot.base.agent.controller.reset()
-                far_T = offset_pose(H_star, ex.F, -(ex.L + 0.015), lat_m, rot_d)
-                near_T = offset_pose(H_star, ex.F, -(ex.L + true_gap_mm / 1000.0), lat_m, rot_d)
-                if robust_kinematic_move(
-                    robot, far_T, max_lin=0.0015, settle_steps=40, tol_m=0.0015, tol_deg=0.8, fk_trim_iters=2, allow_rrt=False
-                ) and robust_kinematic_move(
-                    robot, near_T, max_lin=0.0012, settle_steps=50, tol_m=0.0010, tol_deg=0.6, fk_trim_iters=3, allow_rrt=False
-                ):
-                    stage = "ok"
+            stage, _true_gap_mm = place_with_offset_v2(robot, ex, H_star, eps, L_mm, st_standoff=st_standoff)
             if stage != "ok":
                 # Zero-skip discipline: place failure counts as episode failure in full denominator!
                 continue
@@ -190,8 +173,16 @@ def _eval_grasp_worker(job: tuple) -> dict:
     return {"port": g["port"], "gid": gid, "attempted": len(eps_list), "ok": ok_cnt, "strict": strict_cnt}
 
 
-def _evaluate_cfg(pool, grasps: list[dict], cfg_dict: dict, eps_by_gid: dict[int, list], steps: int, allowed_gids: frozenset[int]) -> dict:
-    jobs = [(g, cfg_dict, eps_by_gid[g["gid"]], steps, allowed_gids) for g in grasps]
+def _evaluate_cfg(
+    pool,
+    grasps: list[dict],
+    cfg_dict: dict,
+    eps_by_gid: dict[int, list],
+    grasp_by_gid: dict[int, tuple[float, float]],
+    steps: int,
+    allowed_gids: frozenset[int],
+) -> dict:
+    jobs = [(g, grasp_by_gid[g["gid"]], cfg_dict, eps_by_gid[g["gid"]], steps, allowed_gids) for g in grasps]
     by_port = {p: {"att": 0, "st": 0} for p in "ABCD"}
     ok_total = 0
     errors = []
@@ -226,24 +217,41 @@ def _evaluate_cfg(pool, grasps: list[dict], cfg_dict: dict, eps_by_gid: dict[int
     }
 
 
+def _v2_candidates() -> list[dict]:
+    """v2 grid: 15-21 mm free approach (free_entry_mm=25 > max true gap), 0-5 mm search, new step size."""
+    base = dict(free_entry_mm=25.0)
+    grid = [
+        dict(),  # SpiralCfg defaults (v1 tuned spiral speed / radius) with v2 free-entry guard
+        dict(u_approach_mm=1.60, pitch_mm=0.60, v_lat_mm=0.80, r_max_mm=5.5),
+        dict(u_approach_mm=1.60, pitch_mm=0.70, v_lat_mm=0.90, r_max_mm=5.5),
+        dict(u_approach_mm=1.60, pitch_mm=0.80, v_lat_mm=1.00, r_max_mm=5.5),
+        dict(u_approach_mm=1.60, pitch_mm=0.60, v_lat_mm=0.60, r_max_mm=5.0),
+        dict(u_approach_mm=1.60, pitch_mm=0.70, v_lat_mm=0.80, r_max_mm=6.0, u_preload_mm=0.85),
+        dict(u_approach_mm=1.30, pitch_mm=0.50, v_lat_mm=0.70, r_max_mm=5.5, u_preload_mm=0.80),
+        dict(u_approach_mm=1.60, pitch_mm=0.80, v_lat_mm=1.00, r_max_mm=6.0, drop_thresh_mm=0.50),
+        dict(u_approach_mm=1.60, pitch_mm=0.70, v_lat_mm=0.90, r_max_mm=5.5, enable_recovery=False),
+        dict(u_approach_mm=1.60, pitch_mm=0.90, v_lat_mm=1.00, r_max_mm=6.0, u_preload_mm=0.90),
+    ]
+    return [SpiralCfg(**{**base, **g}).to_dict() for g in grid]
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Tune ClosedLoopSpiralController strictly on train -> select on dev (zero test leakage)")
+    ap = argparse.ArgumentParser(description="v2: tune ClosedLoopSpiralController on train -> rank on dev (zero test leakage)")
     ap.add_argument("--split", default="data/split.json")
     ap.add_argument("--grasps-dir", default="data/wm_v1_src")
-    ap.add_argument("--cam-bank", default="data/cam_eps_bank.npz")
-    ap.add_argument("--out", default="results/closed_spiral_tuned.json")
+    ap.add_argument("--out", default="results_v2_cadfree/closed_spiral_v2_tuned.json")
     ap.add_argument("--eps-per-grasp", type=int, default=6)
-    ap.add_argument("--steps", type=int, default=160)
+    ap.add_argument("--steps", type=int, default=V2_STEPS)
+    ap.add_argument("--top-k", type=int, default=3)
     ap.add_argument("--workers", type=int, default=10)
     ap.add_argument("--seed", type=int, default=20261205)
     args = ap.parse_args()
 
-    if args.eps_per_grasp < 1 or args.steps < 1 or args.workers < 1:
-        raise ValueError("eps-per-grasp >= 1, steps >= 1, and workers >= 1 required")
+    if args.eps_per_grasp < 1 or args.steps < 1 or args.workers < 1 or args.top_k < 1:
+        raise ValueError("eps-per-grasp >= 1, steps >= 1, top-k >= 1 and workers >= 1 required")
 
     split_path = _resolve(args.split)
     grasps_dir = _resolve(args.grasps_dir)
-    cam_bank_path = _resolve(args.cam_bank)
     out_path = _resolve(args.out)
 
     split_gids = load_locked_split(split_path)
@@ -270,58 +278,52 @@ def main() -> None:
             gl.append(rec)
         splits_grasps[sp] = gl
 
-    cam_bank = CameraErrorBank(
-        cam_bank_path,
-        device="cpu",
-        empirical_prob=0.50,
-        uniform_scale_mm=(1.0, 2.2, 2.2, 0.55, 0.55, 0.55),
-        verify_split=True,
-        split_path=split_path,
-    )
+    eps_sampler = DiskErrorSampler(device="cpu")
     rng = np.random.default_rng(int(args.seed) & 0xFFFFFFFF)
     eps_by_split: dict[str, dict[int, list]] = {}
+    grasp_by_split: dict[str, dict[int, tuple[float, float]]] = {}
     for sp in ("train", "dev"):
         eps_by_split[sp] = {}
+        grasp_by_split[sp] = {}
         for g in splits_grasps[sp]:
-            pid = PORT_TO_ID[g["port"]]
             eps_by_split[sp][g["gid"]] = [
-                (cam_bank.sample_np(pid, rng, quad_id=k % 4).tolist(), float(rng.uniform(2.5, 5.0)))
-                for k in range(int(args.eps_per_grasp))
+                eps_sampler.sample_np(0, rng, quad_id=k % 4).tolist() for k in range(int(args.eps_per_grasp))
             ]
+            grasp_by_split[sp][g["gid"]] = sample_fixed_grasp(rng)
 
-    candidates = [
-        SpiralCfg().to_dict(),
-        SpiralCfg(pitch_mm=0.35, v_lat_mm=0.22, u_preload_mm=0.65).to_dict(),
-        SpiralCfg(pitch_mm=0.35, v_lat_mm=0.28, u_preload_mm=0.75).to_dict(),
-        SpiralCfg(pitch_mm=0.42, v_lat_mm=0.24, u_preload_mm=0.80, drop_thresh_mm=0.50).to_dict(),
-        SpiralCfg(pitch_mm=0.42, v_lat_mm=0.30, u_preload_mm=0.70, drop_thresh_mm=0.55).to_dict(),
-        SpiralCfg(pitch_mm=0.50, v_lat_mm=0.26, u_preload_mm=0.72, r_max_mm=3.60).to_dict(),
-        SpiralCfg(pitch_mm=0.50, v_lat_mm=0.32, u_preload_mm=0.85, drop_thresh_mm=0.60).to_dict(),
-        SpiralCfg(pitch_mm=0.38, v_lat_mm=0.26, u_preload_mm=0.75, wrist_compliance=0.85, rx_dither_mm=0.14).to_dict(),
-        SpiralCfg(pitch_mm=0.45, v_lat_mm=0.26, u_preload_mm=0.68, enable_recovery=False).to_dict(),
-    ]
+    candidates = _v2_candidates()
 
     t0 = time.time()
     train_results = []
     with mp.get_context("spawn").Pool(int(args.workers)) as pool:
         for i, cfg_d in enumerate(candidates):
-            tr_m = _evaluate_cfg(pool, splits_grasps["train"], cfg_d, eps_by_split["train"], int(args.steps), frozenset(split_gids["train"]))
+            tr_m = _evaluate_cfg(
+                pool, splits_grasps["train"], cfg_d, eps_by_split["train"], grasp_by_split["train"],
+                int(args.steps), frozenset(split_gids["train"]),
+            )
             train_results.append({"idx": i, "cfg": cfg_d, "train": tr_m})
             print(f"[TRAIN {i + 1}/{len(candidates)}] macro={tr_m['macro']:.4f} micro={tr_m['micro']:.4f} ok={tr_m['ok']}/{tr_m['attempted']} by_port={tr_m['by_port']}", flush=True)
 
         train_results.sort(key=lambda x: (x["train"]["macro"], x["train"]["micro"]), reverse=True)
-        top_k = train_results[:3]
+        top_k = train_results[: int(args.top_k)]
         for entry in top_k:
-            dev_m = _evaluate_cfg(pool, splits_grasps["dev"], entry["cfg"], eps_by_split["dev"], int(args.steps), frozenset(split_gids["dev"]))
+            dev_m = _evaluate_cfg(
+                pool, splits_grasps["dev"], entry["cfg"], eps_by_split["dev"], grasp_by_split["dev"],
+                int(args.steps), frozenset(split_gids["dev"]),
+            )
             entry["dev"] = dev_m
             print(f"[DEV   idx={entry['idx']}] macro={dev_m['macro']:.4f} micro={dev_m['micro']:.4f} ok={dev_m['ok']}/{dev_m['attempted']} by_port={dev_m['by_port']}", flush=True)
 
     top_k.sort(key=lambda x: (x["dev"]["macro"], x["dev"]["micro"]), reverse=True)
     best = top_k[0]
     payload = {
+        "protocol": "dreamin_v2_cadfree",
+        "eps_sampler": eps_sampler.describe(),
+        "steps": int(args.steps),
         "best_cfg": best["cfg"],
         "best_train": best["train"],
         "best_dev": best["dev"],
+        "ranked_top_k": [{"idx": e["idx"], "cfg": e["cfg"], "train": e["train"], "dev": e["dev"]} for e in top_k],
         "candidates_train": train_results,
         "elapsed_s": round(time.time() - t0, 1),
     }
