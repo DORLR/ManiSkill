@@ -26,7 +26,6 @@ import multiprocessing as mp
 import os
 import sys
 import time
-import zlib
 from collections import Counter
 from pathlib import Path
 
@@ -47,6 +46,11 @@ from blindins.core import (  # noqa: E402
     ACT_SCALE,
     APPROACH_GAP_MM,
     BOX,
+    EPS_AX_MM,
+    EPS_LAT_RADIUS_MM,
+    EPS_ROT_MM,
+    FIXED_GRASP_POS_M,
+    GRASP_POS_JITTER_M,
     HIST,
     HOVER_GAP_MM,
     L_HOVER_NOM_MM,
@@ -431,10 +435,12 @@ def _load_controllers(ctrl_specs: list[str], root: Path) -> list[tuple[str, obje
                 raise ValueError(f"{p} is not a v2 spiral tuning file (protocol={data.get('protocol')!r})")
             ctrl, kind = ClosedLoopSpiralController(SpiralCfg(**data["ranked_top_k"][int(k_s)]["cfg"])), "scripted"
         else:
-            if target not in ("straight_push",):
+            if target not in ("straight_push", "open_spiral", "closed_spiral_default"):
                 tp = Path(target) if Path(target).is_absolute() else root / target
                 target = str(tp.resolve())
-            _nm, ctrl, kind = load_controller(f"{name}={target}", torch.device("cpu"), allow_gen_cuda=False)
+            _nm, ctrl, kind = load_controller(
+                f"{name}={target}", torch.device("cpu"), allow_gen_cuda=False, allow_v2=True
+            )
         a_s = ctrl.act_scale
         a_np = a_s.detach().cpu().numpy() if isinstance(a_s, torch.Tensor) else np.asarray(a_s)
         if not np.allclose(a_np.astype(np.float64), ACT_SCALE.astype(np.float64), atol=1e-6):
@@ -510,7 +516,14 @@ def _run_blind_rollout(robot, ctrl, ctrl_kind: str, H_star_cam: np.ndarray, R_ca
     ang = float(d["angle_deg"])
     strict = (abs(depth) < 1.25) and (lat < 2.0) and (ang < 4.0)
     L_true_mm = float(robot.port_spec.pin_length_m) * 1000.0
-    reason = "ok" if strict else ("never_entered" if depth >= L_true_mm - 1.5 else "jam_or_shallow")
+    if strict:
+        reason = "ok"
+    elif depth >= L_true_mm - 1.5:
+        reason = "never_entered"
+    elif abs(depth) < 1.25:
+        reason = "full_depth_misaligned"
+    else:
+        reason = "jam_or_shallow"
     return {
         "strict": bool(strict),
         "reason": reason,
@@ -537,7 +550,9 @@ def _rot_deg(R: np.ndarray) -> float:
     return math.degrees(math.acos(float(np.clip((np.trace(R) - 1.0) / 2.0, -1.0, 1.0))))
 
 
-def _posthoc_error(robot, est: dict, H_cam: np.ndarray, H_cam_nat: np.ndarray, T_hp_nom: np.ndarray) -> dict:
+def _posthoc_error(
+    robot, est: dict, H_cam: np.ndarray, H_cam_nat: np.ndarray, T_hp_nom: np.ndarray, placed_ok: bool
+) -> dict:
     """Strictly post-hoc goal error in the TRUE port frame, using the TRUE plug-in-hand transform at this state."""
     from wm.sim.geometry import relative_state
 
@@ -550,8 +565,14 @@ def _posthoc_error(robot, est: dict, H_cam: np.ndarray, H_cam_nat: np.ndarray, T
     eps_nat = relative_state(H_true, H_cam_nat, R_true) * scale
     D_hp = np.linalg.inv(T_hp_nom) @ T_hp_true
     dp_bbox = (np.asarray(est["p_hole_cam"]) - T_goal[:3, 3]) @ R_true * 1000.0
+    # Charger/pin-tip lateral error at H_cam (accounts for TCP-to-tip lever under rotation error)
+    L_true_m = float(robot.port_spec.pin_length_m)
+    T_rel_chg = np.linalg.inv(T_goal) @ (H_cam @ T_hp_true)
+    p_tip_rel_mm = (T_rel_chg[:3, 3] + T_rel_chg[:3, 0] * L_true_m - np.array([L_true_m, 0.0, 0.0])) * 1000.0
     return {
+        "placed_ok": bool(placed_ok),
         "lat_err_mm": round(float(math.hypot(eps[1], eps[2])), 3),
+        "tip_lat_err_mm": round(float(math.hypot(p_tip_rel_mm[1], p_tip_rel_mm[2])), 3),
         "eps_true": np.round(eps, 3).tolist(),
         "nat_lat_err_mm": round(float(math.hypot(eps_nat[1], eps_nat[2])), 3),
         "ax_err_mm": round(float(abs(eps[0])), 3),
@@ -560,7 +581,7 @@ def _posthoc_error(robot, est: dict, H_cam: np.ndarray, H_cam_nat: np.ndarray, T
         "grasp_cal_err_deg": round(_rot_deg(D_hp[:3, :3]), 3),
         "port_bbox_lat_mm": round(float(math.hypot(dp_bbox[1], dp_bbox[2])), 3),
         "pin_bbox_center_mm": _pin_bbox_center_mm(robot.port_spec),
-        "pin_length_mm": round(float(robot.port_spec.pin_length_m) * 1000.0, 2),
+        "pin_length_mm": round(L_true_m * 1000.0, 2),
     }
 
 
@@ -594,7 +615,10 @@ def _init_worker(root_s: str, suite: str, ctrl_specs: list[str], T_hp_nom: list,
 
 
 def _fail_rec(ep: dict, stage: str, reason: str, err: dict | None) -> dict:
-    return {"ep_id": ep["ep_id"], "group": ep["group"], "port": ep["port"], "stage": stage, "reason": reason, "inj_mm": ep["inj_mm"], "err": err, "roll": {}}
+    return {
+        "ep_id": ep["ep_id"], "group": ep["group"], "port": ep["port"], "cluster_id": ep["cluster_id"],
+        "stage": stage, "reason": reason, "inj_mm": ep["inj_mm"], "err": err, "roll": {},
+    }
 
 
 def _worker_job(job: tuple[str, list[dict]]) -> list[tuple[int, dict]]:
@@ -611,40 +635,49 @@ def _worker_job(job: tuple[str, list[dict]]) -> list[tuple[int, dict]]:
         robot = Robot(port)
         for ep in ep_list:
             p_idx = int(ep["plan_idx"])
-            robot.reset(int(ep["ep_seed"]), float(ep["pitch_deg"]), float(ep["grasp_pos_m"]))
-            rng_cam = np.random.default_rng(int(ep["cam_seed"]))
-            est = run_cadfree_port_perception(robot, T_hp_nom, rng_cam, noise_cfg=_WCTX["noise_cfg"])
-            if not est.get("ok"):
-                st = str(est.get("stage", "failed"))
-                out.append((p_idx, _fail_rec(ep, st, str(est.get("reason", st)), None)))
-                continue
-            H_cam_nat = np.asarray(est["H_star_cam"], dtype=np.float64)
-            R_cam = np.asarray(est["R_cam"], dtype=np.float64)
-            axis_cam = np.asarray(est["axis_cam"], dtype=np.float64)
-            H_cam = H_cam_nat.copy()
-            dy_mm, dz_mm = ep["inj_yz_mm"]
-            H_cam[:3, 3] += (R_cam[:, 1] * dy_mm + R_cam[:, 2] * dz_mm) / 1000.0
+            try:
+                robot.reset(int(ep["ep_seed"]), float(ep["pitch_deg"]), float(ep["grasp_pos_m"]))
+                rng_cam = np.random.default_rng(int(ep["cam_seed"]))
+                est = run_cadfree_port_perception(robot, T_hp_nom, rng_cam, noise_cfg=_WCTX["noise_cfg"])
+                if not est.get("ok"):
+                    st = str(est.get("stage", "failed"))
+                    out.append((p_idx, _fail_rec(ep, st, str(est.get("reason", st)), None)))
+                    continue
+                H_cam_nat = np.asarray(est["H_star_cam"], dtype=np.float64)
+                R_cam = np.asarray(est["R_cam"], dtype=np.float64)
+                axis_cam = np.asarray(est["axis_cam"], dtype=np.float64)
+                H_cam = H_cam_nat.copy()
+                dy_mm, dz_mm = ep["inj_yz_mm"]
+                H_cam[:3, 3] += (R_cam[:, 1] * dy_mm + R_cam[:, 2] * dz_mm) / 1000.0
 
-            ok_place, hover_err_mm = place_at_cam_preinsert(
-                robot, H_cam, axis_cam,
-                pin_length_m=L_HOVER_NOM_MM / 1000.0, hover_gap_m=HOVER_GAP_MM / 1000.0, approach_gap_m=APPROACH_GAP_MM / 1000.0,
-            )
-            if not ok_place:
-                err = _posthoc_error(robot, est, H_cam, H_cam_nat, T_hp_nom)
-                out.append((p_idx, _fail_rec(ep, "place_fail", "place_fail", err)))
-                continue
+                ok_place, hover_err_mm = place_at_cam_preinsert(
+                    robot, H_cam, axis_cam,
+                    pin_length_m=L_HOVER_NOM_MM / 1000.0, hover_gap_m=HOVER_GAP_MM / 1000.0, approach_gap_m=APPROACH_GAP_MM / 1000.0,
+                )
+                if not ok_place:
+                    err = _posthoc_error(robot, est, H_cam, H_cam_nat, T_hp_nom, placed_ok=False)
+                    out.append((p_idx, _fail_rec(ep, "place_fail", "place_fail", err)))
+                    continue
 
-            snap = clone_state_dict(robot.env.unwrapped.get_state_dict())
-            ep_rng_seed = ((int(ep["ep_seed"]) * 1000003) ^ (int(ep["cam_seed"]) * 9176)) & 0x7FFFFFFF
-            roll: dict[str, dict] = {}
-            for cname, ctrl, ckind in controllers:
+                snap = clone_state_dict(robot.env.unwrapped.get_state_dict())
+                ep_rng_seed = ((int(ep["ep_seed"]) * 1000003) ^ (int(ep["cam_seed"]) * 9176)) & 0x7FFFFFFF
+                roll: dict[str, dict] = {}
+                for cname, ctrl, ckind in controllers:
+                    robot.env.unwrapped.set_state_dict(clone_state_dict(snap))
+                    robot.base.agent.controller.reset()
+                    roll[cname] = _run_blind_rollout(robot, ctrl, ckind, H_cam, R_cam, _WCTX["steps"], _WCTX["u_cap"], ep_rng_seed)
                 robot.env.unwrapped.set_state_dict(clone_state_dict(snap))
-                robot.base.agent.controller.reset()
-                roll[cname] = _run_blind_rollout(robot, ctrl, ckind, H_cam, R_cam, _WCTX["steps"], _WCTX["u_cap"], ep_rng_seed)
-            robot.env.unwrapped.set_state_dict(clone_state_dict(snap))
-            err = _posthoc_error(robot, est, H_cam, H_cam_nat, T_hp_nom)
-            err["hover_err_mm"] = round(float(hover_err_mm), 3)
-            out.append((p_idx, {"ep_id": ep["ep_id"], "group": ep["group"], "port": ep["port"], "stage": "ok", "reason": "ok", "inj_mm": ep["inj_mm"], "err": err, "roll": roll}))
+                err = _posthoc_error(robot, est, H_cam, H_cam_nat, T_hp_nom, placed_ok=True)
+                err["hover_err_mm"] = round(float(hover_err_mm), 3)
+                out.append((
+                    p_idx,
+                    {
+                        "ep_id": ep["ep_id"], "group": ep["group"], "port": ep["port"], "cluster_id": ep["cluster_id"],
+                        "stage": "ok", "reason": "ok", "inj_mm": ep["inj_mm"], "err": err, "roll": roll,
+                    },
+                ))
+            except Exception as exc:  # noqa: BLE001
+                out.append((p_idx, _fail_rec(ep, "exception", f"{type(exc).__name__}: {exc}", None)))
     finally:
         if robot is not None:
             in_exc = sys.exc_info()[0] is not None
@@ -662,6 +695,7 @@ def _worker_job(job: tuple[str, list[dict]]) -> list[tuple[int, dict]]:
 # Plan + summary
 # ---------------------------------------------------------------------------------------------------------------
 def build_v2_plan(suite: str, root: Path, seed: int, inject_radius_mm: float) -> list[dict]:
+    from mani_skill.envs.tasks.tabletop.wminsertion_v2 import ports
     from scripts.eval_live_cam import _build_episode_plan
 
     base = suite[:-4] if suite.endswith("_inj") else suite
@@ -669,9 +703,21 @@ def build_v2_plan(suite: str, root: Path, seed: int, inject_radius_mm: float) ->
         suite=base, split_path=root / "data/split.json", episodes_per_grasp=EPISODES_PER_GRASP_BY_SUITE[suite],
         clearances_mm=[0.50], ood_radii_mm=[], seed=int(seed),
     )
+    # Physical housing validity check (plan-time only, NEVER passed to perception/control):
+    # ensure fixed grasp [-20 +- 1 mm] stays strictly inside every evaluated shape's housing window.
+    g_lo = FIXED_GRASP_POS_M - GRASP_POS_JITTER_M
+    g_hi = FIXED_GRASP_POS_M + GRASP_POS_JITTER_M
+    for sh in sorted({ep["port"] for ep in plan}):
+        hx_m = float(ports.get_port_spec(sh).housing_half_size_m[0])
+        g_min_m = max(-2.0 * hx_m + 0.008, -0.032)
+        g_max_m = -0.008
+        if not (g_min_m <= g_lo and g_hi <= g_max_m):
+            raise ValueError(f"Fixed grasp [{g_lo:.4f}, {g_hi:.4f}] outside housing window [{g_min_m:.4f}, {g_max_m:.4f}] for {sh}")
     code = SUITE_CODE[suite]
     for ep in plan:
         i = int(ep["plan_idx"])
+        # Cluster key for clustered bootstrap CI: grasp ID on dev/test, shape ID on unseen_f/unseen_g
+        ep["cluster_id"] = str(ep["port"] if base in ("unseen_f", "unseen_g") else ep["grasp"])
         if suite != base:
             # Independent scenes / camera noise from the natural suite (same grasp groups)
             ep["ep_id"] = ep["ep_id"].replace(base, suite, 1)
@@ -690,14 +736,31 @@ def build_v2_plan(suite: str, root: Path, seed: int, inject_radius_mm: float) ->
     return plan
 
 
-def _wilson(k: int, n: int, z: float = 1.96) -> list[float]:
+def _wilson(k: int, n: int, z: float = 1.96) -> list[float] | None:
     if n == 0:
-        return [0.0, 0.0]
+        return None
     p = k / n
     den = 1 + z * z / n
     c = (p + z * z / (2 * n)) / den
     h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
     return [round(max(0.0, c - h), 4), round(min(1.0, c + h), 4)]
+
+
+def _cluster_bootstrap_ci(ok: list[bool], clusters: list[str], seed: int = 20261208, n_boot: int = 2000) -> list[float] | None:
+    """Clustered percentile bootstrap 95% CI (resamples grasp/shape clusters with replacement)."""
+    by_c: dict[str, tuple[int, int]] = {}
+    for o, c in zip(ok, clusters):
+        s, n = by_c.get(c, (0, 0))
+        by_c[c] = (s + int(o), n + 1)
+    if len(by_c) < 2:
+        return None
+    keys = sorted(by_c)
+    s_arr = np.array([by_c[k][0] for k in keys], dtype=np.float64)
+    n_arr = np.array([by_c[k][1] for k in keys], dtype=np.float64)
+    rng = np.random.default_rng(int(seed))
+    idx = rng.integers(0, len(keys), size=(int(n_boot), len(keys)))
+    rates = s_arr[idx].sum(axis=1) / np.maximum(n_arr[idx].sum(axis=1), 1.0)
+    return [round(float(np.percentile(rates, 2.5)), 4), round(float(np.percentile(rates, 97.5)), 4)]
 
 
 def _pct(v: list[float]) -> dict:
@@ -709,11 +772,22 @@ def _pct(v: list[float]) -> dict:
 
 def summarize(recs: list[dict], ctrl_names: list[str]) -> dict:
     errs = [r["err"] for r in recs if r["err"] is not None]
+    n_unbinned = len(recs) - len(errs)
+    n_place_fail = sum(1 for e in errs if not e.get("placed_ok", True))
+    n_exceptions = sum(1 for r in recs if r["stage"] == "exception")
     pin_off = [math.hypot(*e["pin_bbox_center_mm"]) for e in errs]
+    rot_train_max_deg = math.degrees(float(EPS_ROT_MM) / float(ROT_LEVER_MM))
+    bins_counts = {b: sum(1 for e in errs if lo <= e["lat_err_mm"] < hi) for b, lo, hi in ERR_BINS}
+    bins_counts["no_estimate(perception_fail)"] = n_unbinned
     err_summary = {
         "total": len(recs),
+        "n_binned": len(errs),
+        "n_unbinned_perc_fail": n_unbinned,
+        "n_place_fail": n_place_fail,
+        "n_exceptions": n_exceptions,
         "stages": dict(Counter(r["stage"] for r in recs)),
         "lat_err_mm": _pct([e["lat_err_mm"] for e in errs]),
+        "tip_lat_err_mm": _pct([e["tip_lat_err_mm"] for e in errs if "tip_lat_err_mm" in e]),
         "nat_lat_err_mm": _pct([e["nat_lat_err_mm"] for e in errs]),
         "ax_err_mm": _pct([e["ax_err_mm"] for e in errs]),
         "ang_err_deg": _pct([e["ang_err_deg"] for e in errs]),
@@ -721,10 +795,23 @@ def summarize(recs: list[dict], ctrl_names: list[str]) -> dict:
         "grasp_cal_err_deg": _pct([e["grasp_cal_err_deg"] for e in errs]),
         "pin_bbox_center_offset_mm": _pct(pin_off),
         "hover_err_mm": _pct([e["hover_err_mm"] for e in errs if "hover_err_mm" in e]),
-        "lat_err_bins": {b: sum(1 for e in errs if lo <= e["lat_err_mm"] < hi) for b, lo, hi in ERR_BINS},
+        "lat_err_bins": bins_counts,
+        "out_of_train_range": {
+            "lat_ge_5mm": sum(1 for e in errs if e["lat_err_mm"] >= float(EPS_LAT_RADIUS_MM)),
+            "ax_gt_train": sum(1 for e in errs if e["ax_err_mm"] > float(EPS_AX_MM)),
+            "ang_gt_train": sum(1 for e in errs if e["ang_err_deg"] > rot_train_max_deg),
+            "any_out_of_range": sum(
+                1 for e in errs
+                if (e["lat_err_mm"] >= float(EPS_LAT_RADIUS_MM))
+                or (e["ax_err_mm"] > float(EPS_AX_MM))
+                or (e["ang_err_deg"] > rot_train_max_deg)
+            ),
+            "train_bounds": {"lat_mm": float(EPS_LAT_RADIUS_MM), "ax_mm": float(EPS_AX_MM), "ang_deg": round(rot_train_max_deg, 2)},
+        },
     }
     ctrls = {}
     groups = sorted({r["group"] for r in recs})
+    clusters = [str(r.get("cluster_id", r["group"])) for r in recs]
     for c in ctrl_names:
         ok = [bool(r["roll"].get(c, {}).get("strict", False)) for r in recs]
         n, k = len(recs), int(sum(ok))
@@ -733,15 +820,24 @@ def summarize(recs: list[dict], ctrl_names: list[str]) -> dict:
         by_bin = {}
         for b, lo, hi in ERR_BINS:
             sub = [o for o, r in zip(ok, recs) if r["err"] is not None and lo <= r["err"]["lat_err_mm"] < hi]
-            if sub:
-                by_bin[b] = {"n": len(sub), "rate": round(float(np.mean(sub)), 4), "ci95": _wilson(int(sum(sub)), len(sub))}
+            by_bin[b] = {
+                "n": len(sub),
+                "rate": round(float(np.mean(sub)), 4) if sub else None,
+                "ci95": _wilson(int(sum(sub)), len(sub)),
+            }
+        by_bin["no_estimate(perception_fail)"] = {
+            "n": n_unbinned,
+            "rate": 0.0 if n_unbinned > 0 else None,
+            "ci95": _wilson(0, n_unbinned),
+        }
         ctrls[c] = {
             "total": n,
             "strict": k,
             "micro": round(k / n, 4) if n else 0.0,
-            "micro_ci95": _wilson(k, n),
+            "micro_ci95_wilson": _wilson(k, n),
+            "micro_ci95_cluster": _cluster_bootstrap_ci(ok, clusters),
             "macro_by_group": round(float(np.mean(g_rates)), 4) if g_rates else 0.0,
-            "by_group": {g: round(r_, 4) for g, r_ in zip(groups, g_rates)} if len(groups) <= 12 else None,
+            "by_group": {g: round(r_, 4) for g, r_ in zip(groups, g_rates)},
             "by_err_bin": by_bin,
             "fail_reasons": dict(Counter((r["roll"][c]["reason"] if c in r["roll"] else r["reason"]) for r, o in zip(recs, ok) if not o)),
             "force_n": _pct([x["max_force_n"] for x in rolls]),
@@ -760,7 +856,7 @@ def main() -> None:
     ap.add_argument("--inject-radius-mm", type=float, default=5.0)
     ap.add_argument("--steps", type=int, default=V2_STEPS)
     ap.add_argument("--u-cap", type=float, default=U_CAP)
-    ap.add_argument("--seed", type=int, default=20261205)
+    ap.add_argument("--seed", type=int, default=20261208)
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--vk-icd", default=None)
     ap.add_argument("--limit", type=int, default=0, help="evenly spaced subset of N episodes per suite (smoke only)")
@@ -775,8 +871,8 @@ def main() -> None:
         raise ValueError("--inject-radius-mm must be finite >= 0")
     if not args.diag_only and not args.ctrl:
         raise ValueError("--ctrl required unless --diag-only")
-    if any(s not in ("dev", "dev_inj") for s in args.suites) and not args.allow_test and not args.diag_only:
-        raise ValueError("LEAKAGE GUARD: test/unseen suites need --allow-test (final locked evaluation only)")
+    if any(s not in ("dev", "dev_inj") for s in args.suites) and not args.allow_test:
+        raise ValueError("LEAKAGE GUARD: test/unseen suites ALWAYS require --allow-test (including --diag-only)")
     names = [s.split("=", 1)[0].strip() for s in args.ctrl]
     if len(set(names)) != len(names) or any("=" not in s for s in args.ctrl):
         raise ValueError(f"--ctrl must be unique name=spec entries, got {args.ctrl}")
@@ -797,13 +893,16 @@ def main() -> None:
 
     all_out = {
         "protocol": "dreamin_v2_cadfree",
+        "complete": False,
         "seed": int(args.seed), "steps": int(args.steps), "u_cap_mm": float(args.u_cap),
+        "limit": int(args.limit),
         "inject_radius_mm": float(args.inject_radius_mm), "rot_lever_mm": float(ROT_LEVER_MM),
         "hover": {"L_nom_mm": L_HOVER_NOM_MM, "gap_mm": HOVER_GAP_MM, "approach_gap_mm": APPROACH_GAP_MM},
         "act_scale": ACT_SCALE.tolist(), "box": BOX.tolist(), "t_hp_file": str(thp_p),
         "controllers": args.ctrl, "diag_only": bool(args.diag_only), "suites": {},
     }
     out_p = Path(args.out) if Path(args.out).is_absolute() else root / args.out
+    partial_p = out_p.with_suffix(".partial.json")
     t_all = time.time()
     for suite in args.suites:
         t0 = time.time()
@@ -816,7 +915,7 @@ def main() -> None:
         grouped: dict[str, list[dict]] = {}
         for ep in plan:
             grouped.setdefault(ep["port"], []).append(ep)
-        chunk = EPISODES_PER_GRASP_BY_SUITE[suite]
+        chunk = min(5, EPISODES_PER_GRASP_BY_SUITE[suite])
         jobs = [(p, eps[o:o + chunk]) for p, eps in grouped.items() for o in range(0, len(eps), chunk)]
         merged: list[tuple[int, dict]] = []
         ex = concurrent.futures.ProcessPoolExecutor(
@@ -841,17 +940,35 @@ def main() -> None:
         for r, ep in zip(recs, plan):
             r["grasp"] = [round(ep["pitch_deg"], 4), round(ep["grasp_pos_m"], 6)]
         summ = summarize(recs, names)
+        n_exc = int(summ["error_summary"]["n_exceptions"])
+        if n_exc > max(2, int(0.05 * len(plan))):
+            raise RuntimeError(
+                f"Systematic episode exceptions on {suite}: {n_exc}/{len(plan)} "
+                f"(sample={[r['reason'] for r in recs if r['stage'] == 'exception'][:3]})"
+            )
         summ["elapsed_s"] = round(time.time() - t0, 1)
         summ["episodes"] = recs
         all_out["suites"][suite] = summ
         es = summ["error_summary"]
-        print(f"\n=== {suite} n={len(plan)} stages={es['stages']} {summ['elapsed_s']}s ===\n  lat_err={es['lat_err_mm']} bins={es['lat_err_bins']}\n  nat={es['nat_lat_err_mm']} grasp_cal_mm={es['grasp_cal_err_mm']} pin_off={es['pin_bbox_center_offset_mm']}", flush=True)
+        print(
+            f"\n=== {suite} n={len(plan)} stages={es['stages']} {summ['elapsed_s']}s ===\n"
+            f"  lat_err={es['lat_err_mm']} tip_lat={es['tip_lat_err_mm']} bins={es['lat_err_bins']}\n"
+            f"  nat={es['nat_lat_err_mm']} grasp_cal_mm={es['grasp_cal_err_mm']} out_of_range={es['out_of_train_range']}",
+            flush=True,
+        )
         for c in names:
             cs = summ["controllers"][c]
-            print(f"  {c:28s} {cs['micro'] * 100:5.1f}% {cs['micro_ci95']} f50={cs['force_n'].get('p50')} ik={cs['ik_fails_mean']} clip={cs['box_clips_mean']} bins={ {b: v['rate'] for b, v in cs['by_err_bin'].items()} }", flush=True)
-        _atomic_write_json(all_out, out_p)  # incremental save after every suite
+            print(
+                f"  {c:28s} {cs['micro'] * 100:5.1f}% clCI={cs['micro_ci95_cluster']} f50={cs['force_n'].get('p50')} "
+                f"ik={cs['ik_fails_mean']} clip={cs['box_clips_mean']} "
+                f"bins={ {b: v['rate'] for b, v in cs['by_err_bin'].items() if v['n'] > 0} }",
+                flush=True,
+            )
+        _atomic_write_json(all_out, partial_p)  # incremental checkpoint; never marks final out_p complete
+    all_out["complete"] = True
     all_out["total_elapsed_s"] = round(time.time() - t_all, 1)
     _atomic_write_json(all_out, out_p)
+    partial_p.unlink(missing_ok=True)
     print(f"\n[DONE] {out_p} in {all_out['total_elapsed_s']}s", flush=True)
 
 

@@ -37,7 +37,13 @@ from blindins.analysis_common import load_locked_split, parse_gid  # noqa: E402
 from blindins.cam_goal import local_dls_ik  # noqa: E402
 from blindins.closed_loop_spiral import ClosedLoopSpiralController, SpiralCfg  # noqa: E402
 from blindins.core import BOX, HIST, ROT_LEVER_MM, U_CAP, V2_STEPS, clone_state_dict  # noqa: E402
-from blindins.v2_sim import DiskErrorSampler, place_with_offset_v2, sample_fixed_grasp  # noqa: E402
+from blindins.v2_sim import (  # noqa: E402
+    DiskErrorSampler,
+    is_place_ok,
+    place_with_offset_v2,
+    sample_fixed_grasp,
+    setup_standoff_v2,
+)
 
 _WSTATE = {"ready": False, "robot": None, "port": None}
 
@@ -76,10 +82,8 @@ def _eval_grasp_worker(job: tuple) -> dict:
     g, grasp_v2, cfg_dict, eps_list, steps, allowed_gids = job
     _setup()
     from mani_skill.envs.tasks.tabletop.wminsertion_v2.ports import get_port_spec
-    from wm.collect.explore import Explorer
     from wm.data.outcome import diagnosis
     from wm.data.recorder import _truth_rel
-    from wm.env.expert import Expert
     from wm.env.robot import Robot
     from wm.sim.geometry import pose_from_state, port_axes, relative_state
 
@@ -89,24 +93,21 @@ def _eval_grasp_worker(job: tuple) -> dict:
 
     ctrl = ClosedLoopSpiralController(SpiralCfg(**cfg_dict))
     ok_cnt = 0
+    fb_cnt = 0
     strict_cnt = 0
     try:
         if _WSTATE["port"] != g["port"]:
             _close_env()
             _WSTATE["robot"], _WSTATE["port"] = Robot(g["port"]), g["port"]
         robot = _WSTATE["robot"]
-        expert = Expert(robot)
         robot.reset(int(g["episode_seed"]), float(grasp_v2[0]), float(grasp_v2[1]))
-        if not (expert.to_safe_from_spawn() and expert.run("insert", lambda *a: None, seed_offset=0).get("completed")):
-            return {"port": g["port"], "gid": gid, "attempted": len(eps_list), "ok": 0, "strict": 0, "error": "ref_insert_fail"}
-        H_star = robot.hand_pose()
         axis = np.asarray(g["axis"], dtype=np.float64)
+        H_star, ex, st_reason = setup_standoff_v2(robot, axis)
+        if H_star is None or ex is None:
+            return {"port": g["port"], "gid": gid, "attempted": len(eps_list), "ok": 0, "fallback": 0, "strict": 0, "error": st_reason}
         R = port_axes(axis)
         L_mm = float(get_port_spec(g["port"]).pin_length_m) * 1000.0  # true pin: placement geometry only
         scale = np.r_[np.full(3, 1000.0), np.full(3, float(ROT_LEVER_MM))]
-        ex = Explorer(robot, H_star, axis)
-        if not ex.remember_standoff():
-            return {"port": g["port"], "gid": gid, "attempted": len(eps_list), "ok": 0, "strict": 0, "error": "standoff_fail"}
         st_standoff = clone_state_dict(robot.env.unwrapped.get_state_dict())
 
         for eps_raw in eps_list:
@@ -114,9 +115,11 @@ def _eval_grasp_worker(job: tuple) -> dict:
             robot.env.unwrapped.set_state_dict(clone_state_dict(st_standoff))
             robot.base.agent.controller.reset()
             stage, _true_gap_mm = place_with_offset_v2(robot, ex, H_star, eps, L_mm, st_standoff=st_standoff)
-            if stage != "ok":
+            if not is_place_ok(stage):
                 # Zero-skip discipline: place failure counts as episode failure in full denominator!
                 continue
+            if stage == "ok_fallback":
+                fb_cnt += 1
             ok_cnt += 1
             x = relative_state(robot.hand_pose(), H_star, R) * scale
             cmd = x.copy()
@@ -165,12 +168,13 @@ def _eval_grasp_worker(job: tuple) -> dict:
             "gid": gid,
             "attempted": len(eps_list),
             "ok": ok_cnt,
+            "fallback": fb_cnt,
             "strict": strict_cnt,
             "fatal_error": f"{type(exc).__name__}: {exc}",
             "traceback": traceback.format_exc(),
         }
 
-    return {"port": g["port"], "gid": gid, "attempted": len(eps_list), "ok": ok_cnt, "strict": strict_cnt}
+    return {"port": g["port"], "gid": gid, "attempted": len(eps_list), "ok": ok_cnt, "fallback": fb_cnt, "strict": strict_cnt}
 
 
 def _evaluate_cfg(
@@ -185,6 +189,7 @@ def _evaluate_cfg(
     jobs = [(g, grasp_by_gid[g["gid"]], cfg_dict, eps_by_gid[g["gid"]], steps, allowed_gids) for g in grasps]
     by_port = {p: {"att": 0, "st": 0} for p in "ABCD"}
     ok_total = 0
+    fb_total = 0
     errors = []
     fatal_errors = []
     for res in pool.imap_unordered(_eval_grasp_worker, jobs):
@@ -196,6 +201,7 @@ def _evaluate_cfg(
         by_port[p]["att"] += int(res["attempted"])
         by_port[p]["st"] += int(res["strict"])
         ok_total += int(res.get("ok", 0))
+        fb_total += int(res.get("fallback", 0))
 
     if fatal_errors:
         raise RuntimeError(f"Worker crashed during spiral evaluation: {fatal_errors[:3]}")
@@ -212,25 +218,34 @@ def _evaluate_cfg(
         "by_port": {p: round(rates[p], 4) for p in "ABCD"},
         "strict": total_st,
         "ok": ok_total,
+        "fallback_places": fb_total,
         "attempted": total_att,
         "errors": errors,
     }
 
 
 def _v2_candidates() -> list[dict]:
-    """v2 grid: 15-21 mm free approach (free_entry_mm=25 > max true gap), 0-5 mm search, new step size."""
-    base = dict(free_entry_mm=25.0)
+    """v2 grid: free_entry_mm=28 (> max true gap 22.5 mm + live axial margin, < ~34 mm full insertion).
+
+    Under the 240-step budget (~25-35 steps approach + ~205 steps search), covering a 5 mm disk
+    (area ~78.5 mm^2) creates a genuine pitch-vs-coverage tradeoff (steps ~ pi*R^2 / (pitch*v_lat)):
+    we include both fine-pitch (<0.50 mm, matches 0.50 mm clearance) and faster-sweep (0.60-0.85 mm)
+    candidates so `train` -> `dev` picks the empirical optimum fairly.
+    """
+    base = dict(free_entry_mm=28.0)
     grid = [
-        dict(),  # SpiralCfg defaults (v1 tuned spiral speed / radius) with v2 free-entry guard
+        dict(),  # SpiralCfg defaults (v1 tuned) with v2 free-entry guard
+        dict(u_approach_mm=1.60, pitch_mm=0.45, v_lat_mm=0.90, r_max_mm=5.5),
+        dict(u_approach_mm=1.60, pitch_mm=0.50, v_lat_mm=0.80, r_max_mm=5.5),
+        dict(u_approach_mm=1.60, pitch_mm=0.50, v_lat_mm=1.00, r_max_mm=5.5),
         dict(u_approach_mm=1.60, pitch_mm=0.60, v_lat_mm=0.80, r_max_mm=5.5),
         dict(u_approach_mm=1.60, pitch_mm=0.70, v_lat_mm=0.90, r_max_mm=5.5),
         dict(u_approach_mm=1.60, pitch_mm=0.80, v_lat_mm=1.00, r_max_mm=5.5),
         dict(u_approach_mm=1.60, pitch_mm=0.60, v_lat_mm=0.60, r_max_mm=5.0),
         dict(u_approach_mm=1.60, pitch_mm=0.70, v_lat_mm=0.80, r_max_mm=6.0, u_preload_mm=0.85),
-        dict(u_approach_mm=1.30, pitch_mm=0.50, v_lat_mm=0.70, r_max_mm=5.5, u_preload_mm=0.80),
         dict(u_approach_mm=1.60, pitch_mm=0.80, v_lat_mm=1.00, r_max_mm=6.0, drop_thresh_mm=0.50),
         dict(u_approach_mm=1.60, pitch_mm=0.70, v_lat_mm=0.90, r_max_mm=5.5, enable_recovery=False),
-        dict(u_approach_mm=1.60, pitch_mm=0.90, v_lat_mm=1.00, r_max_mm=6.0, u_preload_mm=0.90),
+        dict(u_approach_mm=1.60, pitch_mm=0.85, v_lat_mm=1.00, r_max_mm=6.0, u_preload_mm=0.90),
     ]
     return [SpiralCfg(**{**base, **g}).to_dict() for g in grid]
 
@@ -240,7 +255,7 @@ def main() -> None:
     ap.add_argument("--split", default="data/split.json")
     ap.add_argument("--grasps-dir", default="data/wm_v1_src")
     ap.add_argument("--out", default="results_v2_cadfree/closed_spiral_v2_tuned.json")
-    ap.add_argument("--eps-per-grasp", type=int, default=6)
+    ap.add_argument("--eps-per-grasp", type=int, default=8)
     ap.add_argument("--steps", type=int, default=V2_STEPS)
     ap.add_argument("--top-k", type=int, default=3)
     ap.add_argument("--workers", type=int, default=10)
@@ -285,9 +300,10 @@ def main() -> None:
     for sp in ("train", "dev"):
         eps_by_split[sp] = {}
         grasp_by_split[sp] = {}
-        for g in splits_grasps[sp]:
+        for g_idx, g in enumerate(splits_grasps[sp]):
             eps_by_split[sp][g["gid"]] = [
-                eps_sampler.sample_np(0, rng, quad_id=k % 4).tolist() for k in range(int(args.eps_per_grasp))
+                eps_sampler.sample_np(0, rng, quad_id=(g_idx * int(args.eps_per_grasp) + k) % 4).tolist()
+                for k in range(int(args.eps_per_grasp))
             ]
             grasp_by_split[sp][g["gid"]] = sample_fixed_grasp(rng)
 
@@ -318,6 +334,7 @@ def main() -> None:
     best = top_k[0]
     payload = {
         "protocol": "dreamin_v2_cadfree",
+        "complete": True,
         "eps_sampler": eps_sampler.describe(),
         "steps": int(args.steps),
         "best_cfg": best["cfg"],

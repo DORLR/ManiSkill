@@ -71,10 +71,11 @@ def _fork_cuda_devices(dev: torch.device) -> list[int]:
 
 
 def workspace_mask_np(x: np.ndarray, pin_mm: np.ndarray) -> np.ndarray:
-    """Reject fell-off-table contact_v0 outliers (strictly workspace box + 2mm margin; zero wall info)."""
+    """Reject fell-off-table outliers for the neural contact WM (v2 lateral BOX 14 + 2 mm margin; fr >= -12 mm
+    keeps near-contact & contact transitions while far free space fr < -FREE_SPACE_GATE_MM uses the linear gate)."""
     fr = x[:, 0] + pin_mm
     lat = np.linalg.norm(x[:, 1:3], axis=-1)
-    return (lat <= 12.0) & (fr >= -12.0) & (x[:, 0] <= 5.0) & np.all(np.isfinite(x), axis=-1) & np.isfinite(pin_mm)
+    return (lat <= 16.0) & (fr >= -12.0) & (x[:, 0] <= 5.0) & np.all(np.isfinite(x), axis=-1) & np.isfinite(pin_mm)
 
 
 def build_symlog_bins(
@@ -159,14 +160,18 @@ def fit_free_space_anchor(
     dx: np.ndarray,
     u_phys: np.ndarray = U_PHYS,
     v_phys: np.ndarray = V_PHYS,
-    ridge: float = 1e-2,
+    ridge: float = 1e-3,
     pin_mm: np.ndarray | None = None,
-    min_rows: int = 1000,
+    min_rows: int = 200,
+    block_diag_if_unexcited: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Fit linear free-space anchor (A_lin, B_lin) on non-test data (reward r_pred + v2 free-space WM gate).
 
-    v2: when `pin_mm` is given, the fit uses ONLY contact-free transitions whose current AND next tip
-    positions are more than `FREE_SPACE_GATE_MM` / 1 mm in front of the board.
+    v2:
+      - When `pin_mm` is given, fits ONLY contact-free rows (`fr_cur < -FREE_SPACE_GATE_MM` and `fr_nxt < -1.0`).
+      - Uses scale-invariant standardized ridge (`ridge * N` in z-scored feature units).
+      - When rotation inputs are unexcited (`std < 0.008 mm`, e.g. offline v1 data), decouples translation and
+        rotation into independent 3x3 blocks so tiny rotation noise cannot create spurious cross-coupling.
     """
     if hist_x.ndim != 3 or hist_x.shape[0] < 1 or hist_x.shape[1] < 2 or hist_x.shape[2] != 6:
         raise ValueError(f"fit_free_space_anchor expects hist_x=(N>=1, T>=2, 6), got {hist_x.shape}")
@@ -185,10 +190,27 @@ def fit_free_space_anchor(
     x = hist_x[:, -1]
     u = np.clip(cmd - x, -u_phys, u_phys).astype(np.float64)
     v = np.clip(hist_x[:, -1] - hist_x[:, -2], -v_phys, v_phys).astype(np.float64)
-    X = np.concatenate([u, v], axis=1)  # (N, 12)
     Y = dx.astype(np.float64)
-    XtX = X.T @ X + ridge * np.eye(12, dtype=np.float64)
-    W = np.linalg.solve(XtX, X.T @ Y)  # (12, 6)
+    N = float(len(Y))
+    reg_eff = max(float(ridge) * N, 1e-2)
+
+    def _fit_std(X_sub: np.ndarray, Y_sub: np.ndarray) -> np.ndarray:
+        sc = np.maximum(X_sub.std(axis=0), 1e-3)
+        Xs = X_sub / sc
+        Ws = np.linalg.solve(Xs.T @ Xs + reg_eff * np.eye(X_sub.shape[1], dtype=np.float64), Xs.T @ Y_sub)
+        return Ws / sc[:, None]
+
+    rot_unexcited = bool(u[:, 3:].std(axis=0).min() < 0.008 or v[:, 3:].std(axis=0).min() < 0.008)
+    if block_diag_if_unexcited and rot_unexcited:
+        A_lin = np.zeros((6, 6), dtype=np.float32)
+        B_lin = np.zeros((6, 6), dtype=np.float32)
+        Wt = _fit_std(np.concatenate([u[:, :3], v[:, :3]], axis=1), Y[:, :3])
+        Wr = _fit_std(np.concatenate([u[:, 3:], v[:, 3:]], axis=1), Y[:, 3:])
+        A_lin[:3, :3], B_lin[:3, :3] = Wt[:3, :].T.astype(np.float32), Wt[3:, :].T.astype(np.float32)
+        A_lin[3:, 3:], B_lin[3:, 3:] = Wr[:3, :].T.astype(np.float32), Wr[3:, :].T.astype(np.float32)
+        return A_lin, B_lin
+
+    W = _fit_std(np.concatenate([u, v], axis=1), Y)  # (12, 6)
     A_lin = W[:6, :].T.astype(np.float32)  # (6, 6)
     B_lin = W[6:, :].T.astype(np.float32)  # (6, 6)
     return A_lin, B_lin
@@ -391,6 +413,16 @@ class CatARWorldModelEnsemble(nn.Module):
         self.mu.copy_(feat.mean(dim=0))
         sd = feat.std(dim=0)
         self.sd.copy_(torch.where(sd < 1e-2, torch.ones_like(sd), sd))
+
+    @torch.no_grad()
+    def update_free_space_anchor(self, A_lin: np.ndarray, B_lin: np.ndarray) -> None:
+        """Update free-space linear anchor buffers in-place (keeps device/dtype and state_dict synchronized)."""
+        A_t = torch.as_tensor(A_lin, dtype=self.A_lin.dtype, device=self.A_lin.device)
+        B_t = torch.as_tensor(B_lin, dtype=self.B_lin.dtype, device=self.B_lin.device)
+        if A_t.shape != (6, 6) or B_t.shape != (6, 6) or not (bool(torch.isfinite(A_t).all()) and bool(torch.isfinite(B_t).all())):
+            raise ValueError(f"Invalid (A_lin, B_lin) shapes/values: {tuple(A_t.shape)}, {tuple(B_t.shape)}")
+        self.A_lin.copy_(A_t)
+        self.B_lin.copy_(B_t)
 
     def _norm_feat(
         self,
@@ -1063,7 +1095,8 @@ def run_gate0_diagnostics(
     """Run all closed-loop Gate-0 verification checks (strictly ZERO test peeking, RNG-isolated!).
 
     1. Open-loop multi-step error (E_1, E_8, E_16, E_32) & u_g compliance RMSE on held-out `train`-internal trajectories.
-    2. Realistic standoff radial sweep (r in {0.0..2.5}mm), 5-deg tilted slam (r=2.0mm), and 30-step lateral scrub.
+    2. Realistic standoff radial sweep (r in {0.0..5.0}mm), v2 far/fast standoff sweep (gap=15mm, +1.2mm/step,
+       exercising the free-space gate -> neural WM handoff), 5-deg tilted slam (r=2.0mm), and 30-step lateral scrub.
     2b. Held-out `train`-internal VAL faceplate drop-in recall vs solid-steel stop rate (`val_dropin_canary`).
     3. Closed-loop policy ghosting, clean-strict, & tilt telemetry strictly on `train`-only start states.
     """
@@ -1187,9 +1220,11 @@ def _run_gate0_impl(
     ang_w = angles[None, :].expand(G, A).reshape(-1)
     B_w = G * A
 
-    def _run_standoff_push(lat_mm: float, tilt_deg: float = 0.0, n_steps: int = 55) -> dict:
+    def _run_standoff_push(
+        lat_mm: float, tilt_deg: float = 0.0, n_steps: int = 55, gap_mm: float = 4.0, step_mm: float = 0.5
+    ) -> dict:
         x0 = torch.zeros((B_w, 6), dtype=torch.float32, device=dev)
-        x0[:, 0] = -pn_w - 4.0  # Realistic 4.0 mm standoff approach
+        x0[:, 0] = -pn_w - float(gap_mm)  # Standoff approach in front of faceplate
         x0[:, 1] = float(lat_mm) * torch.cos(ang_w)
         x0[:, 2] = float(lat_mm) * torch.sin(ang_w)
         if tilt_deg > 0.0:
@@ -1205,7 +1240,7 @@ def _run_gate0_impl(
         for _ in range(n_steps):
             x_cur = hx[:, -1]
             nc = cmd.clone()
-            nc[:, 0] = cmd[:, 0] + 0.5
+            nc[:, 0] = cmd[:, 0] + float(step_mm)
             lead = nc - x_cur
             nl = torch.linalg.norm(lead, dim=-1, keepdim=True).clamp(min=1e-8)
             cmd = x_cur + lead * torch.clamp(float(U_CAP) / nl, max=1.0)
@@ -1228,7 +1263,12 @@ def _run_gate0_impl(
         }
 
     radial_standoff = {
-        f"r_{r:.1f}mm": _run_standoff_push(r, 0.0, 55) for r in [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0]
+        f"r_{r:.1f}mm": _run_standoff_push(r, 0.0, 55, gap_mm=4.0, step_mm=0.5)
+        for r in [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0]
+    }
+    v2_fast_standoff = {
+        f"r_{r:.1f}mm": _run_standoff_push(r, 0.0, 70, gap_mm=15.0, step_mm=1.2)
+        for r in [0.0, 2.0, 4.0, 5.0]
     }
     tilted_slam_5deg = _run_standoff_push(2.0, 5.0, 55)
 
@@ -1413,6 +1453,7 @@ def _run_gate0_impl(
     return {
         "open_loop": open_loop,
         "radial_standoff": radial_standoff,
+        "v2_fast_standoff": v2_fast_standoff,
         "tilted_slam_5deg": tilted_slam_5deg,
         "face_scrub_2mm": face_scrub_2mm,
         "val_dropin_canary": val_dropin_canary,

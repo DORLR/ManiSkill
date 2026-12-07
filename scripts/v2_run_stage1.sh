@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # DreamIn v2 Stage 1 (seed 0 only) orchestrator: train -> dev sweep -> dev selection -> locked final eval.
 # Prerequisites (run manually first, results checked by a human): results_v2_cadfree/T_hp_nominal.json,
-# smoke test, diag-only perception check.
+# smoke test, dev-only perception check.
 # Outputs only under runs_v2_cadfree/ results_v2_cadfree/ logs_v2/ (v1 runs/ results/ are never touched).
 set -euo pipefail
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
@@ -24,16 +24,27 @@ trap cleanup INT TERM
 
 [[ -f "$RES/T_hp_nominal.json" ]] || { echo "[MASTER] missing $RES/T_hp_nominal.json (run v2_calib_grasp.py first)"; exit 1; }
 
+is_done() {
+    local done_f="$1"
+    [[ -s "$done_f" ]] || return 1
+    if [[ "$done_f" == *.json ]]; then
+        "$PY" -c 'import json, sys; d = json.load(open(sys.argv[1])); assert d.get("complete") is True' "$done_f" 2>/dev/null || return 1
+    fi
+    return 0
+}
+
 FAIL=0
 run_step() {  # run_step <name> <done-file> <cmd...>
     local name="$1" done_f="$2"; shift 2
-    if [[ -s "$done_f" ]]; then echo -e "$(date +%F_%T)\t$name\tSKIP(done)" >> "$STATUS"; return 0; fi
+    if is_done "$done_f"; then echo -e "$(date +%F_%T)\t$name\tSKIP(done)" >> "$STATUS"; return 0; fi
     echo -e "$(date +%F_%T)\t$name\tSTART" >> "$STATUS"
-    local t0=$SECONDS
+    local t0=$SECONDS rc=0
     if "$@" > "logs_v2/$name.log" 2>&1 9>&-; then
         echo -e "$(date +%F_%T)\t$name\tOK\t$((SECONDS - t0))s" >> "$STATUS"
     else
-        echo -e "$(date +%F_%T)\t$name\tFAIL($?)\t$((SECONDS - t0))s" >> "$STATUS"; return 1
+        rc=$?
+        echo -e "$(date +%F_%T)\t$name\tFAIL($rc)\t$((SECONDS - t0))s" >> "$STATUS"
+        return "$rc"
     fi
 }
 
@@ -65,18 +76,19 @@ for v in cont_mse_s0 cat_ar_mp03_s0 cat_ar_mp15_s0; do
         CTRL+=(--ctrl "$v@r$(printf %02d $r)=$RUNS/$v/ckpt_r$r.pt")
     done
 done
-run_step dev_sweep "$RES/dev_sweep.json" "$PY" scripts/v2_eval_cadfree.py --suites dev dev_inj --workers 12 --out "$RES/dev_sweep.json" "${CTRL[@]}"
+run_step dev_sweep "$RES/dev_sweep.json" "$PY" scripts/v2_eval_cadfree.py --suites dev dev_inj --seed 20261208 --workers 12 --out "$RES/dev_sweep.json" "${CTRL[@]}"
 run_step dev_select "$RES/selected_v2_dev.json" "$PY" scripts/v2_select_dev.py --dev-json "$RES/dev_sweep.json" --out "$RES/selected_v2_dev.json"
 
-# ---------------- Phase D: locked final evaluation ----------------
+# ---------------- Phase D: locked final evaluation (fresh pre-registered v2 seed 20261208) ----------------
 mapfile -t FINAL_CTRL < <("$PY" - "$RES/selected_v2_dev.json" <<'EOF'
 import json, sys
 d = json.load(open(sys.argv[1]))
-assert d["selection_split"] == "dev"
+assert d.get("complete") is True and d.get("selection_split") == "dev"
 for var, s in sorted(d["selected"].items()):
     print("--ctrl"); print(f"{var}={s['spec']}")
 EOF
 )
-run_step final_eval "$RES/final_eval.json" "$PY" scripts/v2_eval_cadfree.py --allow-test \
+[[ ${#FINAL_CTRL[@]} -gt 0 ]] || { echo "[MASTER] failed to parse selected controllers from $RES/selected_v2_dev.json"; exit 1; }
+run_step final_eval "$RES/final_eval.json" "$PY" scripts/v2_eval_cadfree.py --allow-test --seed 20261208 \
     --suites test test_inj unseen_f unseen_g --workers 12 --out "$RES/final_eval.json" "${FINAL_CTRL[@]}"
 echo "[MASTER] Stage 1 complete"

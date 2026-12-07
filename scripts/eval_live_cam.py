@@ -92,7 +92,9 @@ def _atomic_write_json(obj: dict, path: Path) -> None:
         raise
 
 
-def load_controller(spec: str, device: torch.device, allow_gen_cuda: bool = False) -> tuple[str, object, str]:
+def load_controller(
+    spec: str, device: torch.device, allow_gen_cuda: bool = False, allow_v2: bool = False
+) -> tuple[str, object, str]:
     """Load controller from `name=spec` string (`weights_only=True`, zero critic loaded)."""
     if "=" in spec:
         name, target = spec.split("=", 1)
@@ -121,6 +123,11 @@ def load_controller(spec: str, device: torch.device, allow_gen_cuda: bool = Fals
     ck = torch.load(ck_p, map_location="cpu", weights_only=True)
     if "policy" not in ck:
         raise KeyError(f"Checkpoint {ck_p} missing 'policy' state_dict")
+    if (not allow_v2) and ck.get("protocol") == "dreamin_v2_cadfree":
+        raise ValueError(
+            f"Refusing to load DreamIn v2 checkpoint {ck_p} inside v1 eval_live_cam.py "
+            "(v1 uses per-port pin_length rotation lever; use scripts/v2_eval_cadfree.py)"
+        )
     ptype = str(ck.get("policy_type", "")).lower()
     sd = ck["policy"]
     if ptype in ("dm", "fm"):

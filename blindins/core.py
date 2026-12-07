@@ -31,7 +31,8 @@ BOX = np.array([55.0, 14.0, 14.0, 3.0, 3.0, 3.0], np.float32)       # mm box aro
 U_CAP = 2.0
 NOISE_STD = 0.1
 OBS_DIM = HIST * 18
-TILT_MM_PER_PIN = math.radians(4.0)  # 4 deg as rotvec, times rotation lever -> mm
+TILT_RAD_4DEG = math.radians(4.0)  # 4 deg tilt limit in radians (times ROT_LEVER_MM -> mm)
+TILT_MM_PER_PIN = TILT_RAD_4DEG    # Back-compat alias
 
 U_PHYS = np.array([3.0, 3.0, 3.0, 0.5, 0.5, 0.5], np.float32)  # mm, physical lead support
 V_PHYS = np.array([2.0, 2.0, 2.0, 0.3, 0.3, 0.3], np.float32)  # mm per step, move support
@@ -45,12 +46,12 @@ for _const_arr in (ACT_SCALE, BOX, U_PHYS, V_PHYS):
 V2_STEPS = 240                    # Blind control horizon (training == evaluation)
 ROT_LEVER_MM = 17.0               # Fixed port-agnostic rotation lever (rotvec x 17 mm), ZERO per-port CAD
 L_HOVER_NOM_MM = 20.0             # Constant pin-length envelope used for 0-CAD hover (>= longest pin)
-HOVER_GAP_MM = 15.0               # Hover gap beyond L_HOVER_NOM_MM -> true tip gap = 35 - L in [15, 21] mm
+HOVER_GAP_MM = 15.0               # Hover gap beyond L_HOVER_NOM_MM -> true tip gap = 35 - L + eps0 in [13.5, 22.5] mm
 APPROACH_GAP_MM = 25.0            # Pre-hover approach waypoint gap (must exceed HOVER_GAP_MM)
 XG0_AXIAL_MM = -(L_HOVER_NOM_MM + HOVER_GAP_MM)  # Policy-frame start axial coordinate (-35 mm)
 EPS_LAT_RADIUS_MM = 5.0           # Training lateral offset disk radius (area-uniform, 4-quadrant balanced)
-EPS_AX_MM = 1.0                   # Training axial offset half-range (uniform)
-EPS_ROT_MM = 0.75                 # Training rotation offset half-range per axis at ROT_LEVER (~2.5 deg)
+EPS_AX_MM = 1.5                   # Training axial offset half-range (covers +-1 mm grasp jitter + camera plane noise)
+EPS_ROT_MM = 0.75                 # Training rotation offset 3D-norm max at ROT_LEVER (~2.53 deg; covers real max ~2.3 deg)
 FREE_SPACE_GATE_MM = 4.0          # face_rel < -gate => contact-free; WM uses linear free-space kinematics
 # Fixed, repeatable grasp (environment's narrow-pitch band center + fixed grasp position) + small jitter
 FIXED_GRASP_PITCH_DEG = -35.0

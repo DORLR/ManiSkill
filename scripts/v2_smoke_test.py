@@ -12,6 +12,7 @@ import argparse
 import json
 import math
 import multiprocessing as mp
+import os
 import sys
 import time
 from pathlib import Path
@@ -24,7 +25,7 @@ sys.path.insert(0, str(CODE_ROOT))
 
 from blindins.analysis_common import load_locked_split, parse_gid  # noqa: E402
 from blindins.core import ACT_SCALE, BOX, HIST, ROT_LEVER_MM, U_CAP, V2_STEPS, XG0_AXIAL_MM, clone_state_dict  # noqa: E402
-from blindins.v2_sim import place_with_offset_v2, sample_fixed_grasp  # noqa: E402
+from blindins.v2_sim import DiskErrorSampler, is_place_ok, place_with_offset_v2, sample_fixed_grasp, setup_standoff_v2  # noqa: E402
 
 _W: dict = {"ready": False}
 
@@ -56,10 +57,8 @@ def _job(job: tuple) -> list[dict]:
     from mani_skill.envs.tasks.tabletop.wminsertion_v2.ports import get_port_spec
     from blindins.cam_goal import local_dls_ik
     from blindins.closed_loop_spiral import ClosedLoopSpiralController, SpiralCfg, StraightPushController
-    from wm.collect.explore import Explorer
     from wm.data.outcome import diagnosis
     from wm.data.recorder import _truth_rel
-    from wm.env.expert import Expert
     from wm.env.robot import Robot
     from wm.sim.geometry import pose_from_state, port_axes, relative_state
 
@@ -67,20 +66,17 @@ def _job(job: tuple) -> list[dict]:
     out = []
     try:
         robot.reset(int(g["episode_seed"]), float(grasp[0]), float(grasp[1]))
-        expert = Expert(robot)
-        if not (expert.to_safe_from_spawn() and expert.run("insert", lambda *a: None, seed_offset=0).get("completed")):
-            return [{"grasp": g["grasp"], "error": "ref_insert_fail"}]
-        H_star = robot.hand_pose()
-        R = port_axes(np.asarray(g["axis"], dtype=np.float64))
+        axis = np.asarray(g["axis"], dtype=np.float64)
+        H_star, ex, st_reason = setup_standoff_v2(robot, axis)
+        if H_star is None or ex is None:
+            return [{"grasp": g["grasp"], "error": st_reason}]
+        R = port_axes(axis)
         L_mm = float(get_port_spec(g["port"]).pin_length_m) * 1000.0
         scale = np.r_[np.full(3, 1000.0), np.full(3, float(ROT_LEVER_MM))]
-        ex = Explorer(robot, H_star, np.asarray(g["axis"], dtype=np.float64))
-        if not ex.remember_standoff():
-            return [{"grasp": g["grasp"], "error": "standoff_fail"}]
         st0 = clone_state_dict(robot.env.unwrapped.get_state_dict())
         ctrls = {
             "straight_push": StraightPushController(),
-            "spiral_v2_default": ClosedLoopSpiralController(SpiralCfg(free_entry_mm=25.0)),
+            "spiral_v2_default": ClosedLoopSpiralController(SpiralCfg(free_entry_mm=28.0)),
             "random": _RandomCtrl(seed),
         }
         for eps_raw in eps_list:
@@ -90,7 +86,7 @@ def _job(job: tuple) -> list[dict]:
             t0 = time.time()
             stage, gap = place_with_offset_v2(robot, ex, H_star, eps, L_mm, st_standoff=st0)
             rec = {"grasp": g["grasp"], "port": g["port"], "eps": np.round(eps, 3).tolist(), "stage": stage, "true_gap_mm": round(gap, 2), "place_s": round(time.time() - t0, 1)}
-            if stage != "ok":
+            if not is_place_ok(stage):
                 out.append(rec)
                 continue
             x0 = relative_state(robot.hand_pose(), H_star, R) * scale
@@ -180,19 +176,22 @@ def main() -> None:
     per = max(1, args.n_grasps // 4)
     chosen = [it for p in sorted(by_port) for it in by_port[p][:per]]
     rng = np.random.default_rng(args.seed)
+    eps_s = DiskErrorSampler()
     jobs = []
     for i, g in enumerate(chosen):
         eps_list = []
         for r in (0.0, 3.0, 5.0):
+            base_e = eps_s.sample_np(0, rng)
             th = float(rng.uniform(0, 2 * math.pi))
-            eps_list.append([float(rng.uniform(-1, 1)), r * math.cos(th), r * math.sin(th), *rng.uniform(-0.75, 0.75, 3).tolist()])
+            base_e[1], base_e[2] = r * math.cos(th), r * math.sin(th)
+            eps_list.append(base_e.tolist())
         jobs.append((g, sample_fixed_grasp(rng), eps_list, int(args.steps), int(args.seed) + i))
     t0 = time.time()
     recs = []
     with mp.get_context("spawn").Pool(min(args.workers, len(jobs))) as pool:
         for r in pool.imap_unordered(_job, jobs):
             recs.extend(r)
-    summ = {"n": len(recs), "place_ok": sum(1 for r in recs if r.get("stage") == "ok"), "errors": [r for r in recs if "error" in r]}
+    summ = {"n": len(recs), "place_ok": sum(1 for r in recs if is_place_ok(str(r.get("stage", "")))), "errors": [r for r in recs if "error" in r]}
     for c in ("straight_push", "spiral_v2_default", "random"):
         rs = [r["ctrl"][c] for r in recs if "ctrl" in r]
         if rs:
@@ -205,7 +204,9 @@ def main() -> None:
     summ["elapsed_s"] = round(time.time() - t0, 1)
     out = CODE_ROOT / args.out
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"summary": summ, "records": recs}, indent=1), encoding="utf-8")
+    tmp = out.with_name(f"{out.stem}.{os.getpid()}.tmp{out.suffix}")
+    tmp.write_text(json.dumps({"summary": summ, "records": recs}, indent=1), encoding="utf-8")
+    os.replace(tmp, out)
     print(json.dumps(summ, indent=1), flush=True)
     for r in recs:
         print(r.get("grasp"), r.get("eps", [None])[1:3] if r.get("eps") else None, r.get("stage"), r.get("true_gap_mm"), r.get("xg0_err_mm"),

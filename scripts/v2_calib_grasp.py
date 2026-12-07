@@ -39,7 +39,7 @@ from blindins.core import (  # noqa: E402
 _W: dict = {"ready": False}
 
 
-def _setup(unseen: bool) -> None:
+def _setup() -> None:
     if _W.get("ready"):
         return
     sys.path.insert(0, str(CODE_ROOT / "third_party/ManiSkill/world_model/src"))
@@ -49,10 +49,10 @@ def _setup(unseen: bool) -> None:
     from blindins.wm_glue import state_only_robot
 
     state_only_robot()
-    if unseen:
-        from blindins.unseen_shapes import register_unseen_4pin_shapes
+    # Register unseen shapes in every worker (pool workers are reused across port jobs)
+    from blindins.unseen_shapes import register_unseen_4pin_shapes
 
-        register_unseen_4pin_shapes()
+    register_unseen_4pin_shapes()
     _W["ready"] = True
 
 
@@ -67,7 +67,7 @@ def _pose_T(pose) -> np.ndarray:
 def _job(job: tuple) -> list[dict]:
     """job = (port, [(tag, seed, pitch_deg, grasp_pos_m), ...]) -> list of records with `T_hp`."""
     port, items = job
-    _setup(unseen=not (len(port) == 1 and port in "ABCD"))
+    _setup()
     from wm.env.robot import Robot
 
     robot = Robot(port)

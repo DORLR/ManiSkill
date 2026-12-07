@@ -165,6 +165,16 @@ class ContMSEWorldModelEnsemble(nn.Module):
         sd = feat.std(dim=0)
         self.sd.copy_(torch.where(sd < 1e-2, torch.ones_like(sd), sd))
 
+    @torch.no_grad()
+    def update_free_space_anchor(self, A_lin: np.ndarray, B_lin: np.ndarray) -> None:
+        """Update free-space linear anchor buffers in-place (keeps device/dtype and state_dict synchronized)."""
+        A_t = torch.as_tensor(A_lin, dtype=self.A_lin.dtype, device=self.A_lin.device)
+        B_t = torch.as_tensor(B_lin, dtype=self.B_lin.dtype, device=self.B_lin.device)
+        if A_t.shape != (6, 6) or B_t.shape != (6, 6) or not (bool(torch.isfinite(A_t).all()) and bool(torch.isfinite(B_t).all())):
+            raise ValueError(f"Invalid (A_lin, B_lin) shapes/values: {tuple(A_t.shape)}, {tuple(B_t.shape)}")
+        self.A_lin.copy_(A_t)
+        self.B_lin.copy_(B_t)
+
     def _norm_feat(
         self,
         hist_x: torch.Tensor,
