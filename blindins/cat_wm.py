@@ -924,7 +924,7 @@ class TransitionBank:
             fr = x_cur[:, 0] + self.pin[: self.size]
             lat = torch.linalg.norm(x_cur[:, 1:3], dim=-1)
         if build_quads:
-            near = (fr.abs() < 1.5) & (lat < 4.5)
+            near = (fr.abs() < 1.5) & (lat < 5.8)
             self.quad_idx = []
             for sy in (1, -1):
                 for sz in (1, -1):
@@ -940,7 +940,7 @@ class TransitionBank:
             # Excludes inner hole region (lat < 1.3mm) so slipped online stops NEVER erode clean r<0.5mm hole entry!
             # ZERO predicate on target `dx` -> mathematically 0 Bayes odds distortion on P(dx | X).
             u0 = self.cmd[: self.size, 0] - x_cur[:, 0]
-            face_outer = (fr.abs() < 1.5) & (u0 > 0.15) & (lat >= 1.3) & (lat < 4.5)
+            face_outer = (fr.abs() < 1.5) & (u0 > 0.15) & (lat >= 1.3) & (lat < 5.8)
             self.face_strata_idx = []
             for sy in (1, -1):
                 for sz in (1, -1):

@@ -1423,8 +1423,9 @@ def main() -> None:
 
     # Fit exact v2 6-DoF free-space anchor on ALL contact-free rows (including fr < -12 far free air!)
     fr_all = z["x"][:, 0] + z["pin_mm"]
-    free_fit_mask = (~is_test) & (~val_mask) & (fr_all < -float(FREE_SPACE_GATE_MM)) & np.all(np.isfinite(z["x"]), axis=-1)
-    free_val_mask = (~is_test) & val_mask & (fr_all < -float(FREE_SPACE_GATE_MM)) & np.all(np.isfinite(z["x"]), axis=-1)
+    finite_fs = np.all(np.isfinite(z["x"]), axis=-1) & np.all(np.isfinite(z["xc"]), axis=-1) & np.isfinite(z["pin_mm"])
+    free_fit_mask = (~is_test) & (~val_mask) & (fr_all < -float(FREE_SPACE_GATE_MM)) & finite_fs
+    free_val_mask = (~is_test) & val_mask & (fr_all < -float(FREE_SPACE_GATE_MM)) & finite_fs
     hx_fs, _hxc_fs, cmd_fs, _cd_fs, pn_fs, dx_fs = extract_1step_transitions(
         z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], free_fit_mask
     )
@@ -1457,16 +1458,15 @@ def main() -> None:
         "B_diag": [round(float(v), 4) for v in np.diag(B_lin)],
     }
     print(f"[ANCHOR] v2 native free-space anchor fit: {anchor_fit_info}", flush=True)
-    # Seed online free-space ring buffer with up to 20,000 native v2 contact-free rows
-    _cap_init = 20_000
-    _idx_fs = np.flatnonzero(_free_fit)
-    if len(_idx_fs) > _cap_init:
-        _idx_fs = np.linspace(0, len(_idx_fs) - 1, _cap_init).round().astype(np.int64)
-        _idx_fs = np.flatnonzero(_free_fit)[_idx_fs]
-    free_buf_init: tuple[np.ndarray, np.ndarray, np.ndarray] = (
-        hx_fs[_idx_fs, -2:].astype(np.float32),
-        cmd_fs[_idx_fs].astype(np.float32),
-        dx_fs[_idx_fs].astype(np.float32),
+    # Permanent deterministically-shuffled 6-DoF offline anchor core (never evicted by online straight-push FIFO!)
+    _core_cap = 6_000
+    _idx_all = np.flatnonzero(_free_fit)
+    _rng_core = np.random.default_rng(20261208)
+    _perm_core = _rng_core.permutation(_idx_all)[: min(_core_cap, len(_idx_all))]
+    free_core_offline: tuple[np.ndarray, np.ndarray, np.ndarray] = (
+        hx_fs[_perm_core, -2:].astype(np.float32),
+        cmd_fs[_perm_core].astype(np.float32),
+        dx_fs[_perm_core].astype(np.float32),
     )
 
     eps_sampler = DiskErrorSampler(device=device)
@@ -1556,7 +1556,8 @@ def main() -> None:
         eval_start = sampler.sample(256, randomize_u_cap=False, fixed_u_cap=U_CAP)
 
     grasp_stats = {r["gid"]: {"ok": 0, "strict": 0} for r in train_list}
-    free_buf: tuple[np.ndarray, np.ndarray, np.ndarray] | None = free_buf_init
+    # Rolling online-only contact-free FIFO ring (concatenated with permanent `free_core_offline` on each refit)
+    free_buf: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
     start_round = 0
     stats_initialized = False
     state_path = out_dir / "train_state.pt"
@@ -1968,17 +1969,23 @@ def main() -> None:
                         online_free_rmse = [
                             round(float(v), 4) for v in np.sqrt(((fdx_o - fl_o) ** 2).mean(axis=0))
                         ]
+                        cap_fb = 14_000
                         if free_buf is None:
-                            free_buf = (fhx_o, fcmd_o, fdx_o)
+                            free_buf = (fhx_o[-cap_fb:], fcmd_o[-cap_fb:], fdx_o[-cap_fb:])
                         else:
-                            cap_fb = 20_000
                             free_buf = (
                                 np.concatenate([free_buf[0], fhx_o], axis=0)[-cap_fb:],
                                 np.concatenate([free_buf[1], fcmd_o], axis=0)[-cap_fb:],
                                 np.concatenate([free_buf[2], fdx_o], axis=0)[-cap_fb:],
                             )
-                        if len(free_buf[2]) >= 200:
-                            A_lin, B_lin = fit_free_space_anchor(free_buf[0], free_buf[1], free_buf[2], pin_mm=None)
+                        if bool(args.init_wm):
+                            fit_hx, fit_cmd, fit_dx = free_buf
+                        else:
+                            fit_hx = np.concatenate([free_core_offline[0], free_buf[0]], axis=0)
+                            fit_cmd = np.concatenate([free_core_offline[1], free_buf[1]], axis=0)
+                            fit_dx = np.concatenate([free_core_offline[2], free_buf[2]], axis=0)
+                        if len(fit_dx) >= 200:
+                            A_lin, B_lin = fit_free_space_anchor(fit_hx, fit_cmd, fit_dx, pin_mm=None)
                             wm.update_free_space_anchor(A_lin, B_lin)
                     if online_bank.size > 0:
                         online_bank.refresh_epistemic_priorities(wm, latest_round=r_idx + 1)

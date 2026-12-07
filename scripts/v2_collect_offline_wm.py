@@ -9,14 +9,14 @@ Collects native v2 transitions strictly on the 32 `train` grasps in `data/split.
   - Five complementary policy-free physical exploration primitives per grasp (default 40 trajs x 120 steps):
       1. `far_push`   (25%): v2 far standoff (-35 mm policy frame, 0-5.5 mm lat, 3D-ball rot) fast push into
          faceplate / hole at 0.8-1.2 mm/step (high-speed impact + steel wall blocking + direct entry).
-      2. `face_sweep` (30%): 0.5-6.0 mm lateral faceplate contact + outward spiral / arc / back-and-forth sweeps
-         at 0.3-1.0 mm/step lateral with 0.5-1.6 mm axial preload (dense 0-6 mm friction & drop-in positives).
-      3. `hole_entry` (20%): 0-2.0 mm near-hole approach + gentle lateral/rotational search (dense slot-wall
-         engagement & deep-insertion positives across all 4 ports A-D).
+      2. `face_sweep` (30%): 0.5-6.0 mm lateral faceplate contact + outward Archimedes spiral sweeps
+         at 0.4-1.0 mm/step lateral with 0.5-1.6 mm axial preload (dense 0-6 mm friction & drop-in positives).
+      3. `hole_entry` (20%): 0-2.0 mm near-hole approach + gentle spiral search & g-frame upright hold
+         (dense slot-wall engagement & deep-insertion positives across all 4 ports A-D).
       4. `rot_jam`    (15%): full 3-axis rotational excitation at `ACT_SCALE[3:6]` (tilted impact, twist, backoff)
          across 0-5.5 mm lateral radius.
-      5. `free_air`   (10%): pure contact-free 6-DoF random excitation in `fr in [-22, -5]` mm at full v2 speed
-         for well-conditioned 6-DoF `(A_lin, B_lin)` free-space anchor fitting.
+      5. `free_air`   (10%): pure contact-free 6-DoF random excitation bounded inside `fr in [-23.0, -6.5]` mm
+         (training-only axial bounce-box) at full v2 speed for well-conditioned 6-DoF `(A_lin, B_lin)` fitting.
 
 Outputs (atomic writes):
   - `data_v2/v2_train_states.npz` with `protocol="dreamin_v2_cadfree"`, `rot_lever_mm=17.0`, native `x, xc, dx,
@@ -64,7 +64,6 @@ from blindins.v2_sim import (  # noqa: E402
     place_with_offset_v2,
     sample_fixed_grasp,
     setup_standoff_v2,
-    v2_true_gap_mm,
 )
 
 PORT_TO_ID = {"A": 0, "B": 1, "C": 2, "D": 3}
@@ -193,12 +192,12 @@ def _collect_grasp_worker(job: tuple) -> dict:
         robot = _W["robot"]
 
         blocks = max(1, min(int(n_jitter_blocks), int(n_trajs)))
-        # Split trajectories across `blocks` independent fixed-grasp jitter draws
-        per_block = [len(modes[b::blocks]) for b in range(blocks)]
+        # Split interleaved modes across `blocks` independent fixed-grasp jitter draws so EVERY block sees all 5 modes
+        mode_seen: dict[str, int] = {}
         t_cursor = 0
         for b_idx in range(blocks):
-            b_count = per_block[b_idx]
-            if b_count == 0:
+            block_modes = modes[b_idx::blocks]
+            if not block_modes:
                 continue
             pitch_v2, pos_v2 = sample_fixed_grasp(rng)
             robot.reset(int(grasp_rec["episode_seed"]), pitch_v2, pos_v2)
@@ -208,9 +207,12 @@ def _collect_grasp_worker(job: tuple) -> dict:
             st_standoff = clone_state_dict(robot.env.unwrapped.get_state_dict())
             cond_vec = grasp_cond(port_id, pitch_v2, pos_v2)
 
-            for local_i in range(b_count):
-                mode = modes[t_cursor]
-                q_id = (gid + t_cursor) % 4
+            for mode in block_modes:
+                # Per-mode 4-quadrant counter guarantees exact 1:1:1:1 quadrant balance within EVERY mode
+                m_cnt = mode_seen.get(mode, 0)
+                mode_seen[mode] = m_cnt + 1
+                q_id = (gid + m_cnt) % 4
+                local_traj_idx = t_cursor
                 t_cursor += 1
                 u_cap_ep = float(rng.uniform(U_CAP_MIN, U_CAP_MAX))
                 th0 = (q_id + float(rng.random())) * (0.5 * math.pi)
@@ -220,9 +222,9 @@ def _collect_grasp_worker(job: tuple) -> dict:
                     # True v2 far start matching policy-frame xg0 = -35 mm, dense 0-5.5 mm disk (area-uniform)
                     r0 = 5.5 * math.sqrt(float(rng.random())) if rng.random() > 0.12 else float(rng.uniform(0.0, 0.8))
                     eps_ax = float(rng.uniform(-EPS_AX_MM, EPS_AX_MM))
-                    gap_mm = v2_true_gap_mm(L_mm, eps_ax)
-                    lat0 = np.array([-r0 * math.cos(th0), -r0 * math.sin(th0)], dtype=np.float64)
-                    rot0 = -_sample_rot_ball(rng, EPS_ROT_MM)
+                    lat0 = np.array([r0 * math.cos(th0), r0 * math.sin(th0)], dtype=np.float64)
+                    rot0 = _sample_rot_ball(rng, EPS_ROT_MM)
+                    # place_with_offset_v2 places at lateral = -eps[1:3], rot = -eps[3:6] -> +lat0, +rot0 in H* frame
                     eps_place = np.r_[eps_ax, -lat0, -rot0]
                     robot.env.unwrapped.set_state_dict(clone_state_dict(st_standoff))
                     robot.base.agent.controller.reset()
@@ -262,10 +264,10 @@ def _collect_grasp_worker(job: tuple) -> dict:
                 if stage == "ok_fallback":
                     stats["fallback"] += 1
 
-                # Execute policy-free physical exploration segments (pure FK/command state, zero hole oracle!)
+                # Execute policy-free physical exploration segments (free_air uses training-only axial bounce-box)
                 x = relative_state(robot.hand_pose(), H_star, R) * scale
                 cmd = x.copy()
-                # Anchor box around initial start pose (mimics policy frame g)
+                # g-frame origin anchor: axial 0 at seated depth, lateral & rot centered on start pose
                 g_anchor = np.r_[0.0, x[1:3], x[3:6]]
                 steps = int(steps_per_traj)
                 x_buf = np.zeros((steps + 1, 6), dtype=np.float32)
@@ -276,20 +278,21 @@ def _collect_grasp_worker(job: tuple) -> dict:
                 push_spd = float(rng.uniform(0.75, float(act_scale[0])))
                 sweep_dir = float(rng.choice([-1.0, 1.0]))
                 sweep_phi = float(rng.uniform(0.0, 2.0 * math.pi))
-                sweep_pitch = float(rng.uniform(0.45, 0.90))
-                sweep_vlat = float(rng.uniform(0.40, float(act_scale[1])))
+                sweep_pitch = float(rng.uniform(0.65, 1.15))
+                sweep_vlat = float(rng.uniform(0.45, float(act_scale[1])))
                 preload_ax = float(rng.uniform(0.50, 1.60))
                 spiral_r = 0.0
                 spiral_th = 0.0
                 contact_seen = False
+                contact_x0 = float(x[0])
                 contact_anchor = x[1:3].copy()
                 seg_left = 0
                 seg_a = np.zeros(6, dtype=np.float64)
                 ik_f = 0
 
                 for t in range(steps):
-                    fr_approx = float(x[0]) + L_mm  # used ONLY to prevent free_air from touching the board
                     if mode == "free_air":
+                        fr_approx = float(x[0]) + L_mm  # training-only axial bounce-box keeping free_air contact-free
                         if t < 15 and rng.random() < 0.35:
                             # Fast straight axial burst in free air
                             a = np.array([float(act_scale[0]), 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
@@ -326,19 +329,20 @@ def _collect_grasp_worker(job: tuple) -> dict:
                             seg_left -= 1
                             a = seg_a.copy()
                     elif mode == "face_sweep":
-                        # Blind FK contact detection (cmd leads x by >0.55 mm and x stalled) -> outward Archimedes spiral / arc
+                        # Blind FK contact detection (cmd leads x by >0.55 mm and x stalled) -> outward Archimedes spiral
                         if not contact_seen:
                             if t >= 3 and (cmd[0] - x[0]) > 0.55 and abs(x[0] - x_buf[max(0, t - 2), 0]) < 0.15:
                                 contact_seen = True
+                                contact_x0 = float(x[0])
                                 contact_anchor = x[1:3].copy()
                             a = np.array([push_spd, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
                         else:
-                            # If dropped in axially by >2.5 mm from contact, keep pushing + gentle compliance
-                            if t >= 4 and (x[0] - x_buf[max(0, t - 10), 0]) > 2.0:
+                            # If dropped in axially by >2.0 mm past recorded faceplate contact, switch to straight compliant push
+                            if (float(x[0]) - contact_x0) > 2.0:
                                 tgt_cmd = np.r_[x[0] + 1.5, x[1:3], x[3:6]]
                             else:
                                 b_sp = sweep_pitch / (2.0 * math.pi)
-                                dth = min(0.35, sweep_vlat / max(spiral_r, 0.35))
+                                dth = min(0.55, sweep_vlat / max(spiral_r, 0.35))
                                 spiral_th += dth
                                 spiral_r = b_sp * spiral_th
                                 if spiral_r > 7.5:
@@ -351,22 +355,27 @@ def _collect_grasp_worker(job: tuple) -> dict:
                                 tgt_cmd = np.r_[x[0] + preload_ax, yz_tgt, x[3:6] + rng.uniform(-0.02, 0.02, 3)]
                             a = np.clip(tgt_cmd - cmd, -act_scale, act_scale)
                     elif mode == "hole_entry":
-                        # Blind approach + gentle spiral/dither around start so pins engage & seat cleanly
+                        # Blind approach + gentle spiral around start + g-frame upright hold; switches to straight push on drop-in
                         if not contact_seen:
                             if t >= 3 and (cmd[0] - x[0]) > 0.55 and abs(x[0] - x_buf[max(0, t - 2), 0]) < 0.15:
                                 contact_seen = True
+                                contact_x0 = float(x[0])
                                 contact_anchor = x[1:3].copy()
                             a = np.array([float(rng.uniform(0.6, 1.1)), 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+                        elif (float(x[0]) - contact_x0) > 2.0:
+                            tgt_cmd = np.r_[x[0] + 1.4, x[1:3], x[3:6]]
+                            a = np.clip(tgt_cmd - cmd, -act_scale, act_scale)
                         else:
                             b_sp = 0.40 / (2.0 * math.pi)
-                            dth = min(0.30, 0.45 / max(spiral_r, 0.30))
+                            dth = min(0.35, 0.45 / max(spiral_r, 0.30))
                             spiral_th += dth
                             spiral_r = min(3.2, b_sp * spiral_th)
                             yz_tgt = contact_anchor + spiral_r * np.array(
                                 [math.cos(sweep_phi + sweep_dir * spiral_th), math.sin(sweep_phi + sweep_dir * spiral_th)]
                             )
-                            # Push + gently relax orientation toward upright in g-frame
-                            tgt_cmd = np.r_[x[0] + 1.1, yz_tgt, x[3:6] * 0.92]
+                            # Pure g-frame upright hold (zero H* orientation oracle!)
+                            rot_tgt = g_anchor[3:6] + 0.92 * (x[3:6] - g_anchor[3:6])
+                            tgt_cmd = np.r_[x[0] + 1.1, yz_tgt, rot_tgt]
                             a = np.clip(tgt_cmd - cmd, -act_scale, act_scale)
                     else:  # rot_jam
                         # Rich 3-axis rotational excitation + axial push/retract + lateral drag
@@ -409,7 +418,7 @@ def _collect_grasp_worker(job: tuple) -> dict:
                 stats["strict_entered"] += int(strict)
                 stats["modes"][mode] = stats["modes"].get(mode, 0) + 1
                 trajs_out.append({
-                    "local_idx": t_cursor - 1,
+                    "local_idx": local_traj_idx,
                     "x": x_buf[:-1],
                     "xc": xc_buf,
                     "dx": (x_buf[1:] - x_buf[:-1]).astype(np.float32),
@@ -487,7 +496,9 @@ def main() -> None:
     tot_att = tot_ok = tot_pf = tot_fb = tot_st = tot_ik = 0
     mode_counts: dict[str, int] = {}
 
-    with mp.get_context("spawn").Pool(min(int(args.workers), len(jobs))) as pool:
+    pool = mp.get_context("spawn").Pool(min(int(args.workers), len(jobs)))
+    pool_ok = False
+    try:
         for res in pool.imap_unordered(_collect_grasp_worker, jobs):
             st = res["stats"]
             tot_att += int(st["attempted"])
@@ -506,9 +517,18 @@ def main() -> None:
                 f"fb={st['fallback']} ik={st['ik_fails']} total_trajs={len(all_trajs)} ({time.time() - t0:.1f}s)",
                 flush=True,
             )
+        pool_ok = True
+    finally:
+        if pool_ok:
+            pool.close()
+        else:
+            pool.terminate()
+        pool.join()
 
     if errors:
         raise RuntimeError(f"Offline collector worker errors ({len(errors)}): {errors[:5]}")
+    if tot_ok < int(0.8 * tot_att):
+        raise RuntimeError(f"Insufficient trajectory yield: ok={tot_ok}/{tot_att} (<80%)")
     present_gids = {int(tr["grasp"][0]) for tr in all_trajs}
     if present_gids != set(split_gids["train"]):
         raise RuntimeError(f"Missing train grasps in collected dataset: {sorted(set(split_gids['train']) - present_gids)}")
@@ -538,12 +558,18 @@ def main() -> None:
     t_arr = np.concatenate(ts, axis=0)
     traj_arr = np.concatenate(trajs, axis=0)
 
+    for nm_a, arr_a in (("x", x_arr), ("xc", xc_arr), ("dx", dx_arr), ("cond", cond_arr), ("pin_mm", pin_arr)):
+        if not bool(np.all(np.isfinite(arr_a))):
+            raise RuntimeError(f"Non-finite values detected in collected array {nm_a!r}")
+
     # Coverage diagnostics
     fr = x_arr[:, 0] + pin_arr
     lat = np.linalg.norm(x_arr[:, 1:3], axis=-1)
     on_face = (fr >= -1.5) & (fr <= 1.5)
     in_hole = fr > 1.5
     free_rows = (fr < -float(FREE_SPACE_GATE_MM)) & ((fr + dx_arr[:, 0]) < -1.0)
+    if int(free_rows.sum()) < 500:
+        raise RuntimeError(f"Insufficient contact-free rows collected: {int(free_rows.sum())} < 500")
     quad_face = {
         "q0(+y,+z)": int((on_face & (x_arr[:, 1] >= 0) & (x_arr[:, 2] >= 0)).sum()),
         "q1(-y,+z)": int((on_face & (x_arr[:, 1] < 0) & (x_arr[:, 2] >= 0)).sum()),
@@ -618,7 +644,7 @@ def main() -> None:
     }
     tmp_meta = meta_path.with_name(f"{meta_path.stem}.{os.getpid()}.tmp.json")
     try:
-        tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        tmp_meta.write_text(json.dumps(meta, indent=2, allow_nan=False), encoding="utf-8")
         os.replace(tmp_meta, meta_path)
     except Exception:
         tmp_meta.unlink(missing_ok=True)
