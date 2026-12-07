@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# DreamIn v2 Stage 1 (seed 0 only) orchestrator: train -> dev sweep -> dev selection -> locked final eval.
-# Prerequisites (run manually first, results checked by a human): results_v2_cadfree/T_hp_nominal.json,
-# smoke test, dev-only perception check.
-# Outputs only under runs_v2_cadfree/ results_v2_cadfree/ logs_v2/ (v1 runs/ results/ are never touched).
+# DreamIn v2 Stage 1 (seed 0 only) orchestrator: train -> dev sweep -> 4-port macro dev selection -> locked final eval.
+# Spiral baseline permanently removed per user instruction.
+# `cat_ar_mp03_s0` and `cat_ar_mp15_s0` are pooled under variant `cat_ar_s0` during dev selection so ONLY the
+# single dev-winning `(min_p, round)` enters locked test/unseen evaluation (zero test-set HP selection leakage).
 set -euo pipefail
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 
@@ -61,37 +61,39 @@ train() {  # train <name> <mode> <extra...>
         "$PY" scripts/train_cam_dyna.py --states data_v2/v2_train_states.npz --mode "$mode" --seed 0 --rounds "$ROUNDS" --out "$RUNS/$name" --workers 10 "${resume[@]}" "$@"
 }
 
-# ---------------- Phase B: training (3 WM variants) + spiral tuning, in parallel ----------------
+# ---------------- Phase B: 3 WM trainings in parallel (zero spiral) ----------------
 ( train cont_mse_s0 cont_mse_gru ) & CHILD_PIDS+=($!)
 ( train cat_ar_mp03_s0 cat_ar_gru --min-p 0.03 ) & CHILD_PIDS+=($!)
 ( train cat_ar_mp15_s0 cat_ar_gru --min-p 0.15 ) & CHILD_PIDS+=($!)
-( run_step tune_spiral "$RES/closed_spiral_v2_tuned.json" "$PY" scripts/tune_closed_spiral.py --workers 10 ) & CHILD_PIDS+=($!)
 for p in "${CHILD_PIDS[@]}"; do wait "$p" || FAIL=1; done
 CHILD_PIDS=()
 if [[ $FAIL -ne 0 ]]; then echo "[MASTER] Phase B failed; see $STATUS"; exit 1; fi
 
-# ---------------- Phase C: 0-CAD live dev sweep (dev + dev_inj only) ----------------
+# ---------------- Phase C: 0-CAD live dev sweep (dev + dev_inj only, 4-port macro selection) ----------------
 CTRL=(--ctrl "straight_push@fixed=straight_push")
-for k in 0 1 2; do CTRL+=(--ctrl "spiral_v2@k$k=closed_spiral_v2:$RES/closed_spiral_v2_tuned.json:$k"); done
-for v in cont_mse_s0 cat_ar_mp03_s0 cat_ar_mp15_s0; do
-    for r in 3 5 7 9 11 13 15 17; do
-        [[ -f "$RUNS/$v/ckpt_r$r.pt" ]] || { echo "[MASTER] missing $RUNS/$v/ckpt_r$r.pt"; exit 1; }
-        CTRL+=(--ctrl "$v@r$(printf %02d $r)=$RUNS/$v/ckpt_r$r.pt")
-    done
+for r in 3 5 7 9 11 13 15 17; do
+    rr=$(printf %02d "$r")
+    [[ -f "$RUNS/cont_mse_s0/ckpt_r$r.pt" ]] || { echo "[MASTER] missing $RUNS/cont_mse_s0/ckpt_r$r.pt"; exit 1; }
+    [[ -f "$RUNS/cat_ar_mp03_s0/ckpt_r$r.pt" ]] || { echo "[MASTER] missing $RUNS/cat_ar_mp03_s0/ckpt_r$r.pt"; exit 1; }
+    [[ -f "$RUNS/cat_ar_mp15_s0/ckpt_r$r.pt" ]] || { echo "[MASTER] missing $RUNS/cat_ar_mp15_s0/ckpt_r$r.pt"; exit 1; }
+    CTRL+=(--ctrl "cont_mse_s0@r$rr=$RUNS/cont_mse_s0/ckpt_r$r.pt")
+    CTRL+=(--ctrl "cat_ar_s0@mp03_r$rr=$RUNS/cat_ar_mp03_s0/ckpt_r$r.pt")
+    CTRL+=(--ctrl "cat_ar_s0@mp15_r$rr=$RUNS/cat_ar_mp15_s0/ckpt_r$r.pt")
 done
 run_step dev_sweep "$RES/dev_sweep.json" "$PY" scripts/v2_eval_cadfree.py --suites dev dev_inj --seed 20261208 --workers 12 --out "$RES/dev_sweep.json" "${CTRL[@]}"
 run_step dev_select "$RES/selected_v2_dev.json" "$PY" scripts/v2_select_dev.py --dev-json "$RES/dev_sweep.json" --out "$RES/selected_v2_dev.json"
 
-# ---------------- Phase D: locked final evaluation (fresh pre-registered v2 seed 20261208) ----------------
-mapfile -t FINAL_CTRL < <("$PY" - "$RES/selected_v2_dev.json" <<'EOF'
+# ---------------- Phase D: locked final evaluation (only dev-winning CatAR + Cont-MSE + straight_push) ----------------
+PY_OUT="$("$PY" - "$RES/selected_v2_dev.json" <<'EOF'
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d.get("complete") is True and d.get("selection_split") == "dev"
 for var, s in sorted(d["selected"].items()):
     print("--ctrl"); print(f"{var}={s['spec']}")
 EOF
-)
-[[ ${#FINAL_CTRL[@]} -gt 0 ]] || { echo "[MASTER] failed to parse selected controllers from $RES/selected_v2_dev.json"; exit 1; }
+)"
+[[ -n "$PY_OUT" ]] || { echo "[MASTER] failed to parse selected controllers from $RES/selected_v2_dev.json"; exit 1; }
+mapfile -t FINAL_CTRL <<< "$PY_OUT"
 run_step final_eval "$RES/final_eval.json" "$PY" scripts/v2_eval_cadfree.py --allow-test --seed 20261208 \
     --suites test test_inj unseen_f unseen_g --workers 12 --out "$RES/final_eval.json" "${FINAL_CTRL[@]}"
 echo "[MASTER] Stage 1 complete"

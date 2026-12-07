@@ -421,26 +421,17 @@ def run_cadfree_port_perception(
 # Controllers
 # ---------------------------------------------------------------------------------------------------------------
 def _load_controllers(ctrl_specs: list[str], root: Path) -> list[tuple[str, object, str]]:
-    from blindins.closed_loop_spiral import ClosedLoopSpiralController, SpiralCfg
     from scripts.eval_live_cam import load_controller
 
     loaded = []
     for sp in ctrl_specs:
         name, target = (s.strip() for s in sp.split("=", 1))
-        if target.startswith("closed_spiral_v2:"):
-            path_s, k_s = target[len("closed_spiral_v2:"):].rsplit(":", 1)
-            p = Path(path_s) if Path(path_s).is_absolute() else root / path_s
-            data = json.loads(p.read_text(encoding="utf-8"))
-            if data.get("protocol") != "dreamin_v2_cadfree":
-                raise ValueError(f"{p} is not a v2 spiral tuning file (protocol={data.get('protocol')!r})")
-            ctrl, kind = ClosedLoopSpiralController(SpiralCfg(**data["ranked_top_k"][int(k_s)]["cfg"])), "scripted"
-        else:
-            if target not in ("straight_push", "open_spiral", "closed_spiral_default"):
-                tp = Path(target) if Path(target).is_absolute() else root / target
-                target = str(tp.resolve())
-            _nm, ctrl, kind = load_controller(
-                f"{name}={target}", torch.device("cpu"), allow_gen_cuda=False, allow_v2=True
-            )
+        if target != "straight_push":
+            tp = Path(target) if Path(target).is_absolute() else root / target
+            target = str(tp.resolve())
+        _nm, ctrl, kind = load_controller(
+            f"{name}={target}", torch.device("cpu"), allow_gen_cuda=False, allow_v2=True
+        )
         a_s = ctrl.act_scale
         a_np = a_s.detach().cpu().numpy() if isinstance(a_s, torch.Tensor) else np.asarray(a_s)
         if not np.allclose(a_np.astype(np.float64), ACT_SCALE.astype(np.float64), atol=1e-6):
@@ -851,7 +842,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="DreamIn v2 0-CAD live evaluation")
     ap.add_argument("--repo-root", default=str(CODE_ROOT))
     ap.add_argument("--suites", nargs="+", choices=VALID_SUITES, required=True)
-    ap.add_argument("--ctrl", action="append", default=[], help="name=spec; spec in {straight_push, closed_spiral_v2:<json>:<k>, <ckpt.pt>}")
+    ap.add_argument("--ctrl", action="append", default=[], help="name=spec; spec in {straight_push, <ckpt.pt>}")
     ap.add_argument("--t-hp", default="results_v2_cadfree/T_hp_nominal.json")
     ap.add_argument("--inject-radius-mm", type=float, default=5.0)
     ap.add_argument("--steps", type=int, default=V2_STEPS)

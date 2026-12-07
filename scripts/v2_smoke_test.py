@@ -1,8 +1,8 @@
-"""DreamIn v2 physics smoke test (train grasps only; no learned model; read-only diagnostics).
+"""DreamIn v2 physics smoke test (train scenes only; no learned model; read-only diagnostics).
 
-For a few `train` grasps (fixed grasp + jitter) and lateral offsets {0, 3, 5} mm, place the plug at the v2 far
+For a few `train` scenes (fixed grasp + jitter) and lateral offsets {0, 3, 5} mm, place the plug at the v2 far
 standoff with `place_with_offset_v2` (exactly the training-collection placement) and roll out 240 steps of:
-  straight_push, default v2 spiral (free_entry 28 mm), random actions (uniform in +-ACT_SCALE).
+  straight_push, random actions (uniform in +-ACT_SCALE).
 Reports: placement stage, true gap, start error vs the intended policy-frame start (`xg0 = [-35,0,...]`),
 IK failures, BOX clips, peak contact force, final depth / lateral / angle, strict success.
 """
@@ -56,7 +56,7 @@ def _job(job: tuple) -> list[dict]:
         _W["ready"] = True
     from mani_skill.envs.tasks.tabletop.wminsertion_v2.ports import get_port_spec
     from blindins.cam_goal import local_dls_ik
-    from blindins.closed_loop_spiral import ClosedLoopSpiralController, SpiralCfg, StraightPushController
+    from blindins.closed_loop_spiral import StraightPushController
     from wm.data.outcome import diagnosis
     from wm.data.recorder import _truth_rel
     from wm.env.robot import Robot
@@ -76,7 +76,6 @@ def _job(job: tuple) -> list[dict]:
         st0 = clone_state_dict(robot.env.unwrapped.get_state_dict())
         ctrls = {
             "straight_push": StraightPushController(),
-            "spiral_v2_default": ClosedLoopSpiralController(SpiralCfg(free_entry_mm=28.0)),
             "random": _RandomCtrl(seed),
         }
         for eps_raw in eps_list:
@@ -192,7 +191,7 @@ def main() -> None:
         for r in pool.imap_unordered(_job, jobs):
             recs.extend(r)
     summ = {"n": len(recs), "place_ok": sum(1 for r in recs if is_place_ok(str(r.get("stage", "")))), "errors": [r for r in recs if "error" in r]}
-    for c in ("straight_push", "spiral_v2_default", "random"):
+    for c in ("straight_push", "random"):
         rs = [r["ctrl"][c] for r in recs if "ctrl" in r]
         if rs:
             summ[c] = {
@@ -205,8 +204,12 @@ def main() -> None:
     out = CODE_ROOT / args.out
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(f"{out.stem}.{os.getpid()}.tmp{out.suffix}")
-    tmp.write_text(json.dumps({"summary": summ, "records": recs}, indent=1), encoding="utf-8")
-    os.replace(tmp, out)
+    try:
+        tmp.write_text(json.dumps({"summary": summ, "records": recs}, indent=1), encoding="utf-8")
+        os.replace(tmp, out)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
     print(json.dumps(summ, indent=1), flush=True)
     for r in recs:
         print(r.get("grasp"), r.get("eps", [None])[1:3] if r.get("eps") else None, r.get("stage"), r.get("true_gap_mm"), r.get("xg0_err_mm"),
