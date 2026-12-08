@@ -112,32 +112,32 @@ LOG_STD_INIT = math.log(0.22)
 # Fixed physical scale priors for Model-Free PPO Round-0 init (zero offline data, exact ratio=1.0 on Round 0)
 # v2: centered for far start (xg0[0] = -35 mm -> mid-trajectory ~-15 mm, cov[4] ~+15 mm, pin ~17 mm)
 MF_OBS_MU = [
-    -15.0, 0.0, 0.0, 0.0, 0.0, 0.0,    # xg (6)
+    -18.0, 0.0, 0.0, 0.0, 0.0, 0.0,    # xg (6): mid-trajectory between -35 mm standoff and seated 0 mm
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0,      # ug (6)
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0,      # da (6)
     0.0, 0.0, 0.0, 0.0, 15.0,          # cov (5)
 ]
 MF_OBS_SD = [
-    15.0, 4.0, 4.0, 1.0, 1.0, 1.0,     # xg (6)
-    1.0, 1.0, 1.0, 0.2, 0.2, 0.2,      # ug (6)
-    1.2, 1.0, 1.0, 0.08, 0.08, 0.08,   # da (6)
-    4.0, 4.0, 4.0, 4.0, 15.0,          # cov (5)
+    8.0, 4.0, 4.0, 0.5, 0.5, 0.5,      # xg (6): axial span + 5 mm disk + 0.75 mm rot lever
+    0.5, 0.5, 0.5, 0.04, 0.04, 0.04,   # ug (6): physical compliance lag (trans ~0.5 mm, rot ~0.04 mm)
+    0.5, 0.5, 0.5, 0.04, 0.04, 0.04,   # da (6): per-step command deltas
+    4.0, 4.0, 4.0, 4.0, 8.0,           # cov (5)
 ]
 MF_PRIV_MU = [
-    -15.0, 0.0, 0.0, 0.0, 0.0, 0.0,    # x (6)
+    -18.0, 0.0, 0.0, 0.0, 0.0, 0.0,    # x (6)
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0,      # eps (6)
-    -15.0, 0.0, 0.0, 0.0, 0.0, 0.0,    # cmd (6)
-    -2.0, 0.0, 0.0, 17.0,              # fr, lat, tilt, pin (4)
-    0.0, 0.0, 0.0, 0.0, -2.0, -0.78,   # cond (6)
+    -18.0, 0.0, 0.0, 0.0, 0.0, 0.0,    # cmd (6)
+    -2.0, 4.0, 0.04, 17.0,             # fr, lat, tilt (rad), pin (mm) (4)
+    0.25, 0.25, 0.25, 0.25, -2.0, -0.778,  # cond (6): 4-port one-hot + fixed grasp (-2.0 cm, -35/45)
     1.625, 0.0, 0.0, 0.0,              # u_cap, in_hole, st_now, mi (4)
 ]
 MF_PRIV_SD = [
-    15.0, 4.0, 4.0, 1.0, 1.0, 1.0,     # x (6)
-    1.0, 3.0, 3.0, 0.5, 0.5, 0.5,      # eps (6)
-    15.0, 4.0, 4.0, 1.0, 1.0, 1.0,     # cmd (6)
-    15.0, 4.0, 0.1, 15.0,              # fr, lat, tilt, pin (4)
-    1.0, 1.0, 1.0, 1.0, 2.0, 1.0,      # cond (6)
-    2.0, 1.0, 1.0, 1.0,                # u_cap, in_hole, st_now, mi (4)
+    8.0, 4.0, 4.0, 0.5, 0.5, 0.5,      # x (6)
+    0.87, 2.5, 2.5, 0.25, 0.25, 0.25,  # eps (6): analytical stds of U(+-1.5), 5mm disk, 0.75mm 3D sphere
+    8.0, 4.0, 4.0, 0.5, 0.5, 0.5,      # cmd (6)
+    6.0, 4.0, 0.04, 2.0,               # fr, lat, tilt (rad), pin (mm) (4)
+    0.43, 0.43, 0.43, 0.43, 0.058, 0.026,  # cond (6): exact analytical stds for v2 fixed grasp jitter
+    0.217, 0.25, 0.25, 0.25,           # u_cap=U(1.25,2.0) std=0.2165 + binary/small flags (4)
 ]
 
 _WORKER_STATE = {"ready": False, "robot": None, "port": None}
@@ -494,6 +494,7 @@ def collect_imagined_rollout(
     min_p: float,
     device: torch.device,
     explore_random: bool = False,
+    log_std_max: float = LOG_STD_MAX,
 ) -> dict[str, torch.Tensor]:
     """Roll out `B` parallel `H`-step imagined episodes inside `wm` with exact causal blind observations."""
     was_pi_tr = policy.training
@@ -511,7 +512,7 @@ def collect_imagined_rollout(
         u_cap = st["u_cap"]
         box = torch.tensor(BOX, dtype=torch.float32, device=device)
         act_scale = policy.act_scale.to(device=device)
-        std = torch.exp(log_std.clamp(LOG_STD_MIN, LOG_STD_MAX)).to(device=device)
+        std = torch.exp(log_std.clamp(LOG_STD_MIN, log_std_max)).to(device=device)
 
         ow = build_causal_start_obs(hx, hxc, eps)  # (B, HIST, 18)
         if policy_type == "gru":
@@ -646,6 +647,7 @@ def ppo_update(
     target_kl: float = 0.03,
     update_actor: bool = True,
     v_epochs: int | None = None,
+    log_std_max: float = LOG_STD_MAX,
 ) -> dict[str, float]:
     """Exact Recurrent / MLP PPO update with finite-horizon bootstrapped GAE and unclipped Huber value loss.
 
@@ -698,7 +700,7 @@ def ppo_update(
 
                 pre = _policy_pre(policy, policy_type, ob_m)
                 mu = torch.tanh(pre)
-                std = torch.exp(log_std.clamp(LOG_STD_MIN, LOG_STD_MAX))
+                std = torch.exp(log_std.clamp(LOG_STD_MIN, log_std_max))
                 dist = torch.distributions.Normal(mu, std)
                 logp = dist.log_prob(au_m).sum(dim=-1)
                 ent = dist.entropy().sum(dim=-1).mean()
@@ -715,7 +717,7 @@ def ppo_update(
                 nn.utils.clip_grad_norm_(list(policy.parameters()) + [log_std], 1.0)
                 opt_pi.step()
                 with torch.no_grad():
-                    log_std.clamp_(LOG_STD_MIN, LOG_STD_MAX)
+                    log_std.clamp_(LOG_STD_MIN, log_std_max)
 
                 kl_f = float(approx_kl.detach().item())
                 ep_kls.append(kl_f)
@@ -747,7 +749,7 @@ def ppo_update(
         "kl": round(float(np.mean(kl_vals)), 5) if kl_vals else 0.0,
         "ent": round(float(np.mean(ent_vals)), 3) if ent_vals else 0.0,
         "clip_frac": round(float(np.mean(clip_fracs)), 4) if clip_fracs else 0.0,
-        "std_mean": round(float(torch.exp(log_std.clamp(LOG_STD_MIN, LOG_STD_MAX)).mean().item()), 4),
+        "std_mean": round(float(torch.exp(log_std.clamp(LOG_STD_MIN, log_std_max)).mean().item()), 4),
         "kl_stop": bool(stopped_early),
         "actor_updated": bool(update_actor and bool(kl_vals)),
     }
@@ -770,6 +772,7 @@ def _real_rollout_worker(job: tuple) -> dict:
         record_ppo,
         rew_cfg_dict,
         min_fr_mm,
+        log_std_max,
     ) = job
     _setup_worker()
     from mani_skill.envs.tasks.tabletop.wminsertion_v2.ports import get_port_spec
@@ -791,7 +794,7 @@ def _real_rollout_worker(job: tuple) -> dict:
     pi.load_state_dict(policy_sd_cpu, strict=True)
     pi.eval()
     act_scale_np = pi.act_scale.detach().cpu().numpy().astype(np.float64)
-    std_np = np.exp(np.clip(np.asarray(log_std_np, dtype=np.float64), LOG_STD_MIN, LOG_STD_MAX))
+    std_np = np.exp(np.clip(np.asarray(log_std_np, dtype=np.float64), LOG_STD_MIN, float(log_std_max)))
     rew_cfg = RewardCfg(**rew_cfg_dict)
 
     out = {
@@ -988,7 +991,9 @@ def _real_rollout_worker(job: tuple) -> dict:
                         out["cond"].append(cond_vec)
                         out["pin"].append(L_mm)
                         out["dx"].append(x_traj[t0 + 1] - x_traj[t0])
-                # Also record contact-free steps to validate & refit the linear free-space anchor online
+            # Also record contact-free steps to validate & fit the linear free-space anchor online
+            # (needed for both WM modes and zero-offline modelfree_gru Round-0 anchor ID)
+            if steps >= 2:
                 for t0 in range(1, steps):
                     fr_c = float(x_traj[t0, 0]) + L_mm
                     fr_n = float(x_traj[t0 + 1, 0]) + L_mm
@@ -1019,7 +1024,7 @@ def collect_online_real_round(
     log_std: torch.Tensor,
     A_lin: np.ndarray,
     B_lin: np.ndarray,
-    grasp_stats: dict[int, dict[str, int]],
+    grasp_stats: dict[int, dict[str, float]],
     round_idx: int,
     eps_per_round: int,
     steps: int,
@@ -1027,6 +1032,8 @@ def collect_online_real_round(
     rew_cfg: RewardCfg,
     record_ppo: bool,
     min_fr_mm: float = -12.0,
+    log_std_max: float = LOG_STD_MAX,
+    grasp_stats_decay: float = 1.0,
 ) -> dict:
     """Collect real ManiSkill episodes strictly on `train` 32 grasps honoring exact `eps_per_round` budget."""
     rng = np.random.default_rng((int(seed) * 10007 + int(round_idx) * 7919 + 13) & 0xFFFFFFFF)
@@ -1096,6 +1103,7 @@ def collect_online_real_round(
             record_ppo,
             rew_cfg_dict,
             float(min_fr_mm),
+            float(log_std_max),
         ))
 
     hx_all, hxc_all, cmd_all, cond_all, pin_all, dx_all = [], [], [], [], [], []
@@ -1111,7 +1119,13 @@ def collect_online_real_round(
     total_det_ok = 0
     total_det_strict = 0
 
-    for res in pool.imap_unordered(_real_rollout_worker, jobs):
+    if float(grasp_stats_decay) < 1.0:
+        for _st in grasp_stats.values():
+            _st["ok"] = float(_st["ok"]) * float(grasp_stats_decay)
+            _st["strict"] = float(_st["strict"]) * float(grasp_stats_decay)
+
+    _iter_res = pool.imap(_real_rollout_worker, jobs) if record_ppo else pool.imap_unordered(_real_rollout_worker, jobs)
+    for res in _iter_res:
         if "error" in res:
             errors.append({"grasp": res.get("grasp"), "error": res["error"]})
             continue
@@ -1364,6 +1378,9 @@ def main() -> None:
     ap.add_argument("--ppo-iters", type=int, default=12)
     ap.add_argument("--ppo-epochs", type=int, default=4)
     ap.add_argument("--ppo-minibatches", type=int, default=4)
+    ap.add_argument("--target-kl", type=float, default=0.03)
+    ap.add_argument("--max-std", type=float, default=0.40)
+    ap.add_argument("--grasp-stats-decay", type=float, default=1.0)
     ap.add_argument("--pi-lr", type=float, default=3e-4)
     ap.add_argument("--v-lr", type=float, default=5e-4)
     ap.add_argument("--gru-hidden", type=int, default=192)
@@ -1384,11 +1401,18 @@ def main() -> None:
         raise ValueError(f"--min-p must be finite > 0, got {args.min_p}")
     if int(args.critic_warmup_rounds) < -1:
         raise ValueError(f"--critic-warmup-rounds must be >= -1, got {args.critic_warmup_rounds}")
+    if not (math.isfinite(float(args.target_kl)) and float(args.target_kl) > 0.0):
+        raise ValueError(f"--target-kl must be finite > 0, got {args.target_kl}")
+    if not (math.isfinite(float(args.max_std)) and 0.10 <= float(args.max_std) <= 1.50):
+        raise ValueError(f"--max-std must be in [0.10, 1.50], got {args.max_std}")
+    if not (math.isfinite(float(args.grasp_stats_decay)) and 0.0 < float(args.grasp_stats_decay) <= 1.0):
+        raise ValueError(f"--grasp-stats-decay must be in (0, 1], got {args.grasp_stats_decay}")
+    log_std_max = math.log(float(args.max_std))
     if args.init_log_std is not None and not (
-        math.isfinite(float(args.init_log_std)) and LOG_STD_MIN <= float(args.init_log_std) <= LOG_STD_MAX
+        math.isfinite(float(args.init_log_std)) and LOG_STD_MIN <= float(args.init_log_std) <= log_std_max
     ):
         raise ValueError(
-            f"--init-log-std must be in [{LOG_STD_MIN:.4f}, {LOG_STD_MAX:.4f}] (std in [0.04, 0.40]), got {args.init_log_std}"
+            f"--init-log-std must be in [{LOG_STD_MIN:.4f}, {log_std_max:.4f}] (std in [0.04, {args.max_std:.2f}]), got {args.init_log_std}"
         )
     if args.mode == "modelfree_gru" and args.init_wm:
         raise ValueError("--init-wm is invalid for mode='modelfree_gru'")
@@ -1402,111 +1426,122 @@ def main() -> None:
     torch.cuda.manual_seed_all(int(args.seed))
     np.random.seed(int(args.seed) & 0xFFFFFFFF)
 
+    is_modelfree = args.mode == "modelfree_gru"
+    zero_offline = is_modelfree and (not str(args.states).strip())
+    if (not is_modelfree) and (not str(args.states).strip()):
+        raise ValueError(f"--states is required for non-modelfree mode {args.mode!r}")
+
     out_dir = _resolve(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     split_path = _resolve(args.split)
-    states_path = _resolve(args.states)
     grasps_dir = _resolve(args.grasps_dir)
 
     split_gids = load_locked_split(split_path)
     _meta_by_gid, train_list = load_grasp_metadata(split_path, grasps_dir)
-
-    with np.load(states_path, allow_pickle=False) as raw_z:
-        if "protocol" not in raw_z or str(raw_z["protocol"].item()) != "dreamin_v2_cadfree":
-            raise ValueError(
-                f"V1 DATA GUARD: {states_path} is not a native DreamIn v2 dataset "
-                "(missing protocol='dreamin_v2_cadfree'; collect via scripts/v2_collect_offline_wm.py)"
-            )
-        if "rot_lever_mm" not in raw_z or not math.isclose(
-            float(raw_z["rot_lever_mm"].item()), float(ROT_LEVER_MM), rel_tol=0.0, abs_tol=1e-4
-        ):
-            raise ValueError(
-                f"ROTATION LEVER GUARD: {states_path} rot_lever_mm != {ROT_LEVER_MM}"
-            )
-        if "cond" not in raw_z:
-            raise ValueError(f"{states_path} missing native per-row fixed-grasp 'cond' array")
-        z = {k: raw_z[k] for k in ("x", "xc", "dx", "traj", "t", "grasp", "port", "pin_mm")}
-        cond = np.asarray(raw_z["cond"], dtype=np.float32)
-    if cond.ndim != 2 or cond.shape != (len(z["x"]), 6) or not bool(np.all(np.isfinite(cond))):
-        raise ValueError(f"Invalid native 'cond' array shape={cond.shape} in {states_path}")
-    is_test = ~np.isin(z["grasp"], list(split_gids["train"]))
-    assert_test_split_integrity(z, is_test, split_gids=split_gids)
-    val_mask = make_train_val_mask(z["traj"], is_test, val_frac=0.10, seed=20261208)
-
-    pin_by_gid: dict[int, float] = {}
-    for r in train_list:
-        m = (~is_test) & (z["grasp"] == r["gid"])
-        if not bool(m.any()):
-            raise RuntimeError(f"Train grasp {r['grasp']} (gid={r['gid']}) missing from {states_path}")
-        pin_by_gid[r["gid"]] = float(np.median(z["pin_mm"][m]))
-
     use_free_space_gate = not bool(args.no_free_gate)
     min_fr_mm = -12.0 if use_free_space_gate else -40.0
-    ws = workspace_mask_np(z["x"], z["pin_mm"], min_fr_mm=min_fr_mm)
-    fit_mask = (~is_test) & (~val_mask) & ws
-    val_tr_mask = (~is_test) & val_mask & ws
-    hx_f, hxc_f, cmd_f, cd_f, pn_f, dx_f = extract_1step_transitions(
-        z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], fit_mask
-    )
-    hx_v, hxc_v, cmd_v, cd_v, pn_v, dx_v = extract_1step_transitions(
-        z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], val_tr_mask
-    )
-    if len(hx_f) < 1000 or len(hx_v) < 100:
-        raise RuntimeError(f"Insufficient transitions: fit={len(hx_f)}, val={len(hx_v)}")
-
-    # Fit exact v2 6-DoF free-space anchor on ALL contact-free rows (including fr < -12 far free air!)
-    fr_all = z["x"][:, 0] + z["pin_mm"]
-    finite_fs = np.all(np.isfinite(z["x"]), axis=-1) & np.all(np.isfinite(z["xc"]), axis=-1) & np.isfinite(z["pin_mm"])
-    free_fit_mask = (~is_test) & (~val_mask) & (fr_all < -float(FREE_SPACE_GATE_MM)) & finite_fs
-    free_val_mask = (~is_test) & val_mask & (fr_all < -float(FREE_SPACE_GATE_MM)) & finite_fs
-    hx_fs, _hxc_fs, cmd_fs, _cd_fs, pn_fs, dx_fs = extract_1step_transitions(
-        z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], free_fit_mask
-    )
-    hx_fsv, _hxc_fsv, cmd_fsv, _cd_fsv, pn_fsv, dx_fsv = extract_1step_transitions(
-        z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], free_val_mask
-    )
-    A_lin, B_lin = fit_free_space_anchor(hx_fs, cmd_fs, dx_fs, pin_mm=pn_fs)
-    _free_fit = ((hx_fs[:, -1, 0] + pn_fs) < -float(FREE_SPACE_GATE_MM)) & ((hx_fs[:, -1, 0] + pn_fs + dx_fs[:, 0]) < -1.0)
-    _fl_fit = (
-        np.clip(cmd_fs[_free_fit] - hx_fs[_free_fit, -1], -U_PHYS, U_PHYS) @ A_lin.T
-        + np.clip(hx_fs[_free_fit, -1] - hx_fs[_free_fit, -2], -V_PHYS, V_PHYS) @ B_lin.T
-    )
-    _free_val = ((hx_fsv[:, -1, 0] + pn_fsv) < -float(FREE_SPACE_GATE_MM)) & ((hx_fsv[:, -1, 0] + pn_fsv + dx_fsv[:, 0]) < -1.0)
-    if bool(_free_val.any()):
-        _fl_val = (
-            np.clip(cmd_fsv[_free_val] - hx_fsv[_free_val, -1], -U_PHYS, U_PHYS) @ A_lin.T
-            + np.clip(hx_fsv[_free_val, -1] - hx_fsv[_free_val, -2], -V_PHYS, V_PHYS) @ B_lin.T
-        )
-        val_free_rmse = [round(float(v), 4) for v in np.sqrt(((dx_fsv[_free_val] - _fl_val) ** 2).mean(axis=0))]
-    else:
-        val_free_rmse = None
-    anchor_fit_info = {
-        "source": "native_v2_offline_train",
-        "n_free_fit_rows": int(_free_fit.sum()),
-        "n_free_val_rows": int(_free_val.sum()),
-        "fit_free_resid_rmse_mm": [round(float(v), 4) for v in np.sqrt(((dx_fs[_free_fit] - _fl_fit) ** 2).mean(axis=0))],
-        "val_free_resid_rmse_mm": val_free_rmse,
-        "free_dx_rms_mm": [round(float(v), 4) for v in np.sqrt((dx_fs[_free_fit] ** 2).mean(axis=0))],
-        "A_diag": [round(float(v), 4) for v in np.diag(A_lin)],
-        "B_diag": [round(float(v), 4) for v in np.diag(B_lin)],
-    }
-    print(f"[ANCHOR] v2 native free-space anchor fit: {anchor_fit_info}", flush=True)
-    # Permanent deterministically-shuffled 6-DoF offline anchor core (never evicted by online straight-push FIFO!)
-    _core_cap = 6_000
-    _idx_all = np.flatnonzero(_free_fit)
-    _rng_core = np.random.default_rng(20261208)
-    _perm_core = _rng_core.permutation(_idx_all)[: min(_core_cap, len(_idx_all))]
-    free_core_offline: tuple[np.ndarray, np.ndarray, np.ndarray] = (
-        hx_fs[_perm_core, -2:].astype(np.float32),
-        cmd_fs[_perm_core].astype(np.float32),
-        dx_fs[_perm_core].astype(np.float32),
-    )
 
     eps_sampler = DiskErrorSampler(device=device)
-    sampler = TrainStandoffSampler(train_list, pin_by_gid, eps_sampler, device)
     rew_cfg = RewardCfg()
 
-    is_modelfree = args.mode == "modelfree_gru"
+    if zero_offline:
+        A_lin = np.zeros((6, 6), dtype=np.float32)
+        B_lin = np.zeros((6, 6), dtype=np.float32)
+        anchor_fit_info = {"source": "zero_offline_modelfree_online_anchor"}
+        free_core_offline = None
+        sampler = None
+        print("[ANCHOR] modelfree_gru zero-offline mode: skipped offline states; anchor will fit online from own free-air rollouts", flush=True)
+    else:
+        states_path = _resolve(args.states)
+        with np.load(states_path, allow_pickle=False) as raw_z:
+            if "protocol" not in raw_z or str(raw_z["protocol"].item()) != "dreamin_v2_cadfree":
+                raise ValueError(
+                    f"V1 DATA GUARD: {states_path} is not a native DreamIn v2 dataset "
+                    "(missing protocol='dreamin_v2_cadfree'; collect via scripts/v2_collect_offline_wm.py)"
+                )
+            if "rot_lever_mm" not in raw_z or not math.isclose(
+                float(raw_z["rot_lever_mm"].item()), float(ROT_LEVER_MM), rel_tol=0.0, abs_tol=1e-4
+            ):
+                raise ValueError(
+                    f"ROTATION LEVER GUARD: {states_path} rot_lever_mm != {ROT_LEVER_MM}"
+                )
+            if "cond" not in raw_z:
+                raise ValueError(f"{states_path} missing native per-row fixed-grasp 'cond' array")
+            z = {k: raw_z[k] for k in ("x", "xc", "dx", "traj", "t", "grasp", "port", "pin_mm")}
+            cond = np.asarray(raw_z["cond"], dtype=np.float32)
+        if cond.ndim != 2 or cond.shape != (len(z["x"]), 6) or not bool(np.all(np.isfinite(cond))):
+            raise ValueError(f"Invalid native 'cond' array shape={cond.shape} in {states_path}")
+        is_test = ~np.isin(z["grasp"], list(split_gids["train"]))
+        assert_test_split_integrity(z, is_test, split_gids=split_gids)
+        val_mask = make_train_val_mask(z["traj"], is_test, val_frac=0.10, seed=20261208)
+
+        pin_by_gid: dict[int, float] = {}
+        for r in train_list:
+            m = (~is_test) & (z["grasp"] == r["gid"])
+            if not bool(m.any()):
+                raise RuntimeError(f"Train grasp {r['grasp']} (gid={r['gid']}) missing from {states_path}")
+            pin_by_gid[r["gid"]] = float(np.median(z["pin_mm"][m]))
+
+        ws = workspace_mask_np(z["x"], z["pin_mm"], min_fr_mm=min_fr_mm)
+        fit_mask = (~is_test) & (~val_mask) & ws
+        val_tr_mask = (~is_test) & val_mask & ws
+        hx_f, hxc_f, cmd_f, cd_f, pn_f, dx_f = extract_1step_transitions(
+            z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], fit_mask
+        )
+        hx_v, hxc_v, cmd_v, cd_v, pn_v, dx_v = extract_1step_transitions(
+            z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], val_tr_mask
+        )
+        if len(hx_f) < 1000 or len(hx_v) < 100:
+            raise RuntimeError(f"Insufficient transitions: fit={len(hx_f)}, val={len(hx_v)}")
+
+        # Fit exact v2 6-DoF free-space anchor on ALL contact-free rows (including fr < -12 far free air!)
+        fr_all = z["x"][:, 0] + z["pin_mm"]
+        finite_fs = np.all(np.isfinite(z["x"]), axis=-1) & np.all(np.isfinite(z["xc"]), axis=-1) & np.isfinite(z["pin_mm"])
+        free_fit_mask = (~is_test) & (~val_mask) & (fr_all < -float(FREE_SPACE_GATE_MM)) & finite_fs
+        free_val_mask = (~is_test) & val_mask & (fr_all < -float(FREE_SPACE_GATE_MM)) & finite_fs
+        hx_fs, _hxc_fs, cmd_fs, _cd_fs, pn_fs, dx_fs = extract_1step_transitions(
+            z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], free_fit_mask
+        )
+        hx_fsv, _hxc_fsv, cmd_fsv, _cd_fsv, pn_fsv, dx_fsv = extract_1step_transitions(
+            z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], free_val_mask
+        )
+        A_lin, B_lin = fit_free_space_anchor(hx_fs, cmd_fs, dx_fs, pin_mm=pn_fs)
+        _free_fit = ((hx_fs[:, -1, 0] + pn_fs) < -float(FREE_SPACE_GATE_MM)) & ((hx_fs[:, -1, 0] + pn_fs + dx_fs[:, 0]) < -1.0)
+        _fl_fit = (
+            np.clip(cmd_fs[_free_fit] - hx_fs[_free_fit, -1], -U_PHYS, U_PHYS) @ A_lin.T
+            + np.clip(hx_fs[_free_fit, -1] - hx_fs[_free_fit, -2], -V_PHYS, V_PHYS) @ B_lin.T
+        )
+        _free_val = ((hx_fsv[:, -1, 0] + pn_fsv) < -float(FREE_SPACE_GATE_MM)) & ((hx_fsv[:, -1, 0] + pn_fsv + dx_fsv[:, 0]) < -1.0)
+        if bool(_free_val.any()):
+            _fl_val = (
+                np.clip(cmd_fsv[_free_val] - hx_fsv[_free_val, -1], -U_PHYS, U_PHYS) @ A_lin.T
+                + np.clip(hx_fsv[_free_val, -1] - hx_fsv[_free_val, -2], -V_PHYS, V_PHYS) @ B_lin.T
+            )
+            val_free_rmse = [round(float(v), 4) for v in np.sqrt(((dx_fsv[_free_val] - _fl_val) ** 2).mean(axis=0))]
+        else:
+            val_free_rmse = None
+        anchor_fit_info = {
+            "source": "native_v2_offline_train",
+            "n_free_fit_rows": int(_free_fit.sum()),
+            "n_free_val_rows": int(_free_val.sum()),
+            "fit_free_resid_rmse_mm": [round(float(v), 4) for v in np.sqrt(((dx_fs[_free_fit] - _fl_fit) ** 2).mean(axis=0))],
+            "val_free_resid_rmse_mm": val_free_rmse,
+            "free_dx_rms_mm": [round(float(v), 4) for v in np.sqrt((dx_fs[_free_fit] ** 2).mean(axis=0))],
+            "A_diag": [round(float(v), 4) for v in np.diag(A_lin)],
+            "B_diag": [round(float(v), 4) for v in np.diag(B_lin)],
+        }
+        print(f"[ANCHOR] v2 native free-space anchor fit: {anchor_fit_info}", flush=True)
+        # Permanent deterministically-shuffled 6-DoF offline anchor core (never evicted by online straight-push FIFO!)
+        _core_cap = 6_000
+        _idx_all = np.flatnonzero(_free_fit)
+        _rng_core = np.random.default_rng(20261208)
+        _perm_core = _rng_core.permutation(_idx_all)[: min(_core_cap, len(_idx_all))]
+        free_core_offline: tuple[np.ndarray, np.ndarray, np.ndarray] | None = (
+            hx_fs[_perm_core, -2:].astype(np.float32),
+            cmd_fs[_perm_core].astype(np.float32),
+            dx_fs[_perm_core].astype(np.float32),
+        )
+        sampler = TrainStandoffSampler(train_list, pin_by_gid, eps_sampler, device)
     is_cat = args.mode in ("cat_ar_gru", "cat_ar_frozen_gru", "cat_ar_mlp", "cat_ar_frozen_mlp")
     freeze_wm = args.mode in ("cat_ar_frozen_gru", "cont_mse_frozen_gru", "cat_ar_frozen_mlp", "cont_mse_frozen_mlp")
     policy_type = "mlp" if args.mode in ("cat_ar_mlp", "cat_ar_frozen_mlp", "cont_mse_frozen_mlp") else "gru"
@@ -1521,7 +1556,7 @@ def main() -> None:
     init_ls = (
         float(args.init_log_std)
         if args.init_log_std is not None
-        else (math.log(0.11) if args.init_policy else LOG_STD_INIT)
+        else min(math.log(0.11) if args.init_policy else LOG_STD_INIT, log_std_max)
     )
     log_std = nn.Parameter(torch.full((6,), init_ls, dtype=torch.float32, device=device))
 
@@ -1586,11 +1621,13 @@ def main() -> None:
         )
         wm.eval()
 
-    with torch.random.fork_rng(devices=list(range(torch.cuda.device_count()))):
-        torch.manual_seed(20261205)
-        eval_start = sampler.sample(256, randomize_u_cap=False, fixed_u_cap=U_CAP)
+    eval_start = None
+    if sampler is not None:
+        with torch.random.fork_rng(devices=list(range(torch.cuda.device_count()))):
+            torch.manual_seed(20261205)
+            eval_start = sampler.sample(256, randomize_u_cap=False, fixed_u_cap=U_CAP)
 
-    grasp_stats = {r["gid"]: {"ok": 0, "strict": 0} for r in train_list}
+    grasp_stats: dict[int, dict[str, float]] = {r["gid"]: {"ok": 0.0, "strict": 0.0} for r in train_list}
     # Rolling online-only contact-free FIFO ring (concatenated with permanent `free_core_offline` on each refit)
     free_buf: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
     start_round = 0
@@ -1618,7 +1655,7 @@ def main() -> None:
         policy.load_state_dict(ck["policy"], strict=True)
         critic.load_state_dict(ck["critic"], strict=True)
         with torch.no_grad():
-            log_std.copy_(ck["log_std"].to(device))
+            log_std.copy_(ck["log_std"].to(device).clamp(LOG_STD_MIN, log_std_max))
         opt_pi.load_state_dict(ck["opt_pi"])
         opt_v.load_state_dict(ck["opt_v"])
         if wm is not None:
@@ -1649,7 +1686,7 @@ def main() -> None:
         if online_bank is not None and "online_bank" in ck:
             online_bank.load_state_dict_cpu(ck["online_bank"], build_quads=False, build_face_strata=True)
         for gid_k, st_v in ck.get("grasp_stats", {}).items():
-            grasp_stats[int(gid_k)] = {"ok": int(st_v["ok"]), "strict": int(st_v["strict"])}
+            grasp_stats[int(gid_k)] = {"ok": float(st_v["ok"]), "strict": float(st_v["strict"])}
         start_round = int(ck["completed_round"]) + 1
         stats_initialized = True
         if online_bank is not None and online_bank.size > 0 and wm is not None:
@@ -1793,6 +1830,7 @@ def main() -> None:
                     min_p=float(args.min_p),
                     device=device,
                     explore_random=(not loaded_init_policy),
+                    log_std_max=log_std_max,
                 )
                 obs_flat = exp_batch["obs"].reshape(-1, exp_batch["obs"].shape[-1])
                 priv_flat = exp_batch["priv"].reshape(-1, PRIV_DIM)
@@ -1843,6 +1881,10 @@ def main() -> None:
         cfg_meta["u_cap_range_mm"] = [U_CAP_MIN, U_CAP_MAX]
         cfg_meta["priv_dim"] = PRIV_DIM
         cfg_meta["init_log_std_eff"] = round(float(init_ls), 6)
+        cfg_meta["max_std_eff"] = round(float(args.max_std), 6)
+        cfg_meta["target_kl_eff"] = round(float(args.target_kl), 6)
+        cfg_meta["grasp_stats_decay_eff"] = round(float(args.grasp_stats_decay), 6)
+        cfg_meta["zero_offline"] = bool(zero_offline)
         cfg_meta["critic_warmup_rounds_eff"] = int(critic_warmup_rounds)
         if start_round == 0 or not (out_dir / "config.json").is_file():
             _atomic_write_json(cfg_meta, out_dir / "config.json")
@@ -1869,6 +1911,9 @@ def main() -> None:
                     int(args.seed),
                     rew_cfg,
                     record_ppo=True,
+                    min_fr_mm=min_fr_mm,
+                    log_std_max=log_std_max,
+                    grasp_stats_decay=float(args.grasp_stats_decay),
                 )
                 warmup_only = r_idx < critic_warmup_rounds
                 if warmup_only:
@@ -1886,8 +1931,10 @@ def main() -> None:
                             rew_cfg,
                             ppo_epochs=int(args.ppo_epochs),
                             minibatches=int(args.ppo_minibatches),
+                            target_kl=float(args.target_kl),
                             update_actor=False,
                             v_epochs=10,
+                            log_std_max=log_std_max,
                         )
                     ppo_logs.append(up_info)
                 else:
@@ -1903,10 +1950,42 @@ def main() -> None:
                         rew_cfg,
                         ppo_epochs=int(args.ppo_epochs),
                         minibatches=int(args.ppo_minibatches),
+                        target_kl=float(args.target_kl),
                         update_actor=True,
                         v_epochs=int(args.ppo_epochs),
+                        log_std_max=log_std_max,
                     )
                     ppo_logs.append(up_info)
+                # Zero-offline MF-PPO: fit linear free-space anchor ONCE from early isotropic 6-DoF
+                # contact-free steps (>=2,000 rows, typically Round 0), then freeze so reward stays stationary
+                # and later collinear straight-push free-air steps never degrade (A_lin, B_lin) conditioning.
+                anchor_already_fitted = bool(np.any(A_lin != 0.0) or np.any(B_lin != 0.0))
+                if zero_offline and (not anchor_already_fitted) and real_res.get("free_trans") is not None:
+                    fhx_o, fcmd_o, fdx_o = real_res["free_trans"]
+                    cap_fb = 14_000
+                    if free_buf is None:
+                        free_buf = (fhx_o[-cap_fb:], fcmd_o[-cap_fb:], fdx_o[-cap_fb:])
+                    else:
+                        free_buf = (
+                            np.concatenate([free_buf[0], fhx_o], axis=0)[-cap_fb:],
+                            np.concatenate([free_buf[1], fcmd_o], axis=0)[-cap_fb:],
+                            np.concatenate([free_buf[2], fdx_o], axis=0)[-cap_fb:],
+                        )
+                    if len(free_buf[2]) >= 2_000:
+                        A_cand, B_cand = fit_free_space_anchor(free_buf[0], free_buf[1], free_buf[2], pin_mm=None)
+                        if (
+                            bool(np.all(np.isfinite(A_cand)))
+                            and bool(np.all(np.isfinite(B_cand)))
+                            and float(np.max(np.abs(A_cand))) <= 5.0
+                            and float(np.max(np.abs(B_cand))) <= 5.0
+                        ):
+                            A_lin, B_lin = A_cand, B_cand
+                            print(
+                                f"[ANCHOR] zero-offline MF-PPO fitted & frozen at R{r_idx:02d} "
+                                f"(n={len(free_buf[2])}, A_diag={[round(float(v), 4) for v in np.diag(A_lin)]}, "
+                                f"B_diag={[round(float(v), 4) for v in np.diag(B_lin)]})",
+                                flush=True,
+                            )
                 wm_val_nll = None
                 wm_up_info = None
                 gate0_pol = None
@@ -1938,6 +2017,7 @@ def main() -> None:
                         min_p=float(args.min_p),
                         device=device,
                         explore_random=False,
+                        log_std_max=log_std_max,
                     )
                     is_wu_iter = it_idx < n_warmup_iters
                     up_info = ppo_update(
@@ -1951,8 +2031,10 @@ def main() -> None:
                         rew_cfg,
                         ppo_epochs=int(args.ppo_epochs),
                         minibatches=int(args.ppo_minibatches),
+                        target_kl=float(args.target_kl),
                         update_actor=(not is_wu_iter),
                         v_epochs=(max(12, int(args.ppo_epochs) * 3) if is_wu_iter else int(args.ppo_epochs)),
+                        log_std_max=log_std_max,
                     )
                     up_info["img_strict"] = round(float(ib["strict_rate"].item()), 4)
                     up_info["img_clean15"] = round(float(ib["clean_strict_15"].item()), 4)
@@ -1988,6 +2070,8 @@ def main() -> None:
                         rew_cfg,
                         record_ppo=False,
                         min_fr_mm=min_fr_mm,
+                        log_std_max=log_std_max,
+                        grasp_stats_decay=float(args.grasp_stats_decay),
                     )
                     if real_res["trans"] is not None:
                         hx_o, hxc_o, cmd_o, cd_o, pn_o, dx_o = real_res["trans"]
@@ -2162,7 +2246,7 @@ def main() -> None:
                 f"real_st={real_res['strict_rate']} det_st={real_res['det_strict_rate']} "
                 f"ok={real_res['ok']}/{real_res['attempted']} err={len(real_res['errors'])} "
                 f"img_st={img_summary.get('img_strict_last')} ghost15={img_summary.get('img_ghost15_last')} "
-                f"wm_nll={wm_val_nll} std={ppo_logs[-1]['std_mean']} ({time.time() - t_rd:.1f}s)",
+                f"wm_nll={wm_val_nll} std={ppo_logs[-1]['std_mean']} kl={ppo_logs[-1]['kl']} ks={int(ppo_logs[-1]['kl_stop'])} ({time.time() - t_rd:.1f}s)",
                 flush=True,
             )
         completed_ok = True

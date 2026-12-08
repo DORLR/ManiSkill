@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# DreamIn v2 Stage 2B: Fair High-UTD Model-Free Recurrent PPO Baseline (v1-parity update density).
+# DreamIn v2 Stage 2B: Fair High-UTD Zero-Offline Model-Free Recurrent PPO Baseline.
 #
-# Motivation:
-#   In Stage 2, `modelfree_s0/s1/s2` inherited DreamIn's WM defaults (--online-eps-per-round 96,
-#   --ppo-epochs 4 -> 23,040 steps/update, 694 grad updates per 1M steps), 4.5x fewer gradient
-#   updates per real step than v1's tuned MF-PPO (10,240 steps/update, ppo_epochs=8 -> 3,125/1M).
-#   This standalone script runs a fair, high-UTD MF-PPO baseline (--online-eps-per-round 48 = 11,520
-#   steps/round, --ppo-epochs 8, --ppo-minibatches 4 -> 2,778 grad updates per 1M real steps):
-#     - 1x parity (3 seeds: s0, s1, s2): 48 rounds = 552,960 steps (1.01x DreamIn's 545,280 steps).
-#     - Crossover curve (s0): continued via --resume to 480 rounds = 5,529,600 steps (10.14x DreamIn)
-#       evaluating 1x / 2x / 4x / 6x / 8x / 10x checkpoints on identical locked v2 suites (--seed 20261208).
+# Fixes all 5 baseline-fairness defects caught in our adversarial audit:
+#   1. Analytical v2 MF_OBS_SD / MF_PRIV_SD priors (removes 9x-39x critic/obs suppression).
+#   2. High-UTD PPO (--online-eps-per-round 48 = 11,520 steps/round, --ppo-epochs 8,
+#      --ppo-minibatches 2 = 24 trajs/mb, --target-kl 0.06 to avoid kl_stop truncation).
+#   3. Standard continuous-control exploration (--init-log-std -0.7985077 [std=0.45], --max-std 0.80)
+#      + exponential grasp_stats decay (--grasp-stats-decay 0.95).
+#   4. Strictly ZERO offline data (--states ""; anchor fits online from own free-air steps).
+#   5. Symmetric 5-candidate dev selection grid per variant (matching DreamIn s1/s2's 5 candidates).
 #
-# Safety:
-#   Waits until all 5 Stage 2 locked JSONs reach complete=True and no Stage 2 eval process is alive,
-#   so it never competes with Stage 2's active Vulkan workers or GPU VRAM.
+# Budgets:
+#   - 1x parity (3 seeds: s0, s1, s2): 48 rounds = 552,960 steps (1.01x DreamIn's 545,280 steps).
+#   - Crossover curve (s0): continued via --resume to 480 rounds = 5,529,600 steps (10.14x DreamIn)
+#     evaluating 1x / 2x / 4x / 6x / 8x / 10x checkpoints on identical locked v2 suites (--seed 20261208).
 set -euo pipefail
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 
@@ -31,13 +31,14 @@ trap '' HUP
 CHILD_PIDS=()
 collect_tree() { local p="$1" c; for c in $(pgrep -P "$p" 2>/dev/null || true); do collect_tree "$c"; done; echo "$p"; }
 cleanup() {
+    set +e
     local targets=() p t
-    for p in "${CHILD_PIDS[@]}"; do
+    for p in ${CHILD_PIDS[@]+"${CHILD_PIDS[@]}"}; do
         while IFS= read -r t; do [[ -n "$t" ]] && targets+=("$t"); done < <(collect_tree "$p")
     done
-    for t in "${targets[@]}"; do kill -TERM "$t" 2>/dev/null || true; done
+    for t in ${targets[@]+"${targets[@]}"}; do kill -TERM "$t" 2>/dev/null || true; done
     sleep 2
-    for t in "${targets[@]}"; do kill -KILL "$t" 2>/dev/null || true; done
+    for t in ${targets[@]+"${targets[@]}"}; do kill -KILL "$t" 2>/dev/null || true; done
     exit 130
 }
 trap cleanup INT TERM
@@ -86,11 +87,9 @@ if [[ $waited -eq 1 ]]; then
     echo -e "$(date +%F_%T)\twait_stage2_done\tOK" >> "$STATUS"
 fi
 
-# Preflight: ensure v2 protocol assets and native v2 metadata guards pass
+# Preflight: ensure v2 eval calibration and split exist (zero offline states required for MF-PPO)
 [[ -f "$RES/T_hp_nominal.json" ]] || { echo "[MF_STRONG] missing $RES/T_hp_nominal.json"; exit 1; }
-[[ -s "data_v2/v2_train_states.npz" ]] || { echo "[MF_STRONG] missing data_v2/v2_train_states.npz"; exit 1; }
-"$PY" -c 'import json; d = json.load(open("data_v2/v2_train_states_meta.json")); assert d.get("complete") is True and d.get("zero_v1_rows") is True and d.get("protocol") == "dreamin_v2_cadfree"' \
-    || { echo "[MF_STRONG] invalid data_v2/v2_train_states_meta.json"; exit 1; }
+[[ -s "data/split.json" ]] || { echo "[MF_STRONG] missing data/split.json"; exit 1; }
 
 run_step() {  # run_step <status_name> <log_name> <done-file> <cmd...>
     local name="$1" log_name="$2" done_f="$3"; shift 3
@@ -105,7 +104,6 @@ run_step() {  # run_step <status_name> <log_name> <done-file> <cmd...>
     else
         rc=$?
     fi
-    # Remove completed pid from CHILD_PIDS (safe under set -eu)
     local next=() p
     for p in ${CHILD_PIDS[@]+"${CHILD_PIDS[@]}"}; do
         if [[ "$p" != "$pid" ]]; then next+=("$p"); fi
@@ -122,7 +120,7 @@ run_step() {  # run_step <status_name> <log_name> <done-file> <cmd...>
 
 wait_wave() {
     local label="$1" fail=0 p
-    for p in "${CHILD_PIDS[@]}"; do wait "$p" || fail=1; done
+    for p in ${CHILD_PIDS[@]+"${CHILD_PIDS[@]}"}; do wait "$p" || fail=1; done
     CHILD_PIDS=()
     if [[ $fail -ne 0 ]]; then echo "[MF_STRONG] $label failed; see $STATUS"; exit 1; fi
 }
@@ -134,16 +132,20 @@ train_mf_strong() {  # train_mf_strong <name> <seed> <rounds> <workers>
     [[ -f "$RUNS/$name/train_state.pt" ]] && resume=(--resume)
     run_step "train_${name}_r${rounds}" "train_${name}" "$RUNS/$name/ckpt_r$last.pt" \
         "$PY" scripts/train_cam_dyna.py \
-        --states data_v2/v2_train_states.npz \
+        --states "" \
         --mode modelfree_gru \
         --seed "$seed" \
         --rounds "$rounds" \
         --online-eps-per-round 48 \
         --ppo-epochs 8 \
-        --ppo-minibatches 4 \
+        --ppo-minibatches 2 \
+        --target-kl 0.06 \
+        --init-log-std -0.7985077 \
+        --max-std 0.80 \
+        --grasp-stats-decay 0.95 \
         --out "$RUNS/$name" \
         --workers "$workers" \
-        "${resume[@]}"
+        ${resume[@]+"${resume[@]}"}
 }
 
 # ==============================================================================
@@ -164,42 +166,43 @@ done
 
 # ==============================================================================
 # Wave MF-3A: Dev sweep (dev + dev_inj) & exact 4-port macro selection
+# Symmetric 5-candidate grid per variant (matches DreamIn s1/s2's 5 candidates).
 # ==============================================================================
 CTRL_DEV=()
 REQ_CKPTS=()
 for s in 0 1 2; do
-    for r in 35 39 43 47; do
+    for r in 31 35 39 43 47; do
         rr=$(printf %02d "$r")
         ck="$RUNS/mf_strong_s${s}/ckpt_r${r}.pt"
         REQ_CKPTS+=("$ck")
         CTRL_DEV+=(--ctrl "mf_strong_1x_s${s}@r${rr}=$ck")
     done
 done
-for r in 87 91 95; do
+for r in 79 83 87 91 95; do
     rr=$(printf %03d "$r")
     ck="$RUNS/mf_strong_s0/ckpt_r${r}.pt"
     REQ_CKPTS+=("$ck")
     CTRL_DEV+=(--ctrl "mf_strong_2x_s0@r${rr}=$ck")
 done
-for r in 175 183 191; do
+for r in 159 167 175 183 191; do
     rr=$(printf %03d "$r")
     ck="$RUNS/mf_strong_s0/ckpt_r${r}.pt"
     REQ_CKPTS+=("$ck")
     CTRL_DEV+=(--ctrl "mf_strong_4x_s0@r${rr}=$ck")
 done
-for r in 271 279 287; do
+for r in 255 263 271 279 287; do
     rr=$(printf %03d "$r")
     ck="$RUNS/mf_strong_s0/ckpt_r${r}.pt"
     REQ_CKPTS+=("$ck")
     CTRL_DEV+=(--ctrl "mf_strong_6x_s0@r${rr}=$ck")
 done
-for r in 367 375 383; do
+for r in 351 359 367 375 383; do
     rr=$(printf %03d "$r")
     ck="$RUNS/mf_strong_s0/ckpt_r${r}.pt"
     REQ_CKPTS+=("$ck")
     CTRL_DEV+=(--ctrl "mf_strong_8x_s0@r${rr}=$ck")
 done
-for r in 463 471 479; do
+for r in 447 455 463 471 479; do
     rr=$(printf %03d "$r")
     ck="$RUNS/mf_strong_s0/ckpt_r${r}.pt"
     REQ_CKPTS+=("$ck")
