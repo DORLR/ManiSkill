@@ -92,7 +92,16 @@ from blindins.v2_sim import (  # noqa: E402
     setup_standoff_v2,
 )
 
-MODES = ("cat_ar_gru", "cont_mse_gru", "cat_ar_frozen_gru", "cat_ar_mlp", "modelfree_gru")
+MODES = (
+    "cat_ar_gru",
+    "cont_mse_gru",
+    "cat_ar_frozen_gru",
+    "cont_mse_frozen_gru",
+    "cat_ar_mlp",
+    "cat_ar_frozen_mlp",
+    "cont_mse_frozen_mlp",
+    "modelfree_gru",
+)
 PRIV_DIM = 32  # Stationary infinite-horizon PEB critic (Pardo et al., ICML 2018; no t_frac)
 U_CAP_MIN = 1.25
 U_CAP_MAX = 2.00
@@ -101,15 +110,27 @@ LOG_STD_MAX = math.log(0.40)
 LOG_STD_INIT = math.log(0.22)
 
 # Fixed physical scale priors for Model-Free PPO Round-0 init (zero offline data, exact ratio=1.0 on Round 0)
-# v2: far start (xg0[0] = -35 mm), 0-5 mm lateral offsets, larger per-step actions
-MF_OBS_MU = [0.0] * GRU_IN_DIM
+# v2: centered for far start (xg0[0] = -35 mm -> mid-trajectory ~-15 mm, cov[4] ~+15 mm, pin ~17 mm)
+MF_OBS_MU = [
+    -15.0, 0.0, 0.0, 0.0, 0.0, 0.0,    # xg (6)
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0,      # ug (6)
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0,      # da (6)
+    0.0, 0.0, 0.0, 0.0, 15.0,          # cov (5)
+]
 MF_OBS_SD = [
     15.0, 4.0, 4.0, 1.0, 1.0, 1.0,     # xg (6)
     1.0, 1.0, 1.0, 0.2, 0.2, 0.2,      # ug (6)
     1.2, 1.0, 1.0, 0.08, 0.08, 0.08,   # da (6)
     4.0, 4.0, 4.0, 4.0, 15.0,          # cov (5)
 ]
-MF_PRIV_MU = [0.0] * PRIV_DIM
+MF_PRIV_MU = [
+    -15.0, 0.0, 0.0, 0.0, 0.0, 0.0,    # x (6)
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0,      # eps (6)
+    -15.0, 0.0, 0.0, 0.0, 0.0, 0.0,    # cmd (6)
+    -2.0, 0.0, 0.0, 17.0,              # fr, lat, tilt, pin (4)
+    0.0, 0.0, 0.0, 0.0, -2.0, -0.78,   # cond (6)
+    1.625, 0.0, 0.0, 0.0,              # u_cap, in_hole, st_now, mi (4)
+]
 MF_PRIV_SD = [
     15.0, 4.0, 4.0, 1.0, 1.0, 1.0,     # x (6)
     1.0, 3.0, 3.0, 0.5, 0.5, 0.5,      # eps (6)
@@ -748,6 +769,7 @@ def _real_rollout_worker(job: tuple) -> dict:
         allowed_train_gids,
         record_ppo,
         rew_cfg_dict,
+        min_fr_mm,
     ) = job
     _setup_worker()
     from mani_skill.envs.tasks.tabletop.wminsertion_v2.ports import get_port_spec
@@ -957,7 +979,7 @@ def _real_rollout_worker(job: tuple) -> dict:
             })
 
             if not record_ppo and steps >= 4:
-                ws = workspace_mask_np(x_traj, np.full((steps + 1,), L_mm, dtype=np.float32))
+                ws = workspace_mask_np(x_traj, np.full((steps + 1,), L_mm, dtype=np.float32), min_fr_mm=float(min_fr_mm))
                 for t0 in range(3, steps):
                     if bool(ws[t0 - 3 : t0 + 2].all()):
                         out["hx"].append(x_traj[t0 - 3 : t0 + 1])
@@ -1004,6 +1026,7 @@ def collect_online_real_round(
     seed: int,
     rew_cfg: RewardCfg,
     record_ppo: bool,
+    min_fr_mm: float = -12.0,
 ) -> dict:
     """Collect real ManiSkill episodes strictly on `train` 32 grasps honoring exact `eps_per_round` budget."""
     rng = np.random.default_rng((int(seed) * 10007 + int(round_idx) * 7919 + 13) & 0xFFFFFFFF)
@@ -1072,6 +1095,7 @@ def collect_online_real_round(
             train_gids,
             record_ppo,
             rew_cfg_dict,
+            float(min_fr_mm),
         ))
 
     hx_all, hxc_all, cmd_all, cond_all, pin_all, dx_all = [], [], [], [], [], []
@@ -1309,7 +1333,12 @@ def main() -> None:
     ap.add_argument("--wm-members", type=int, default=5)
     ap.add_argument("--wm-bins", type=int, default=101)
     ap.add_argument("--min-p", type=float, default=0.15)
-    ap.add_argument("--init-wm", default="", help="Optional offline Round-0 WM bundle .pt (e.g. for cat_ar_frozen_gru)")
+    ap.add_argument(
+        "--no-free-gate",
+        action="store_true",
+        help="Ablation: disable linear free-space kinematic gate and train neural WM across all free-space rows (fr >= -40 mm)",
+    )
+    ap.add_argument("--init-wm", default="", help="Optional WM bundle .pt (e.g. wm_r0.pt or converged wm_r18.pt for frozen-WM transfer)")
     ap.add_argument(
         "--init-policy",
         default="",
@@ -1363,6 +1392,8 @@ def main() -> None:
         )
     if args.mode == "modelfree_gru" and args.init_wm:
         raise ValueError("--init-wm is invalid for mode='modelfree_gru'")
+    if args.mode == "modelfree_gru" and args.no_free_gate:
+        raise ValueError("--no-free-gate is invalid for mode='modelfree_gru'")
     if args.mode == "modelfree_gru" and args.online_eps_per_round < 2:
         raise ValueError("modelfree_gru requires --online-eps-per-round >= 2 for PPO batching")
 
@@ -1409,7 +1440,9 @@ def main() -> None:
             raise RuntimeError(f"Train grasp {r['grasp']} (gid={r['gid']}) missing from {states_path}")
         pin_by_gid[r["gid"]] = float(np.median(z["pin_mm"][m]))
 
-    ws = workspace_mask_np(z["x"], z["pin_mm"])
+    use_free_space_gate = not bool(args.no_free_gate)
+    min_fr_mm = -12.0 if use_free_space_gate else -40.0
+    ws = workspace_mask_np(z["x"], z["pin_mm"], min_fr_mm=min_fr_mm)
     fit_mask = (~is_test) & (~val_mask) & ws
     val_tr_mask = (~is_test) & val_mask & ws
     hx_f, hxc_f, cmd_f, cd_f, pn_f, dx_f = extract_1step_transitions(
@@ -1474,9 +1507,9 @@ def main() -> None:
     rew_cfg = RewardCfg()
 
     is_modelfree = args.mode == "modelfree_gru"
-    is_cat = args.mode in ("cat_ar_gru", "cat_ar_frozen_gru", "cat_ar_mlp")
-    freeze_wm = args.mode == "cat_ar_frozen_gru"
-    policy_type = "mlp" if args.mode == "cat_ar_mlp" else "gru"
+    is_cat = args.mode in ("cat_ar_gru", "cat_ar_frozen_gru", "cat_ar_mlp", "cat_ar_frozen_mlp")
+    freeze_wm = args.mode in ("cat_ar_frozen_gru", "cont_mse_frozen_gru", "cat_ar_frozen_mlp", "cont_mse_frozen_mlp")
+    policy_type = "mlp" if args.mode in ("cat_ar_mlp", "cat_ar_frozen_mlp", "cont_mse_frozen_mlp") else "gru"
     expected_wm_type = "cat_ar_resmlp_ens" if is_cat else "cont_mse_resmlp_ens"
 
     if policy_type == "gru":
@@ -1529,6 +1562,7 @@ def main() -> None:
                 depth=int(args.wm_depth),
                 seed=int(args.seed),
                 default_min_p=float(args.min_p),
+                use_free_space_gate=use_free_space_gate,
             ).to(device)
         else:
             dx_sd = np.maximum(dx_f.std(axis=0).astype(np.float32), 1e-3)
@@ -1541,6 +1575,7 @@ def main() -> None:
                 depth=int(args.wm_depth),
                 seed=int(args.seed),
                 default_min_p=float(args.min_p),
+                use_free_space_gate=use_free_space_gate,
             ).to(device)
         wm.set_input_stats(
             base_bank.hx[: base_bank.size],
@@ -1589,6 +1624,11 @@ def main() -> None:
         if wm is not None:
             if "wm_bundle" not in ck or ck["wm_bundle"].get("wm_type") != expected_wm_type:
                 raise ValueError(f"Resume wm_bundle mismatch: expected {expected_wm_type!r}")
+            saved_gate = bool(ck["wm_bundle"].get("cfg", {}).get("use_free_space_gate", True))
+            if saved_gate != use_free_space_gate:
+                raise ValueError(
+                    f"Resume use_free_space_gate mismatch: checkpoint={saved_gate} vs --no-free-gate={args.no_free_gate}"
+                )
             wm.load_state_dict(ck["wm_bundle"]["state_dict"], strict=True)
             wm.eval()
             A_lin = wm.A_lin.detach().cpu().numpy().astype(np.float32)
@@ -1686,6 +1726,11 @@ def main() -> None:
                 bundle = torch.load(init_p, map_location="cpu", weights_only=True)
                 if bundle.get("wm_type") != expected_wm_type:
                     raise ValueError(f"--init-wm type {bundle.get('wm_type')!r} != expected {expected_wm_type!r}")
+                bundle_gate = bool(bundle.get("cfg", {}).get("use_free_space_gate", True))
+                if bundle_gate != use_free_space_gate:
+                    raise ValueError(
+                        f"--init-wm use_free_space_gate={bundle_gate} conflicts with --no-free-gate={args.no_free_gate}"
+                    )
                 wm.load_state_dict(bundle["state_dict"], strict=True)
                 wm.eval()
                 A_lin = wm.A_lin.detach().cpu().numpy().astype(np.float32)
@@ -1783,6 +1828,8 @@ def main() -> None:
         cfg_meta["box_mm"] = [float(v) for v in BOX]
         cfg_meta["rot_lever_mm"] = float(ROT_LEVER_MM)
         cfg_meta["xg0_axial_mm"] = float(XG0_AXIAL_MM)
+        cfg_meta["use_free_space_gate"] = bool(use_free_space_gate)
+        cfg_meta["min_fr_mm"] = float(min_fr_mm)
         cfg_meta["free_space_gate_mm"] = float(FREE_SPACE_GATE_MM)
         cfg_meta["fixed_grasp"] = {
             "pitch_deg": FIXED_GRASP_PITCH_DEG,
@@ -1940,6 +1987,7 @@ def main() -> None:
                         int(args.seed),
                         rew_cfg,
                         record_ppo=False,
+                        min_fr_mm=min_fr_mm,
                     )
                     if real_res["trans"] is not None:
                         hx_o, hxc_o, cmd_o, cd_o, pn_o, dx_o = real_res["trans"]

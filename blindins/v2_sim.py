@@ -120,10 +120,14 @@ class DiskErrorSampler:
         return eps
 
 
-def sample_fixed_grasp(rng: np.random.Generator) -> tuple[float, float]:
+def sample_fixed_grasp(
+    rng: np.random.Generator,
+    pitch_jitter_deg: float = GRASP_PITCH_JITTER_DEG,
+    pos_jitter_m: float = GRASP_POS_JITTER_M,
+) -> tuple[float, float]:
     """Fixed repeatable grasp `(pitch_deg, grasp_pos_m)` plus uniform calibration jitter."""
-    pitch = FIXED_GRASP_PITCH_DEG + float(rng.uniform(-1.0, 1.0)) * GRASP_PITCH_JITTER_DEG
-    pos = FIXED_GRASP_POS_M + float(rng.uniform(-1.0, 1.0)) * GRASP_POS_JITTER_M
+    pitch = FIXED_GRASP_PITCH_DEG + float(rng.uniform(-1.0, 1.0)) * float(pitch_jitter_deg)
+    pos = FIXED_GRASP_POS_M + float(rng.uniform(-1.0, 1.0)) * float(pos_jitter_m)
     return float(pitch), float(pos)
 
 

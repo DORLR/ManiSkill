@@ -50,6 +50,7 @@ from blindins.core import (  # noqa: E402
     EPS_LAT_RADIUS_MM,
     EPS_ROT_MM,
     FIXED_GRASP_POS_M,
+    GRASP_PITCH_JITTER_DEG,
     GRASP_POS_JITTER_M,
     HIST,
     HOVER_GAP_MM,
@@ -85,7 +86,7 @@ def _atomic_write_json(obj: dict, path: Path) -> None:
     try:
         tmp.write_text(json.dumps(obj, indent=2), encoding="utf-8")
         os.replace(tmp, path)
-    except Exception:
+    except BaseException:
         tmp.unlink(missing_ok=True)
         raise
 
@@ -429,6 +430,11 @@ def _load_controllers(ctrl_specs: list[str], root: Path) -> list[tuple[str, obje
         if target != "straight_push":
             tp = Path(target) if Path(target).is_absolute() else root / target
             target = str(tp.resolve())
+            ck_meta = torch.load(target, map_location="cpu", weights_only=True)
+            if ck_meta.get("protocol") != "dreamin_v2_cadfree":
+                raise ValueError(
+                    f"V1 DATA/CKPT GUARD: controller {name} ({target}) missing protocol='dreamin_v2_cadfree'"
+                )
         _nm, ctrl, kind = load_controller(
             f"{name}={target}", torch.device("cpu"), allow_gen_cuda=False, allow_v2=True
         )
@@ -582,7 +588,7 @@ def _posthoc_error(
 _WCTX: dict = {}
 
 
-def _init_worker(root_s: str, suite: str, ctrl_specs: list[str], T_hp_nom: list, steps: int, u_cap: float, vk_icd: str | None, diag_only: bool) -> None:
+def _init_worker(root_s: str, suite: str, ctrl_specs: list[str], T_hp_nom: list, steps: int, u_cap: float, clearance_mm: float | None, vk_icd: str | None, diag_only: bool) -> None:
     cv2.setNumThreads(1)
     torch.set_num_threads(1)
     root = Path(root_s).resolve()
@@ -602,6 +608,7 @@ def _init_worker(root_s: str, suite: str, ctrl_specs: list[str], T_hp_nom: list,
     _WCTX["T_hp_nom"] = np.asarray(T_hp_nom, dtype=np.float64)
     _WCTX["steps"] = int(steps)
     _WCTX["u_cap"] = float(u_cap)
+    _WCTX["clearance_m"] = None if clearance_mm is None else float(clearance_mm) / 1000.0
     _WCTX["diag_only"] = bool(diag_only)
 
 
@@ -615,19 +622,32 @@ def _fail_rec(ep: dict, stage: str, reason: str, err: dict | None) -> dict:
 def _worker_job(job: tuple[str, list[dict]]) -> list[tuple[int, dict]]:
     from blindins.cam_goal import place_at_cam_preinsert
     from blindins.core import clone_state_dict
+    from blindins.unseen_shapes import set_socket_clearance_m
     from wm.env.robot import Robot
 
     port, ep_list = job
     controllers = _WCTX["controllers"]
     T_hp_nom = _WCTX["T_hp_nom"]
+    clearance_m = _WCTX["clearance_m"]
     out: list[tuple[int, dict]] = []
     robot = None
     try:
         robot = Robot(port)
+        if clearance_m is not None:
+            set_socket_clearance_m(robot, float(clearance_m))
         for ep in ep_list:
             p_idx = int(ep["plan_idx"])
             try:
                 robot.reset(int(ep["ep_seed"]), float(ep["pitch_deg"]), float(ep["grasp_pos_m"]))
+                if clearance_m is not None:
+                    if (
+                        abs(float(robot.base.port_spec.clearance_m) - float(clearance_m)) > 1e-9
+                        or abs(float(robot.port_spec.clearance_m) - float(clearance_m)) > 1e-9
+                    ):
+                        raise RuntimeError(
+                            f"Clearance drift after reset: expected {clearance_m}, "
+                            f"got base={robot.base.port_spec.clearance_m}, robot={robot.port_spec.clearance_m}"
+                        )
                 rng_cam = np.random.default_rng(int(ep["cam_seed"]))
                 est = run_cadfree_port_perception(robot, T_hp_nom, rng_cam, noise_cfg=_WCTX["noise_cfg"])
                 if not est.get("ok"):
@@ -685,7 +705,14 @@ def _worker_job(job: tuple[str, list[dict]]) -> list[tuple[int, dict]]:
 # ---------------------------------------------------------------------------------------------------------------
 # Plan + summary
 # ---------------------------------------------------------------------------------------------------------------
-def build_v2_plan(suite: str, root: Path, seed: int, inject_radius_mm: float) -> list[dict]:
+def build_v2_plan(
+    suite: str,
+    root: Path,
+    seed: int,
+    inject_radius_mm: float,
+    grasp_pitch_jitter_deg: float = GRASP_PITCH_JITTER_DEG,
+    grasp_pos_jitter_mm: float = GRASP_POS_JITTER_M * 1000.0,
+) -> list[dict]:
     from mani_skill.envs.tasks.tabletop.wminsertion_v2 import ports
     from scripts.eval_live_cam import _build_episode_plan
 
@@ -694,10 +721,19 @@ def build_v2_plan(suite: str, root: Path, seed: int, inject_radius_mm: float) ->
         suite=base, split_path=root / "data/split.json", episodes_per_grasp=EPISODES_PER_GRASP_BY_SUITE[suite],
         clearances_mm=[0.50], ood_radii_mm=[], seed=int(seed),
     )
-    # Physical housing validity check (plan-time only, NEVER passed to perception/control):
-    # ensure fixed grasp [-20 +- 1 mm] stays strictly inside every evaluated shape's housing window.
-    g_lo = FIXED_GRASP_POS_M - GRASP_POS_JITTER_M
-    g_hi = FIXED_GRASP_POS_M + GRASP_POS_JITTER_M
+    # Physical housing & ManiSkill env validity check (plan-time only, NEVER passed to perception/control):
+    # ensure fixed grasp stays strictly inside both housing window and env bounds ([-30, -10] mm, [-60, -20] deg).
+    from blindins.core import FIXED_GRASP_PITCH_DEG
+
+    p_lo = float(FIXED_GRASP_PITCH_DEG) - float(grasp_pitch_jitter_deg)
+    p_hi = float(FIXED_GRASP_PITCH_DEG) + float(grasp_pitch_jitter_deg)
+    if not (-60.0 <= p_lo and p_hi <= -20.0):
+        raise ValueError(f"Fixed grasp pitch range [{p_lo:.2f}, {p_hi:.2f}] deg outside env range [-60, -20] deg")
+    pos_jitter_m = float(grasp_pos_jitter_mm) / 1000.0
+    g_lo = FIXED_GRASP_POS_M - pos_jitter_m
+    g_hi = FIXED_GRASP_POS_M + pos_jitter_m
+    if not (-0.030 <= g_lo and g_hi <= -0.010):
+        raise ValueError(f"Fixed grasp pos range [{g_lo:.4f}, {g_hi:.4f}] m outside env range [-0.030, -0.010] m")
     for sh in sorted({ep["port"] for ep in plan}):
         hx_m = float(ports.get_port_spec(sh).housing_half_size_m[0])
         g_min_m = max(-2.0 * hx_m + 0.008, -0.032)
@@ -715,7 +751,11 @@ def build_v2_plan(suite: str, root: Path, seed: int, inject_radius_mm: float) ->
             ep["ep_seed"] = int(np.random.default_rng([int(seed), code, i, 1]).integers(1_000_000, 2_000_000_000))
             ep["cam_seed"] = int(np.random.default_rng([int(seed), code, i, 2]).integers(0, 2**32 - 1))
         ep["plan_grasp_ignored"] = [ep.pop("pitch_deg"), ep.pop("grasp_pos_m")]
-        ep["pitch_deg"], ep["grasp_pos_m"] = sample_fixed_grasp(np.random.default_rng([int(seed), code, i, 3]))
+        ep["pitch_deg"], ep["grasp_pos_m"] = sample_fixed_grasp(
+            np.random.default_rng([int(seed), code, i, 3]),
+            pitch_jitter_deg=float(grasp_pitch_jitter_deg),
+            pos_jitter_m=pos_jitter_m,
+        )
         if suite != base:
             rng_i = np.random.default_rng([int(seed), code, i, 4])
             r = float(inject_radius_mm) * math.sqrt(float(rng_i.random()))
@@ -845,6 +885,9 @@ def main() -> None:
     ap.add_argument("--ctrl", action="append", default=[], help="name=spec; spec in {straight_push, <ckpt.pt>}")
     ap.add_argument("--t-hp", default="results_v2_cadfree/T_hp_nominal.json")
     ap.add_argument("--inject-radius-mm", type=float, default=5.0)
+    ap.add_argument("--clearance-mm", type=float, default=None, help="Optional socket clearance override in mm (e.g. 0.25 or 0.15 for tight-clearance stress test)")
+    ap.add_argument("--grasp-pitch-jitter-deg", type=float, default=float(GRASP_PITCH_JITTER_DEG))
+    ap.add_argument("--grasp-pos-jitter-mm", type=float, default=float(GRASP_POS_JITTER_M * 1000.0))
     ap.add_argument("--steps", type=int, default=V2_STEPS)
     ap.add_argument("--u-cap", type=float, default=U_CAP)
     ap.add_argument("--seed", type=int, default=20261208)
@@ -860,6 +903,12 @@ def main() -> None:
         raise ValueError("steps >= 1, workers >= 1, finite u_cap > 0 required")
     if not (math.isfinite(args.inject_radius_mm) and args.inject_radius_mm >= 0):
         raise ValueError("--inject-radius-mm must be finite >= 0")
+    if args.clearance_mm is not None and not (math.isfinite(float(args.clearance_mm)) and 0.05 <= float(args.clearance_mm) <= 2.0):
+        raise ValueError(f"--clearance-mm must be in [0.05, 2.0], got {args.clearance_mm}")
+    if not (math.isfinite(args.grasp_pitch_jitter_deg) and args.grasp_pitch_jitter_deg >= 0):
+        raise ValueError("--grasp-pitch-jitter-deg must be finite >= 0")
+    if not (math.isfinite(args.grasp_pos_jitter_mm) and args.grasp_pos_jitter_mm >= 0):
+        raise ValueError("--grasp-pos-jitter-mm must be finite >= 0")
     if args.diag_only and args.ctrl:
         raise ValueError("--diag-only cannot be combined with --ctrl")
     if not args.diag_only and not args.ctrl:
@@ -890,6 +939,9 @@ def main() -> None:
         "seed": int(args.seed), "steps": int(args.steps), "u_cap_mm": float(args.u_cap),
         "limit": int(args.limit),
         "inject_radius_mm": float(args.inject_radius_mm), "rot_lever_mm": float(ROT_LEVER_MM),
+        "clearance_mm": None if args.clearance_mm is None else float(args.clearance_mm),
+        "grasp_pitch_jitter_deg": float(args.grasp_pitch_jitter_deg),
+        "grasp_pos_jitter_mm": float(args.grasp_pos_jitter_mm),
         "hover": {"L_nom_mm": L_HOVER_NOM_MM, "gap_mm": HOVER_GAP_MM, "approach_gap_mm": APPROACH_GAP_MM},
         "act_scale": ACT_SCALE.tolist(), "box": BOX.tolist(), "t_hp_file": str(thp_p),
         "controllers": args.ctrl, "diag_only": bool(args.diag_only), "suites": {},
@@ -899,7 +951,11 @@ def main() -> None:
     t_all = time.time()
     for suite in args.suites:
         t0 = time.time()
-        plan = build_v2_plan(suite, root, args.seed, args.inject_radius_mm)
+        plan = build_v2_plan(
+            suite, root, args.seed, args.inject_radius_mm,
+            grasp_pitch_jitter_deg=float(args.grasp_pitch_jitter_deg),
+            grasp_pos_jitter_mm=float(args.grasp_pos_jitter_mm),
+        )
         if args.limit and args.limit < len(plan):
             idx = np.unique(np.linspace(0, len(plan) - 1, int(args.limit)).round().astype(int))
             plan = [plan[i] for i in idx]
@@ -913,7 +969,7 @@ def main() -> None:
         merged: list[tuple[int, dict]] = []
         ex = concurrent.futures.ProcessPoolExecutor(
             max_workers=min(int(args.workers), len(jobs)), mp_context=mp.get_context("spawn"), initializer=_init_worker,
-            initargs=(str(root), suite, args.ctrl, T_hp_nom.tolist(), int(args.steps), float(args.u_cap), args.vk_icd, bool(args.diag_only)),
+            initargs=(str(root), suite, args.ctrl, T_hp_nom.tolist(), int(args.steps), float(args.u_cap), args.clearance_mm, args.vk_icd, bool(args.diag_only)),
         )
         try:
             futs = [ex.submit(_worker_job, j) for j in jobs]

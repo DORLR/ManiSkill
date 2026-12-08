@@ -75,6 +75,7 @@ class ContMSEWorldModelEnsemble(nn.Module):
         head_hidden: int = 128,
         seed: int = 0,
         default_min_p: float = 0.15,
+        use_free_space_gate: bool = True,
     ):
         super().__init__()
         dx_sd_t = torch.as_tensor(dx_sd, dtype=torch.float32).detach().cpu().clone()
@@ -101,6 +102,7 @@ class ContMSEWorldModelEnsemble(nn.Module):
         self.depth = int(depth)
         self.head_hidden = int(head_hidden)
         self.default_min_p = float(default_min_p)
+        self.use_free_space_gate = bool(use_free_space_gate)
 
         members = []
         fork_devs = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
@@ -366,8 +368,11 @@ class ContMSEWorldModelEnsemble(nn.Module):
         v_now = torch.clamp(hist_x[:, -1] - hist_x[:, -2], -self.v_phys, self.v_phys)
         f_lin = u_now @ self.A_lin.T + v_now @ self.B_lin.T
         # v2 free-space kinematic gate (identical to CatARWorldModelEnsemble.step)
-        free = (x_cur[:, 0] + pin) < -float(FREE_SPACE_GATE_MM)
-        dx_out = torch.where(free[:, None], f_lin, dx_out)
+        if self.use_free_space_gate:
+            free = (x_cur[:, 0] + pin) < -float(FREE_SPACE_GATE_MM)
+            dx_out = torch.where(free[:, None], f_lin, dx_out)
+        else:
+            free = torch.zeros((B,), dtype=torch.bool, device=x_cur.device)
         x_next = x_cur + dx_out
         r_pred = dx_out - f_lin
 
@@ -425,6 +430,7 @@ class ContMSEWorldModelEnsemble(nn.Module):
                 "depth": self.depth,
                 "head_hidden": self.head_hidden,
                 "default_min_p": float(self.default_min_p),
+                "use_free_space_gate": bool(self.use_free_space_gate),
             },
             "state_dict": {k: v.detach().cpu().clone() for k, v in self.state_dict().items()},
         }
@@ -448,6 +454,7 @@ class ContMSEWorldModelEnsemble(nn.Module):
             depth=cfg["depth"],
             head_hidden=cfg["head_hidden"],
             default_min_p=float(cfg.get("default_min_p", 0.15)),
+            use_free_space_gate=bool(cfg.get("use_free_space_gate", True)),
         ).to(_resolve_device(device))
         ens.load_state_dict(sd, strict=True)
         ens.eval()

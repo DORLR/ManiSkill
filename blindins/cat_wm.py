@@ -70,12 +70,19 @@ def _fork_cuda_devices(dev: torch.device) -> list[int]:
     return []
 
 
-def workspace_mask_np(x: np.ndarray, pin_mm: np.ndarray) -> np.ndarray:
-    """Reject fell-off-table outliers for the neural contact WM (v2 lateral BOX 14 + 2 mm margin; fr >= -12 mm
-    keeps near-contact & contact transitions while far free space fr < -FREE_SPACE_GATE_MM uses the linear gate)."""
+def workspace_mask_np(x: np.ndarray, pin_mm: np.ndarray, min_fr_mm: float = -12.0) -> np.ndarray:
+    """Reject fell-off-table outliers for the neural contact WM (v2 lateral BOX 14 + 2 mm margin; default fr >= -12 mm
+    keeps near-contact & contact transitions while far free space fr < -FREE_SPACE_GATE_MM uses the linear gate;
+    pass min_fr_mm=-40.0 for the --no-free-gate ablation so the neural WM trains on all free-space rows too)."""
     fr = x[:, 0] + pin_mm
     lat = np.linalg.norm(x[:, 1:3], axis=-1)
-    return (lat <= 16.0) & (fr >= -12.0) & (x[:, 0] <= 5.0) & np.all(np.isfinite(x), axis=-1) & np.isfinite(pin_mm)
+    return (
+        (lat <= 16.0)
+        & (fr >= float(min_fr_mm))
+        & (x[:, 0] <= 5.0)
+        & np.all(np.isfinite(x), axis=-1)
+        & np.isfinite(pin_mm)
+    )
 
 
 def build_symlog_bins(
@@ -294,6 +301,7 @@ class CatARWorldModelEnsemble(nn.Module):
         head_hidden: int = 128,
         seed: int = 0,
         default_min_p: float = 0.15,
+        use_free_space_gate: bool = True,
     ):
         super().__init__()
         bins_t = torch.as_tensor(bins, dtype=torch.float32).detach().cpu().clone()
@@ -335,6 +343,7 @@ class CatARWorldModelEnsemble(nn.Module):
         self.head_hidden = int(head_hidden)
         self.n_bins = int(bins_t.shape[1])
         self.default_min_p = float(default_min_p)
+        self.use_free_space_gate = bool(use_free_space_gate)
 
         members = []
         fork_devs = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
@@ -699,8 +708,11 @@ class CatARWorldModelEnsemble(nn.Module):
         f_lin = u_now @ self.A_lin.T + v_now @ self.B_lin.T
         # v2 free-space kinematic gate: tip >= FREE_SPACE_GATE_MM in front of the board cannot touch anything,
         # so the next state follows the linear free-space tracking model exactly (r_pred = 0, zero epistemic).
-        free = (x_cur[:, 0] + pin) < -float(FREE_SPACE_GATE_MM)
-        dx_out = torch.where(free[:, None], f_lin, dx_out)
+        if self.use_free_space_gate:
+            free = (x_cur[:, 0] + pin) < -float(FREE_SPACE_GATE_MM)
+            dx_out = torch.where(free[:, None], f_lin, dx_out)
+        else:
+            free = torch.zeros((B,), dtype=torch.bool, device=x_cur.device)
         x_next = x_cur + dx_out
         r_pred = dx_out - f_lin
         if return_mi:
@@ -758,6 +770,7 @@ class CatARWorldModelEnsemble(nn.Module):
                 "head_hidden": self.head_hidden,
                 "n_bins": self.n_bins,
                 "default_min_p": float(self.default_min_p),
+                "use_free_space_gate": bool(self.use_free_space_gate),
             },
             "state_dict": {k: v.detach().cpu().clone() for k, v in self.state_dict().items()},
         }
@@ -784,6 +797,7 @@ class CatARWorldModelEnsemble(nn.Module):
             depth=cfg["depth"],
             head_hidden=cfg["head_hidden"],
             default_min_p=float(cfg.get("default_min_p", 0.15)),
+            use_free_space_gate=bool(cfg.get("use_free_space_gate", True)),
         ).to(_resolve_device(device))
         ens.load_state_dict(sd, strict=True)
         ens.eval()
