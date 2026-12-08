@@ -1976,14 +1976,23 @@ def main() -> None:
                         if (
                             bool(np.all(np.isfinite(A_cand)))
                             and bool(np.all(np.isfinite(B_cand)))
-                            and float(np.max(np.abs(A_cand))) <= 5.0
-                            and float(np.max(np.abs(B_cand))) <= 5.0
+                            and float(np.max(np.abs(A_cand))) <= 25.0
+                            and float(np.max(np.abs(B_cand))) <= 25.0
                         ):
                             A_lin, B_lin = A_cand, B_cand
                             print(
                                 f"[ANCHOR] zero-offline MF-PPO fitted & frozen at R{r_idx:02d} "
-                                f"(n={len(free_buf[2])}, A_diag={[round(float(v), 4) for v in np.diag(A_lin)]}, "
+                                f"(n={len(free_buf[2])}, max_A={float(np.max(np.abs(A_lin))):.2f}, "
+                                f"max_B={float(np.max(np.abs(B_lin))):.2f}, "
+                                f"A_diag={[round(float(v), 4) for v in np.diag(A_lin)]}, "
                                 f"B_diag={[round(float(v), 4) for v in np.diag(B_lin)]})",
+                                flush=True,
+                            )
+                        else:
+                            print(
+                                f"[WARN ANCHOR] rejected zero-offline anchor fit at R{r_idx:02d} "
+                                f"(finite={bool(np.all(np.isfinite(A_cand)) and np.all(np.isfinite(B_cand)))}, "
+                                f"max_A={float(np.max(np.abs(A_cand))):.2f}, max_B={float(np.max(np.abs(B_cand))):.2f})",
                                 flush=True,
                             )
                 wm_val_nll = None
