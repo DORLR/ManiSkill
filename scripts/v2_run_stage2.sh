@@ -7,9 +7,9 @@
 # Wave 2A: Train cat_ar_mp03_s1, cont_mse_s1, modelfree_s0 (108 rounds = 2.49M steps: 1x/2x/3x/4.6x crossover).
 # Wave 2B: Train cat_ar_mp03_s2, cont_mse_s2, modelfree_s1 & modelfree_s2 (24 rounds = 553K steps = 1x parity).
 # Wave 2C: Train architectural ablations: cat_ar_mlp_s0 (no-GRU) + cat_ar_nogate_s0 (free-space gate OFF).
-# Wave 3A: Dev sweeps (dev + dev_inj) & 4-port macro checkpoint selection (selected_s2_main.json, selected_s2_abl.json).
-# Wave 3B: Locked 4-suite evaluations (test, test_inj, unseen_f, unseen_g) for main + ablations/transfers.
-# Wave 3C: Locked stress tests: tight clearance (0.25 mm, 0.15 mm) + large uncalibrated grasp jitter (+-5 deg, +-3 mm).
+# Wave 3A: Main dev sweep & 4-port macro selection (selected_s2_main.json).
+# Wave 3B/3C (parallel <=36 Vulkan workers): Lane 1 final_eval_s2_main (14w) || Lane 2 abl dev->select->final_eval_s2_abl (12w) || Lane 3 clearance stress 0.25->0.15 (10w).
+# Wave 3D (final sentinel, 36w): stress_jitter_5deg_3mm (+-5 deg, +-3 mm) runs last after Wave 3 parallel barrier.
 set -euo pipefail
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 
@@ -25,11 +25,15 @@ exec 9>logs_v2/.stage2.lock
 if ! flock -n 9; then echo "[STAGE2] another stage2 instance is running"; exit 1; fi
 trap '' HUP
 CHILD_PIDS=()
-kill_tree() { local p="$1" sig="${2:-TERM}" c; for c in $(pgrep -P "$p" 2>/dev/null || true); do kill_tree "$c" "$sig"; done; kill "-$sig" "$p" 2>/dev/null || true; }
+collect_tree() { local p="$1" c; for c in $(pgrep -P "$p" 2>/dev/null || true); do collect_tree "$c"; done; echo "$p"; }
 cleanup() {
-    for p in "${CHILD_PIDS[@]}"; do kill_tree "$p" TERM; done
+    local targets=() p t
+    for p in "${CHILD_PIDS[@]}"; do
+        while IFS= read -r t; do [[ -n "$t" ]] && targets+=("$t"); done < <(collect_tree "$p")
+    done
+    for t in "${targets[@]}"; do kill -TERM "$t" 2>/dev/null || true; done
     sleep 2
-    for p in "${CHILD_PIDS[@]}"; do kill_tree "$p" KILL; done
+    for t in "${targets[@]}"; do kill -KILL "$t" 2>/dev/null || true; done
     exit 130
 }
 trap cleanup INT TERM
@@ -177,7 +181,7 @@ for s in 0 1 2; do
 done
 
 run_step dev_sweep_s2_main "$RES/dev_sweep_s2_main.json" \
-    "$PY" scripts/v2_eval_cadfree.py --suites dev dev_inj --seed 20261208 --workers 12 \
+    "$PY" scripts/v2_eval_cadfree.py --suites dev dev_inj --seed 20261208 --workers 18 \
     --out "$RES/dev_sweep_s2_main.json" "${CTRL_MAIN[@]}"
 run_step dev_select_s2_main "$RES/selected_s2_main.json" \
     "$PY" scripts/v2_select_dev.py --dev-json "$RES/dev_sweep_s2_main.json" --out "$RES/selected_s2_main.json"
@@ -191,14 +195,14 @@ for var in cat_ar_xfer_gru_s1 cat_ar_xfer_mlp_s1 cont_mse_xfer_gru_s1 cont_mse_x
     done
 done
 
-run_step dev_sweep_s2_abl "$RES/dev_sweep_s2_abl.json" \
-    "$PY" scripts/v2_eval_cadfree.py --suites dev dev_inj --seed 20261208 --workers 12 \
-    --out "$RES/dev_sweep_s2_abl.json" "${CTRL_ABL[@]}"
-run_step dev_select_s2_abl "$RES/selected_s2_abl.json" \
-    "$PY" scripts/v2_select_dev.py --dev-json "$RES/dev_sweep_s2_abl.json" --out "$RES/selected_s2_abl.json"
-
 # ==============================================================================
-# Wave 3B: Locked 4-suite evaluations (test, test_inj, unseen_f, unseen_g)
+# Wave 3 Parallel: Run independent locked evaluations concurrently across 3 lanes
+# Peak <= 36 Vulkan workers (36 * 820 MiB worst-case = 29.5 GiB < 32.0 GiB VRAM):
+#   Lane 1: final_eval_s2_main (14w) — depends only on selected_s2_main.json
+#   Lane 2: dev_sweep_s2_abl (12w) -> dev_select_s2_abl -> final_eval_s2_abl (12w)
+#   Lane 3: stress_clearance_025 (10w) -> stress_clearance_015 (10w)
+# Final barrier (Wave 3D): stress_jitter_5deg_3mm (36w) runs last so its complete=True
+# remains the strict completion sentinel for all Stage 2 deliverables.
 # ==============================================================================
 PY_MAIN="$("$PY" - "$RES/selected_v2_dev.json" "$RES/selected_s2_main.json" <<'EOF'
 import json, sys
@@ -219,35 +223,6 @@ EOF
 [[ -n "$PY_MAIN" ]] || { echo "[STAGE2] failed to parse main controllers"; exit 1; }
 mapfile -t FINAL_MAIN <<< "$PY_MAIN"
 
-run_step final_eval_s2_main "$RES/final_eval_s2_main.json" \
-    "$PY" scripts/v2_eval_cadfree.py --allow-test --seed 20261208 \
-    --suites test test_inj unseen_f unseen_g --workers 12 \
-    --out "$RES/final_eval_s2_main.json" "${FINAL_MAIN[@]}"
-
-PY_ABL="$("$PY" - "$RES/selected_v2_dev.json" "$RES/selected_s2_abl.json" <<'EOF'
-import json, sys
-s1 = json.load(open(sys.argv[1]))
-s2 = json.load(open(sys.argv[2]))
-assert s1.get("complete") is True and s2.get("complete") is True
-merged = {k: s1["selected"][k]["spec"] for k in ("cat_ar_s0", "cont_mse_s0", "straight_push")}
-for k, v in s2["selected"].items():
-    assert k not in merged, f"duplicate key {k}"
-    merged[k] = v["spec"]
-for k in sorted(merged):
-    print("--ctrl"); print(f"{k}={merged[k]}")
-EOF
-)"
-[[ -n "$PY_ABL" ]] || { echo "[STAGE2] failed to parse abl controllers"; exit 1; }
-mapfile -t FINAL_ABL <<< "$PY_ABL"
-
-run_step final_eval_s2_abl "$RES/final_eval_s2_abl.json" \
-    "$PY" scripts/v2_eval_cadfree.py --allow-test --seed 20261208 \
-    --suites test test_inj unseen_f unseen_g --workers 12 \
-    --out "$RES/final_eval_s2_abl.json" "${FINAL_ABL[@]}"
-
-# ==============================================================================
-# Wave 3C: Stress tests (tight clearance 0.25/0.15 mm + large uncalibrated grasp jitter +-5deg/+-3mm)
-# ==============================================================================
 PY_STRESS="$("$PY" - "$RES/selected_v2_dev.json" "$RES/selected_s2_main.json" <<'EOF'
 import json, sys
 d1 = json.load(open(sys.argv[1]))
@@ -276,20 +251,94 @@ EOF
 [[ -n "$PY_STRESS" ]] || { echo "[STAGE2] failed to parse stress controllers"; exit 1; }
 mapfile -t FINAL_STRESS <<< "$PY_STRESS"
 
-run_step stress_clearance_025 "$RES/stress_clearance_025.json" \
-    "$PY" scripts/v2_eval_cadfree.py --allow-test --seed 20261208 --clearance-mm 0.25 \
-    --suites test test_inj unseen_f --workers 12 \
-    --out "$RES/stress_clearance_025.json" "${FINAL_STRESS[@]}"
+has_live_abl_dev() {
+    ps -u "$(id -u)" -ww -o stat=,args= | awk -v out="$RES/dev_sweep_s2_abl.json" '
+        $1 !~ /^Z/ && index($0, "scripts/v2_eval_cadfree.py") > 0 {
+            for (i = 2; i < NF; i++) if ($i == "--out" && $(i + 1) == out) found = 1
+        }
+        END { exit(found ? 0 : 1) }
+    '
+}
 
-run_step stress_clearance_015 "$RES/stress_clearance_015.json" \
-    "$PY" scripts/v2_eval_cadfree.py --allow-test --seed 20261208 --clearance-mm 0.15 \
-    --suites test test_inj unseen_f --workers 12 \
-    --out "$RES/stress_clearance_015.json" "${FINAL_STRESS[@]}"
+# Lane 1 (14w): Main locked 4-suite test eval (test, test_inj, unseen_f, unseen_g)
+(
+    run_step final_eval_s2_main "$RES/final_eval_s2_main.json" \
+        "$PY" scripts/v2_eval_cadfree.py --allow-test --seed 20261208 \
+        --suites test test_inj unseen_f unseen_g --workers 14 \
+        --out "$RES/final_eval_s2_main.json" "${FINAL_MAIN[@]}"
+) & CHILD_PIDS+=($!)
 
+# Lane 2 (12w): Ablation dev sweep (adopt live in-flight run if present) -> select -> locked test eval
+(
+    adopted=0
+    while ! is_done "$RES/dev_sweep_s2_abl.json" && has_live_abl_dev; do
+        if [[ $adopted -eq 0 ]]; then
+            echo -e "$(date +%F_%T)\tdev_sweep_s2_abl\tADOPT_WAIT" >> "$STATUS"
+            adopted=1
+        fi
+        sleep 5
+    done
+    if [[ $adopted -eq 1 ]] && is_done "$RES/dev_sweep_s2_abl.json"; then
+        echo -e "$(date +%F_%T)\tdev_sweep_s2_abl\tOK(adopted)" >> "$STATUS"
+    else
+        run_step dev_sweep_s2_abl "$RES/dev_sweep_s2_abl.json" \
+            "$PY" scripts/v2_eval_cadfree.py --suites dev dev_inj --seed 20261208 --workers 12 \
+            --out "$RES/dev_sweep_s2_abl.json" "${CTRL_ABL[@]}"
+    fi
+    run_step dev_select_s2_abl "$RES/selected_s2_abl.json" \
+        "$PY" scripts/v2_select_dev.py --dev-json "$RES/dev_sweep_s2_abl.json" --out "$RES/selected_s2_abl.json"
+
+    if ! PY_ABL="$("$PY" - "$RES/selected_v2_dev.json" "$RES/selected_s2_abl.json" <<'EOF'
+import json, sys
+s1 = json.load(open(sys.argv[1]))
+s2 = json.load(open(sys.argv[2]))
+assert s1.get("complete") is True and s1.get("selection_split") == "dev"
+assert s2.get("complete") is True and s2.get("selection_split") == "dev"
+merged = {k: s1["selected"][k]["spec"] for k in ("cat_ar_s0", "cont_mse_s0", "straight_push")}
+for k, v in s2["selected"].items():
+    assert k not in merged, f"duplicate key {k}"
+    merged[k] = v["spec"]
+for k in sorted(merged):
+    print("--ctrl"); print(f"{k}={merged[k]}")
+EOF
+)"; then
+        echo -e "$(date +%F_%T)\tparse_abl_controllers\tFAIL(1)" >> "$STATUS"
+        echo "[STAGE2] failed to parse abl controllers" >&2
+        exit 1
+    fi
+    [[ -n "$PY_ABL" ]] || { echo -e "$(date +%F_%T)\tparse_abl_controllers\tFAIL(empty)" >> "$STATUS"; exit 1; }
+    mapfile -t FINAL_ABL <<< "$PY_ABL"
+
+    run_step final_eval_s2_abl "$RES/final_eval_s2_abl.json" \
+        "$PY" scripts/v2_eval_cadfree.py --allow-test --seed 20261208 \
+        --suites test test_inj unseen_f unseen_g --workers 12 \
+        --out "$RES/final_eval_s2_abl.json" "${FINAL_ABL[@]}"
+) & CHILD_PIDS+=($!)
+
+# Lane 3 (10w): Tight-clearance stress tests (0.25 mm -> 0.15 mm)
+(
+    run_step stress_clearance_025 "$RES/stress_clearance_025.json" \
+        "$PY" scripts/v2_eval_cadfree.py --allow-test --seed 20261208 --clearance-mm 0.25 \
+        --suites test test_inj unseen_f --workers 10 \
+        --out "$RES/stress_clearance_025.json" "${FINAL_STRESS[@]}"
+
+    run_step stress_clearance_015 "$RES/stress_clearance_015.json" \
+        "$PY" scripts/v2_eval_cadfree.py --allow-test --seed 20261208 --clearance-mm 0.15 \
+        --suites test test_inj unseen_f --workers 10 \
+        --out "$RES/stress_clearance_015.json" "${FINAL_STRESS[@]}"
+) & CHILD_PIDS+=($!)
+
+wait_wave "Wave3_parallel"
+
+# ==============================================================================
+# Wave 3D (36w): Final stress test (large uncalibrated grasp jitter +-5deg/+-3mm)
+# Runs after all 3 parallel lanes so stress_jitter_5deg_3mm.json complete=True
+# remains the strict final sentinel across all Stage 2 deliverables.
+# ==============================================================================
 run_step stress_jitter_5deg_3mm "$RES/stress_jitter_5deg_3mm.json" \
     "$PY" scripts/v2_eval_cadfree.py --allow-test --seed 20261208 \
     --grasp-pitch-jitter-deg 5.0 --grasp-pos-jitter-mm 3.0 \
-    --suites test test_inj --workers 12 \
+    --suites test test_inj --workers 36 \
     --out "$RES/stress_jitter_5deg_3mm.json" "${FINAL_STRESS[@]}"
 
 echo "[STAGE2] ALL WAVES COMPLETE!"
