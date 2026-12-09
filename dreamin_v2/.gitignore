@@ -1,2 +1,10 @@
 __pycache__/
 *.pyc
+*.pt
+*.pth
+*.npz
+*.mp4
+logs_v2/
+runs_v2_cadfree/
+results_v2_cadfree/*
+!results_v2_cadfree/T_hp_nominal.json
