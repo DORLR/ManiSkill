@@ -585,6 +585,12 @@ class DreamerV3Agent(nn.Module):
         self.opt_actor = torch.optim.Adam(self.actor.parameters(), lr=cfg.actor_lr, eps=1e-5)
         self.opt_critic = torch.optim.Adam(self.critic.parameters(), lr=cfg.critic_lr, eps=1e-5)
 
+    def enable_compile(self) -> None:
+        """Compile hot RSSM step methods without altering `nn.Module` hierarchy or `state_dict` keys."""
+        if self.device.type == "cuda" and hasattr(torch, "compile"):
+            self.rssm.obs_step = torch.compile(self.rssm.obs_step)  # type: ignore[method-assign]
+            self.rssm.img_step = torch.compile(self.rssm.img_step)  # type: ignore[method-assign]
+
     def deploy_state_dict(self) -> dict[str, torch.Tensor]:
         """Extract deploy-only state_dict matching `DreamerV3DeployPolicy` (ZERO critic/decoder/reward weights)."""
         out: dict[str, torch.Tensor] = {}

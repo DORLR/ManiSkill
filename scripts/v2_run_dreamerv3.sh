@@ -5,7 +5,7 @@
 # and all prior AutoDL training/eval jobs exit, so zero GPU/CPU contention occurs.
 #
 # Protocol parity:
-#   - Official dmc_proprio replay ratio: --batch-size 32 --batch-length 64 --train-ratio 512.
+#   - High-replay dmc_proprio regime: --batch-size 64 --batch-length 64 --train-ratio 256 (compiled RSSM).
 #   - 1x parity (3 seeds: s0, s1, s2): 48 rounds x 48 eps x 240 steps = 552,960 steps (1.01x DreamIn).
 #   - 2x extension (s0 via --resume): 96 rounds = 1,105,920 steps (2.03x DreamIn).
 #   - Symmetric 5-candidate dev selection grid per variant on {dev, dev_inj} (4-port equal-weight macro).
@@ -127,9 +127,9 @@ train_dv3() {  # train_dv3 <name> <seed> <rounds> <workers>
         --rounds "$rounds" \
         --online-eps-per-round 48 \
         --horizon 240 \
-        --batch-size 32 \
+        --batch-size 64 \
         --batch-length 64 \
-        --train-ratio 512 \
+        --train-ratio 256 \
         --pretrain-steps 100 \
         --grasp-stats-decay 0.95 \
         --out "$RUNS/$name" \

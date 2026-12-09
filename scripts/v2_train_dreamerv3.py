@@ -454,13 +454,14 @@ def main() -> None:
     ap.add_argument("--rounds", type=int, default=48)
     ap.add_argument("--online-eps-per-round", type=int, default=48)
     ap.add_argument("--horizon", type=int, default=V2_STEPS)
-    ap.add_argument("--batch-size", type=int, default=32)
+    ap.add_argument("--batch-size", type=int, default=64)
     ap.add_argument("--batch-length", type=int, default=64)
-    ap.add_argument("--train-ratio", type=float, default=512.0)
+    ap.add_argument("--train-ratio", type=float, default=256.0)
     ap.add_argument("--pretrain-steps", type=int, default=100)
     ap.add_argument("--grasp-stats-decay", type=float, default=0.95)
     ap.add_argument("--workers", type=int, default=24)
     ap.add_argument("--no-bf16", action="store_true")
+    ap.add_argument("--no-compile", action="store_true")
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
 
@@ -543,6 +544,9 @@ def main() -> None:
             return
     else:
         metrics_path.unlink(missing_ok=True)
+
+    if not bool(args.no_compile):
+        agent.enable_compile()
 
     cfg_meta = {
         "protocol": "dreamin_v2_cadfree",
