@@ -144,6 +144,13 @@ def load_controller(
         pi.load_state_dict(sd, strict=True)
         pi.eval()
         return name, pi, ptype
+    if ptype == "dreamerv3":
+        from blindins.dreamerv3 import DreamerV3DeployPolicy
+
+        pi = DreamerV3DeployPolicy(cfg=ck.get("dv3_cfg")).to(device)
+        pi.load_state_dict(sd, strict=True)
+        pi.eval()
+        return name, pi, "dreamerv3"
     if ptype == "gru" or ("gru.weight_ih" in sd):
         hdim = int(ck.get("gru_hidden", sd["gru.weight_hh"].shape[1]))
         pi = BlindGRUPolicy(hidden_dim=hdim).to(device)
@@ -188,7 +195,7 @@ def _run_blind_camera_rollout(
     ctrl_dev = (
         ctrl.act_scale.device
         if ctrl_kind in ("dm", "fm")
-        else (device if ctrl_kind in ("gru", "mlp") else torch.device("cpu"))
+        else (device if ctrl_kind in ("gru", "mlp", "dreamerv3") else torch.device("cpu"))
     )
     ik_fails = 0
     max_force_n = 0.0
