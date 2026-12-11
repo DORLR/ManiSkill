@@ -1,0 +1,127 @@
+# Fair baselines for DreamIn v2 — design and provenance (draft, 2026-12-10 Toronto)
+
+Status: code written, first review round running; numbers below are measured unless marked "planned".
+
+## 1. Fairness rule (decided by Qingxin)
+
+Every learning baseline gets the same data as DreamIn: the same offline pool (1280 trajectories x 120 steps =
+153,600 transitions, all from the 32 train grasps) plus 414,720 real online simulator steps, on the same task
+(32 train grasps of data/split.json, grasp jitter `sample_fixed_grasp`, start error `DiskErrorSampler` with quadrant
+cycling, u_cap ~ U(1.25, 2.0) mm, 240-step episodes, same reward, same observation information), official default
+hyper-parameters (no tuning), the final checkpoint (DreamIn uses its final round), 3 seeds, the same locked
+evaluation. Budgets are reported as real simulator steps.
+
+DreamIn's own online data, measured from runs_v2_cadfree/{cont_mse,cat_ar_mp03}_s*/metrics.jsonl: 18 rounds x 96
+episodes, 0 placement failures, 0 worker errors -> exactly 414,720 steps per seed.
+
+## 2. Shared environment (baselines/blind_env_core.py)
+
+* Episode logic is a copy of `_dv3_rollout_worker` (scripts/v2_train_dreamerv3.py), which matches DreamIn's
+  `_real_rollout_worker`. **Measured equivalence** (baselines/test_env_equivalence.py, 3 grasps x 2 episodes, same
+  grasp/jitter/eps/u_cap/actions): max |obs difference| = 0, max |reward difference| = 0, identical final
+  depth/strict. Speed: ~35 simulator steps/s per CPU core including setup (480 steps + setup in 13-15 s).
+* Runs in its own process with the simulator Python (`wmins`), reached over a local socket
+  (blind_env_client.py / blind_env_server.py), so each official codebase keeps its own Python environment.
+* Differences from DreamIn's collector (intentional):
+  1. Grasp choice: uniform over the 32 train grasps. DreamIn allocates 2/3 uniformly and 1/3 weighted by each
+     grasp's recent failure rate — that curriculum is part of DreamIn, not of the baselines.
+  2. Reward anchor (A_lin, B_lin) of the small free-space term (w_c = 0.0025): DreamIn's initial anchor read from
+     wm_r0.pt, fixed. All 6 DreamIn runs (cont_mse_s0-2, cat_ar_mp03_s0-2) have identical wm_r0 anchors (max
+     difference 0.0). DreamIn refits it each round; baselines keep the initial one.
+  3. Placement / standoff failure: the env redraws (counted in `stats`). DreamIn records it as a failed episode
+     without data; DreamIn had 0 such failures, so this does not change budgets.
+  4. 3 episodes per grasp setup (DreamIn: 2-3 per grasp per round from one standoff snapshot).
+* Observations: `o23` (f18 + 5-number search record, exactly `_make_o23`) for recurrent DreamerV3; `stack8` =
+  the last 8 o23 frames (184 numbers, oldest first; frames before t=0 repeat o23_0) for the memoryless learners
+  (RLPD, WSRL, BC, TD-MPC2). 8 = DreamIn's history window HIST. o23 of a "before start" frame equals o23_0 because
+  the evaluator's history repeats x_0 with zero command terms, so the convention is identical at train and eval.
+
+## 3. Offline pool conversion (baselines/convert_pool.py, ONE file for every baseline)
+
+Output: /root/autodl-tmp/bl_runs/pool/pool_conv_s20261210.npz (seed 20261210). Per trajectory: eps drawn from
+DiskErrorSampler (quadrant = trajectory index mod 4), o23/stack8 built with the env's own O23Tracker,
+a_t = clip((c_t - c_{t-1}) / ACT_SCALE, -1, 1) with c_{-1} = x_0, rewards with the env's step reward and the fixed
+anchor, x_120 = x_119 + dx_119, first step flagged, last step = time-limit truncation.
+Measured: 98 trajectories end in strict success (same as the collector's count), 380 of 153,600 action steps
+(0.25%) needed clipping (371 of them axial, the first push step where the command jumps by the full lead),
+mean reward -1.03 per step.
+Checks (baselines/test_converter_equivalence.py, live env episodes): rebuilt o23/stack8 differ from the env's by
+at most 3.8e-6 (float32 storage of x), rewards identical; replaying the recovered actions reproduces the executed
+commands to 0.001 mm when no action needed clipping; a clipped first step changes the trajectory (up to ~1.5 mm)
+— a property of the incremental-command action space, reported above.
+
+## 4. Per baseline
+
+Common: 3 seeds (0, 1, 2), final checkpoint, evaluated by the locked evaluator through an external-controller
+adapter (baselines/ext_controller.py: the policy runs in its own env/process; the adapter rebuilds o23 / stack8
+from the evaluator's f18 history with the same arithmetic, clips the action to [-1, 1], scales by ACT_SCALE).
+
+### 4.1 DreamerV3 — github.com/danijar/dreamerv3 @ e01491f (ext/dreamerv3)
+Config `dmc_proprio` (size1m, train_ratio 1024, batch 16 x 64, replay_context 1), all defaults except:
+| change | reason |
+|---|---|
+| suite `blind` registered in main.py ctor + `env.blind: {use_seed, use_logdir}` in configs.yaml | plug in the shared env (per-env seeds = hash(seed, index), as upstream does for other suites) |
+| `run.prefill` + `_prefill_replay` in embodied/run/train.py | pre-fill replay with the converted pool: rows laid out exactly as the Driver records online steps; replay-context latents = zeros (= RSSM initial state); DreamerV3 recomputes stored latents when it trains on them; online-queue disabled during prefill |
+| final `cp.save()` at the end of train() | upstream only saves every 15 min; we evaluate the final agent |
+| `run.steps 416448` | DreamerV3 counts the reset observation of every episode as a step (241 per episode): 1728 x 241 = 416,448 gives 414,720 real simulator steps |
+| `run.debug False`, `jax.prealloc False`, `logger.outputs jsonl` | execution/logging only (parallel env processes; several runs share the GPU) |
+| `run.envs` (planned: see QUESTIONS) | default 16 parallel envs > CPU budget; execution setting |
+Eval: official `agent.policy` (always samples; upstream has no deterministic mode; upstream eval_only does the same).
+Smoke (4 envs, 4,820 steps): prefill 1280 episodes OK; 18.5 env steps/s with ~1 update per step (GPU 46% busy).
+
+### 4.2 TD-MPC2 — github.com/nicklashansen/tdmpc2 @ 332f19e (ext/tdmpc2)
+Default config, model_size 5 (README default), task `blind-insert`, steps 414,719 (loop runs steps+1 env steps).
+Discount: official heuristic from episode length, 240 -> 47/48 ~ 0.979 (Qingxin: keep official).
+| change | reason |
+|---|---|
+| envs/blind.py + one line in envs/__init__.py | the shared env as a TD-MPC2 task (stack8, Timeout 240, never terminal); import errors are not silenced |
+| buffer capacity = buffer_size (1M) when prefill is set | upstream caps capacity at `steps`; the pool would be evicted |
+| `prefill` config key + `_prefill` in train.py (Buffer.load) | rows laid out as OnlineTrainer.to_td (NaN placeholders on row 0) |
+| final agent.save | with wandb disabled upstream saves nothing |
+Eval: agent.act(obs, t0, eval_mode=True) (as TD-MPC2's own eval), on GPU (official code is cuda-only).
+
+### 4.3 RLPD — github.com/ikostrikov/rlpd @ c90fd4b (ext/rlpd)
+README defaults: configs/rlpd_config.py (10 critics, 2 min-Q, LayerNorm), utd 20, start_training 5000, batch 256,
+offline_ratio 0.5; max_steps 414,719 (loop runs max_steps+1 env steps).
+| change | reason |
+|---|---|
+| drop d4rl/dmcgym imports; register BlindInsertion-v0 | no D4RL tasks |
+| `PoolDataset` (same post-processing as D4RLDataset) | the converted pool as the offline dataset |
+| define missing `log_dir` flag | upstream bug (flag read but never defined) |
+| final checkpoint save; log training strict success | evaluate the final agent |
+Eval: agent.eval_actions (deterministic, as RLPD's evaluate()).
+
+### 4.4 WSRL — github.com/zhouzypaul/wsrl @ ad4dc12 (ext/wsrl)
+Pre-train: Cal-QL (Qingxin's decision), `--use_redq`, config locomotion_cql (dense reward family), 250k offline
+steps, reward scale 1 / bias 0 (locomotion settings; upstream has no Cal-QL script for locomotion — it uses CQL
+there because MC returns are hard to estimate). Known limitation: MC returns of the 120-step pool trajectories are
+computed to the truncation point without bootstrap (upstream behaviour); with mostly negative rewards they are not
+lower bounds. Fine-tune: WSRL script defaults — SAC, config locomotion_wsrl, utd 4, batch 1024, warmup 5000,
+no offline data retention, 414,720 online steps.
+| change | reason |
+|---|---|
+| guard d4rl/mj_envs imports; env type `blind` (dense, handled like locomotion) | no D4RL tasks |
+| pool via `qlearning_dataset_and_calc_mc(..., dataset=pool)` / get_d4rl_dataset body | same functions as for D4RL data |
+| eval success = strict success | upstream uses D4RL normalized score |
+| save the final online checkpoint | upstream saves every 100k steps only |
+
+### 4.5 BC — WSRL's BCAgent (ext/wsrl/wsrl/agents/bc.py)
+Defaults of BCAgent.create (MLP 256x256, Gaussian policy, Adam 3e-4, 1000 warmup + cosine decay over 1M steps),
+1M gradient steps (WSRL's default num_offline_steps), batch 256, trained only on the 98 pool trajectories that end
+in strict success (11,760 transitions), no online data. Eval: mode of the policy (argmax=True).
+
+### 4.6 Kept / dropped
+Kept: model-free PPO `mf_strong` (online only, compare on total real steps) and straight push.
+Dropped: BC / diffusion policies distilled from DreamIn's own seed-0 policies (il_bc_s*, il_dm_s*): not independent.
+
+## 5. Evaluation
+`scripts/v2_eval_cadfree.py --allow-test --seed 20261208 --suites test test_inj unseen_f unseen_g` plus stress
+tests `--clearance-mm 0.25`, `--clearance-mm 0.15` (suites test test_inj unseen_f), and
+`--grasp-pitch-jitter-deg 5 --grasp-pos-jitter-mm 3` (suites test test_inj). Evaluator change: a 5-line branch in
+eval_live_cam.load_controller for policy_type "external", and external controllers receive the per-episode seed
+on reset (like the generative policies). Episodes whose rollout raises are recorded by the evaluator as
+"exception": we check that count is 0 for every result file.
+
+## 6. Open items
+* The paper's "545,280 steps" = 414,720 + 130,560 offline; the pool really holds 153,600 offline transitions
+  (1280 x 120). Not yet resolved.

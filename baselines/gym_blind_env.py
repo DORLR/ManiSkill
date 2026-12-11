@@ -30,9 +30,9 @@ class BlindGymEnv(gym.Env):
         self.last_strict = None
 
     def seed(self, seed=None):
-        self._seed = int(seed or 0)
         if self._client is not None:
             raise RuntimeError("seed() after the simulator started")
+        self._seed = int(seed or 0)
         return [self._seed]
 
     def reset(self):

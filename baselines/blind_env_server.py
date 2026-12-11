@@ -1,7 +1,8 @@
 """Simulator process: serves one BlindInsertionCore over a multiprocessing.connection socket.
 
 Run with the simulator python (wmins). Only plain Python types / bytes cross the socket, so the client may run
-in any Python env (numpy 1 or 2, jax or torch). Usage (started by blind_env_client.BlindEnvClient):
+in any Python env (numpy 1 or 2, jax or torch). It connects back BEFORE importing the simulator so that import
+errors reach the client as messages. Usage (started by blind_env_client.BlindEnvClient):
     python blind_env_server.py <socket_path> <authkey_hex> <json kwargs for BlindInsertionCore>
 """
 from __future__ import annotations
@@ -14,41 +15,52 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from baselines.blind_env_core import BlindInsertionCore  # noqa: E402
+
+def _send(conn, msg) -> bool:
+    try:
+        conn.send(msg)
+        return True
+    except (EOFError, OSError):
+        return False
 
 
 def main() -> None:
     address, authkey_hex, kw_json = sys.argv[1], sys.argv[2], sys.argv[3]
     conn = Client(address, family="AF_UNIX", authkey=bytes.fromhex(authkey_hex))
     try:
+        from baselines.blind_env_core import BlindInsertionCore
+
         core = BlindInsertionCore(**json.loads(kw_json))
-        conn.send(("ready", int(core.obs_dim)))
+        _send(conn, ("ready", int(core.obs_dim)))
     except Exception:  # noqa: BLE001
-        conn.send(("err", traceback.format_exc()))
+        _send(conn, ("err", traceback.format_exc()))
         return
     while True:
         try:
             msg = conn.recv()
-        except EOFError:
+        except (EOFError, OSError):
             break
         cmd = msg[0]
         try:
             if cmd == "reset":
                 obs = core.reset(msg[1])
-                conn.send(("ok", obs.tobytes()))
+                ok = _send(conn, ("ok", obs.tobytes()))
             elif cmd == "step":
                 obs, r, done, info = core.step(msg[1])
-                conn.send(("ok", obs.tobytes(), float(r), bool(done), info))
+                ok = _send(conn, ("ok", obs.tobytes(), float(r), bool(done), info))
             elif cmd == "stats":
-                conn.send(("ok", dict(core.stats)))
+                ok = _send(conn, ("ok", dict(core.stats)))
             elif cmd == "close":
                 core.close()
-                conn.send(("ok",))
+                _send(conn, ("ok",))
                 break
             else:
-                conn.send(("err", f"unknown command {cmd!r}"))
+                ok = _send(conn, ("err", f"unknown command {cmd!r}"))
         except Exception:  # noqa: BLE001
-            conn.send(("err", traceback.format_exc()))
+            ok = _send(conn, ("err", traceback.format_exc()))
+        if not ok:
+            break
+    core.close()
     conn.close()
 
 

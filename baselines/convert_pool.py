@@ -68,6 +68,8 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     out = Path(args.out)
+    if out.suffix != ".npz":
+        raise ValueError("--out must end with .npz")
     if out.exists():
         raise FileExistsError(f"{out} exists; never overwrite")
 

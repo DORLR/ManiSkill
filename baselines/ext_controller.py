@@ -11,10 +11,9 @@ from __future__ import annotations
 
 import os
 import secrets
-import subprocess
+import shutil
 import tempfile
 from collections import deque
-from multiprocessing.connection import Listener
 from pathlib import Path
 
 import numpy as np
@@ -63,42 +62,71 @@ class ExternalController:
         self._t = 0
         self._cov = None
         self._frames = None
+        self._reset_done = False
+        self._start_error = None
+        self._pid = os.getpid()
+        self._log = None
+        self.log_path = None
 
     def _start(self) -> None:
-        tmp = tempfile.mkdtemp(prefix="extpol_")
-        address = os.path.join(tmp, "sock")
-        authkey = secrets.token_bytes(16)
-        listener = Listener(address, family="AF_UNIX", authkey=authkey)
+        from baselines.blind_env_client import spawn_and_accept
+
         env = dict(os.environ)
         env.pop("PYTHONPATH", None)
-        env.update(JAX_PLATFORMS="cpu", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1",
-                   OPENBLAS_NUM_THREADS="1", XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1",
+        env.update(JAX_PLATFORMS="cpu", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
                    TF_CPP_MIN_LOG_LEVEL="2", WANDB_MODE="disabled")
+        env["XLA_FLAGS"] = (env.get("XLA_FLAGS", "") + " --xla_cpu_multi_thread_eigen=false").strip()
         if not self.gpu:  # TD-MPC2's official code is cuda-only; every other policy runs on CPU
             env["CUDA_VISIBLE_DEVICES"] = ""
-        self._proc = subprocess.Popen(
-            [self.python, "-u", str(ROOT / "baselines" / "ext_policy_server.py"), address, authkey.hex(), self.module, self.args],
-            cwd=str(ROOT), env=env, stdout=subprocess.DEVNULL, stderr=open(os.path.join(tmp, "server.log"), "ab"),
-        )
-        self._conn = listener.accept()
-        listener.close()
-        msg = self._conn.recv()
-        if msg[0] != "ready":
-            raise RuntimeError(f"external policy server failed:\n{msg[1]}")
+        self.log_path = os.path.join(tempfile.gettempdir(), f"extpol_{os.getpid()}_{secrets.token_hex(3)}.log")
+        try:
+            self._proc, self._conn, tmp, self._log = spawn_and_accept(
+                [self.module, self.args], ROOT / "baselines" / "ext_policy_server.py", self.python, env,
+                self.log_path, 600.0)
+            shutil.rmtree(tmp, ignore_errors=True)
+            msg = self._recv(600.0)
+            if msg[0] != "ready":
+                raise RuntimeError(f"external policy server failed:\n{msg[1]}")
+        except BaseException as exc:
+            self._start_error = exc
+            self.close()
+            raise
+
+    def _recv(self, timeout_s: float):
+        try:
+            if not self._conn.poll(timeout_s):
+                self._proc.kill()
+                raise RuntimeError(f"external policy (pid {self._proc.pid}) did not answer in {timeout_s}s; log {self.log_path}")
+            return self._conn.recv()
+        except (EOFError, OSError) as exc:
+            raise RuntimeError(f"external policy (pid {self._proc.pid}) died (rc={self._proc.poll()}); log {self.log_path}") from exc
 
     def _call(self, *msg):
+        if os.getpid() != self._pid:
+            raise RuntimeError("ExternalController used from a forked process")
+        if self._start_error is not None:
+            raise RuntimeError(f"external policy failed to start earlier: {self._start_error!r}")
         if self._conn is None:
             self._start()
-        self._conn.send(msg)
-        out = self._conn.recv()
+        try:
+            self._conn.send(msg)
+        except (EOFError, OSError) as exc:
+            raise RuntimeError(f"external policy (pid {self._proc.pid}) died; log {self.log_path}") from exc
+        out = self._recv(600.0)
         if out[0] == "err":
             raise RuntimeError(f"external policy error:\n{out[1]}")
         return out
+
+    def start(self) -> None:
+        """Start the policy process now (fail fast at controller load time)."""
+        if self._conn is None:
+            self._start()
 
     def reset(self, batch_size: int = 1, seed: int | None = None) -> None:
         if int(batch_size) != 1:
             raise ValueError("ExternalController supports batch 1")
         self._call("reset", int(seed) if seed is not None else 0)
+        self._reset_done = True
         self._t = 0
         self._cov = None
         self._frames = None
@@ -109,7 +137,7 @@ class ExternalController:
         o = obs.detach().cpu().numpy().astype(np.float32)
         if o.shape != (1, STACK * F18):
             raise ValueError(f"expected (1, {STACK * F18}), got {o.shape}")
-        if self._frames is None and self._t != 0:
+        if not self._reset_done:
             raise RuntimeError("act() before reset()")
         f18 = o[0, -F18:]
         if self._t == 0:
@@ -132,10 +160,17 @@ class ExternalController:
         return self
 
     def close(self) -> None:
+        if os.getpid() != getattr(self, "_pid", None):
+            return
         if self._conn is not None:
             try:
                 self._conn.send(("close",))
-                self._conn.recv()
+                if self._conn.poll(10):
+                    self._conn.recv()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                self._conn.close()
             except Exception:  # noqa: BLE001
                 pass
             self._conn = None
@@ -144,7 +179,11 @@ class ExternalController:
                 self._proc.wait(timeout=10)
             except Exception:  # noqa: BLE001
                 self._proc.kill()
+                self._proc.wait()
             self._proc = None
+        if self._log is not None:
+            self._log.close()
+            self._log = None
 
     def __del__(self):
         self.close()

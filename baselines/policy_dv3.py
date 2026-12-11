@@ -22,7 +22,7 @@ class _Pol:
         from dreamerv3.agent import Agent
 
         config = elements.Config.load(f"{args['logdir']}/config.yaml")
-        config = config.update({"jax.platform": "cpu", "jax.prealloc": False, "jax.profiler": False})
+        config = config.update({"jax.platform": "cpu", "jax.prealloc": False})
         obs_space = {
             "state": elements.Space(np.float32, (23,)),
             "reward": elements.Space(np.float32),
@@ -37,13 +37,23 @@ class _Pol:
             report_length=config.report_length, replica=config.replica, replicas=config.replicas))
         cp = elements.Checkpoint()
         cp.agent = self.agent
-        cp.load(args.get("ckpt") or f"{args['logdir']}/ckpt", keys=["agent"])
+        ckpt = args.get("ckpt") or f"{args['logdir']}/ckpt"
+        latest = elements.Path(ckpt) / "latest"
+        if latest.exists():  # a checkpoint directory (as written by train.py): load the newest checkpoint in it
+            ckpt = str(elements.Path(ckpt) / latest.read_text().strip())
+        print(f"loading DreamerV3 checkpoint {ckpt}", file=sys.stderr, flush=True)
+        cp.load(ckpt, keys=["agent"])
         self.carry = None
         self.first = True
 
     def reset(self, seed: int) -> None:
         self.carry = self.agent.init_policy(1)
         self.first = True
+        # The official policy draws its sampling key from a per-call counter (embodied/jax/agent.py, n_actions).
+        # Set it from the evaluator's per-episode seed so an episode's actions do not depend on how many episodes
+        # this worker ran before (sampling itself is unchanged).
+        with self.agent.n_actions.lock:
+            self.agent.n_actions.value = (int(seed) & 0x7FFFFFFF) * 1000
 
     def act(self, obs: np.ndarray) -> np.ndarray:
         o = {

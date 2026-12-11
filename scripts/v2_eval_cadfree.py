@@ -438,6 +438,8 @@ def _load_controllers(ctrl_specs: list[str], root: Path) -> list[tuple[str, obje
         _nm, ctrl, kind = load_controller(
             f"{name}={target}", torch.device("cpu"), allow_gen_cuda=False, allow_v2=True
         )
+        if kind == "external":
+            ctrl.start()  # baselines: start the policy process now so a broken checkpoint/env fails the run
         a_s = ctrl.act_scale
         a_np = a_s.detach().cpu().numpy() if isinstance(a_s, torch.Tensor) else np.asarray(a_s)
         if not np.allclose(a_np.astype(np.float64), ACT_SCALE.astype(np.float64), atol=1e-6):

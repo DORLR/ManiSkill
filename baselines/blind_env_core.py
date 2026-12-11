@@ -157,6 +157,7 @@ class BlindInsertionCore:
         self.stats = {"setups": 0, "setup_fails": 0, "place_fails": 0, "episodes": 0, "steps": 0, "strict": 0, "ik_fails": 0}
         self._setup_key = None
         self._eps_on_setup = 0
+        self._n_placed = 0  # successful placements (quadrant cycling, like DreamIn's ep_global counter)
         self._t = None
         _setup_worker()
         torch.set_num_threads(1)
@@ -231,13 +232,14 @@ class BlindInsertionCore:
                     if not self._setup_grasp(gi, gv2):
                         continue
                 pid = int(self.rec["port_id"])
-                eps = self.eps_sampler.sample_np(pid, self.rng, quad_id=self.stats["episodes"] % 4)
+                eps = self.eps_sampler.sample_np(pid, self.rng, quad_id=self._n_placed % 4)
                 u_cap = float(self.rng.uniform(U_CAP_MIN, U_CAP_MAX))
             if self._place(eps):
                 break
             if spec is not None:
                 raise RuntimeError("forced placement failed")
         self._eps_on_setup += 1
+        self._n_placed += 1
         self.eps = eps
         self.u_cap = u_cap
         x = relative_state(self.robot.hand_pose(), self.H_star, self.R) * self.scale
