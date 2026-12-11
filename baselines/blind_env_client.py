@@ -45,10 +45,10 @@ def spawn_and_accept(argv_tail: list[str], script: Path, python: str, env: dict,
     tmp = tempfile.mkdtemp(prefix="blk_", dir="/tmp")  # short path: AF_UNIX paths are limited to 107 bytes
     address = os.path.join(tmp, "s")
     authkey = secrets.token_bytes(16)
-    listener = Listener(address, family="AF_UNIX", authkey=authkey)
-    log_fh = open(log_path, "ab")
-    proc = None
+    listener = log_fh = proc = None
     try:
+        listener = Listener(address, family="AF_UNIX", authkey=authkey)
+        log_fh = open(log_path, "ab")
         proc = subprocess.Popen([python, "-u", str(script), address, authkey.hex(), *argv_tail],
                                 cwd=str(ROOT), env=env, stdout=log_fh, stderr=subprocess.STDOUT)
         sock = listener._listener._socket  # noqa: SLF001 (wait for the connection without blocking forever)
@@ -67,10 +67,12 @@ def spawn_and_accept(argv_tail: list[str], script: Path, python: str, env: dict,
         if proc is not None and proc.poll() is None:
             proc.kill()
             proc.wait()
-        log_fh.close()
+        if log_fh is not None:
+            log_fh.close()
         raise
     finally:
-        listener.close()  # unlinks the socket; the connection (if any) stays open
+        if listener is not None:
+            listener.close()  # unlinks the socket; the connection (if any) stays open
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -120,7 +122,10 @@ class BlindEnvClient:
         self.act_dim = ACT_DIM
 
     def _dead(self, what: str) -> RuntimeError:
-        rc = self._proc.poll()
+        try:
+            rc = self._proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            rc = None
         return RuntimeError(f"blind env server (pid {self._proc.pid}) {what} (rc={rc}); log {self.log_path}:\n{_tail(self.log_path)}")
 
     def _recv(self, timeout_s: float):

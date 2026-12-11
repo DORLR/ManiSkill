@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import secrets
 import shutil
+import subprocess
 import tempfile
 from collections import deque
 from pathlib import Path
@@ -46,6 +47,11 @@ class _Cov:
         return np.concatenate([f18.astype(np.float32), np.array(self.cov, dtype=np.float32)]).astype(np.float32)
 
 
+class ExternalPolicyError(RuntimeError):
+    """The external policy process failed (start-up, crash, timeout or an exception inside the policy).
+    The evaluator re-raises it instead of scoring the episode as a task failure."""
+
+
 class ExternalController:
     def __init__(self, ck: dict):
         ext = ck["ext"]
@@ -64,6 +70,7 @@ class ExternalController:
         self._frames = None
         self._reset_done = False
         self._start_error = None
+        self._closed = False
         self._pid = os.getpid()
         self._log = None
         self.log_path = None
@@ -86,39 +93,52 @@ class ExternalController:
             shutil.rmtree(tmp, ignore_errors=True)
             msg = self._recv(600.0)
             if msg[0] != "ready":
-                raise RuntimeError(f"external policy server failed:\n{msg[1]}")
+                raise ExternalPolicyError(f"external policy server failed:\n{msg[1]}")
         except BaseException as exc:
             self._start_error = exc
             self.close()
             raise
 
+    def _dead(self, what: str) -> ExternalPolicyError:
+        from baselines.blind_env_client import _tail
+
+        try:
+            rc = self._proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            rc = None
+        return ExternalPolicyError(f"external policy (pid {self._proc.pid}) {what} (rc={rc}); log {self.log_path}:\n{_tail(self.log_path)}")
+
     def _recv(self, timeout_s: float):
         try:
             if not self._conn.poll(timeout_s):
                 self._proc.kill()
-                raise RuntimeError(f"external policy (pid {self._proc.pid}) did not answer in {timeout_s}s; log {self.log_path}")
+                raise self._dead(f"did not answer in {timeout_s}s; killed")
             return self._conn.recv()
         except (EOFError, OSError) as exc:
-            raise RuntimeError(f"external policy (pid {self._proc.pid}) died (rc={self._proc.poll()}); log {self.log_path}") from exc
+            raise self._dead(f"connection lost ({type(exc).__name__})") from exc
 
     def _call(self, *msg):
         if os.getpid() != self._pid:
-            raise RuntimeError("ExternalController used from a forked process")
+            raise ExternalPolicyError("ExternalController used from a forked process")
+        if self._closed:
+            raise ExternalPolicyError("ExternalController is closed")
         if self._start_error is not None:
-            raise RuntimeError(f"external policy failed to start earlier: {self._start_error!r}")
+            raise ExternalPolicyError(f"external policy failed to start earlier: {self._start_error!r}")
         if self._conn is None:
             self._start()
         try:
             self._conn.send(msg)
         except (EOFError, OSError) as exc:
-            raise RuntimeError(f"external policy (pid {self._proc.pid}) died; log {self.log_path}") from exc
+            raise self._dead(f"connection lost on send ({type(exc).__name__})") from exc
         out = self._recv(600.0)
         if out[0] == "err":
-            raise RuntimeError(f"external policy error:\n{out[1]}")
+            raise ExternalPolicyError(f"external policy error:\n{out[1]}")
         return out
 
     def start(self) -> None:
         """Start the policy process now (fail fast at controller load time)."""
+        if self._start_error is not None:
+            raise ExternalPolicyError(f"external policy failed to start earlier: {self._start_error!r}")
         if self._conn is None:
             self._start()
 
@@ -162,6 +182,8 @@ class ExternalController:
     def close(self) -> None:
         if os.getpid() != getattr(self, "_pid", None):
             return
+        if self._start_error is None:
+            self._closed = True
         if self._conn is not None:
             try:
                 self._conn.send(("close",))

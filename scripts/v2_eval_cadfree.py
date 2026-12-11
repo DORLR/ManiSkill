@@ -606,6 +606,10 @@ def _init_worker(root_s: str, suite: str, ctrl_specs: list[str], T_hp_nom: list,
     elif suite == "unseen_g":
         register_unseen_4pin_shapes(n_4pin=0)
     _WCTX["controllers"] = [] if diag_only else _load_controllers(ctrl_specs, root)
+    if any(k == "external" for _n, _c, k in _WCTX["controllers"]):  # baselines: close policy processes at worker exit
+        import multiprocessing.util as _mpu
+
+        _mpu.Finalize(None, lambda: [c.close() for _n, c, k in _WCTX["controllers"] if k == "external"], exitpriority=10)
     _WCTX["noise_cfg"] = D405NoiseCfg(enabled=True)
     _WCTX["T_hp_nom"] = np.asarray(T_hp_nom, dtype=np.float64)
     _WCTX["steps"] = int(steps)
@@ -690,6 +694,8 @@ def _worker_job(job: tuple[str, list[dict]]) -> list[tuple[int, dict]]:
                     },
                 ))
             except Exception as exc:  # noqa: BLE001
+                if type(exc).__name__ == "ExternalPolicyError":  # baselines: a broken policy process aborts the run
+                    raise
                 out.append((p_idx, _fail_rec(ep, "exception", f"{type(exc).__name__}: {exc}", None)))
     finally:
         if robot is not None:

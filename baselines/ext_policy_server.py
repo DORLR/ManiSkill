@@ -31,7 +31,7 @@ def main() -> None:
     while True:
         try:
             msg = conn.recv()
-        except EOFError:
+        except (EOFError, OSError):
             break
         try:
             if msg[0] == "reset":
@@ -46,8 +46,13 @@ def main() -> None:
                 break
             else:
                 conn.send(("err", f"unknown {msg[0]!r}"))
+        except (EOFError, OSError):
+            break  # client gone
         except Exception:  # noqa: BLE001
-            conn.send(("err", traceback.format_exc()))
+            try:
+                conn.send(("err", traceback.format_exc()))
+            except (EOFError, OSError):
+                break
     conn.close()
 
 

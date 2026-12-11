@@ -192,7 +192,7 @@ def _run_blind_camera_rollout(
     hist_xc = [cmd_cam.copy()] * (HIST + 1)
 
     if hasattr(ctrl, "reset"):
-        if ctrl_kind in ("dm", "fm") and ep_rng_seed is not None:
+        if ctrl_kind in ("dm", "fm", "external") and ep_rng_seed is not None:
             ctrl.reset(1, seed=int(ep_rng_seed))
         else:
             ctrl.reset(1)
