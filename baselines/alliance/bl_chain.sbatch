@@ -2,7 +2,7 @@
 #SBATCH --time=24:00:00
 #SBATCH --job-name=bl_chain
 #SBATCH --output=/scratch/%u/bl_runs/slurm/%x-%j.out
-# RLPD / WSRL on an Alliance cluster (Trillium or Fir) as a chain of 24 h jobs using the resume states.
+# RLPD / WSRL / TD-MPC2 on an Alliance cluster (Trillium or Fir) as a chain of 24 h jobs using the resume states.
 #   sbatch $BL_SBATCH_OPTS --export=ALL bl_chain.sbatch rlpd|wsrl SEED [NAME]
 # BL_SBATCH_OPTS (account, GPU, CPUs, memory) is exported and reused for the successor job. BL_STOP_K and
 # BL_RESUME_EVERY (default 48,000 steps = 200 episodes) are passed to the launcher. Each job first queues its
@@ -22,6 +22,7 @@ if [[ -f $RUNDIR/FAILED ]]; then echo "$RUNDIR/FAILED exists: fix and remove it 
 case $ALG in
   rlpd) STATES="$RUNDIR/*/resume/state_*"; PARTIAL=$RUNDIR ;;
   wsrl) STATES="$RUNDIR/finetune/resume/state_*"; PARTIAL=$RUNDIR/finetune ;;  # keep the Cal-QL pre-training
+  tdmpc2) STATES="$RUNDIR/logs/blind-insert/$SEED/dreamin_s$SEED/resume/state_*"; PARTIAL=$RUNDIR ;;
   *) echo "unknown $ALG"; exit 1 ;;
 esac
 newest() { ls -d $STATES 2>/dev/null | sed 's/.*state_//' | sort -n | tail -n 1; }
