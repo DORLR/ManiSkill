@@ -111,7 +111,7 @@ offline_ratio 0.5; max_steps 4,147,199 = 10x - 1 (loop runs max_steps+1 env step
 |---|---|
 | drop d4rl/dmcgym imports; register BlindInsertion-v0 | no D4RL tasks |
 | `PoolDataset` (same post-processing as D4RLDataset) | the converted pool as the offline dataset |
-| define missing `log_dir` flag | upstream bug (flag read but never defined) |
+| (none for `log_dir`) | `log_dir` is absl.logging's own flag, used as upstream; the launcher passes the run directory (an earlier extra definition crashed with DuplicateFlagError and was removed) |
 | final checkpoint save (absolute log dir for orbax); `--milestone_every` snapshots (log_dir/.../milestones); log training strict success | evaluate every k x 1x snapshot |
 Eval: agent.eval_actions (deterministic, as RLPD's evaluate()).
 
