@@ -54,6 +54,7 @@ class ExternalController:
         self.module = str(ext["module"])
         self.args = str(ext["args_json"])
         self.obs_mode = str(ext["obs_mode"])
+        self.gpu = bool(ext.get("gpu", False))
         if self.obs_mode not in ("o23", "stack8"):
             raise ValueError(self.obs_mode)
         self.act_scale = torch.tensor(np.asarray(ACT_SCALE, dtype=np.float32))
@@ -70,9 +71,11 @@ class ExternalController:
         listener = Listener(address, family="AF_UNIX", authkey=authkey)
         env = dict(os.environ)
         env.pop("PYTHONPATH", None)
-        env.update(JAX_PLATFORMS="cpu", CUDA_VISIBLE_DEVICES="", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1",
+        env.update(JAX_PLATFORMS="cpu", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1",
                    OPENBLAS_NUM_THREADS="1", XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1",
                    TF_CPP_MIN_LOG_LEVEL="2", WANDB_MODE="disabled")
+        if not self.gpu:  # TD-MPC2's official code is cuda-only; every other policy runs on CPU
+            env["CUDA_VISIBLE_DEVICES"] = ""
         self._proc = subprocess.Popen(
             [self.python, "-u", str(ROOT / "baselines" / "ext_policy_server.py"), address, authkey.hex(), self.module, self.args],
             cwd=str(ROOT), env=env, stdout=subprocess.DEVNULL, stderr=open(os.path.join(tmp, "server.log"), "ab"),
