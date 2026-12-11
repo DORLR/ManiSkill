@@ -10,7 +10,8 @@
 # Smoke/testing: DV3_CHAIN=0 (no successor), DV3_TIMEOUT=seconds, DV3_EXTRA='STEPS', BL_DV3_MILESTONES=a,b. The run stops itself 20 min before the wall time (SIGINT).
 set -eu
 SEED=$1; NAME=${2:-dv3_s$SEED}
-source /project/rrg-cglee/qingxin/bi2/baselines/alliance/env_trillium.sh
+if [[ -d /project/rrg-cglee/qingxin/bi2 ]]; then source /project/rrg-cglee/qingxin/bi2/baselines/alliance/env_trillium.sh
+else source /project/def-cglee/qingxin/bi2/baselines/alliance/env_fir.sh; fi  # Fir: pass --account=def-cglee etc. on the command line
 LOGDIR=$BL_RUNS/$NAME
 if [[ -f $LOGDIR/DONE ]]; then echo "$LOGDIR/DONE exists: nothing to do"; exit 0; fi
 if [[ -f $LOGDIR/FAILED ]]; then echo "$LOGDIR/FAILED exists: fix and remove it first"; exit 1; fi
