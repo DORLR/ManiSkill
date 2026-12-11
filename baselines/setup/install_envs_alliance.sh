@@ -8,6 +8,7 @@ set -uo pipefail
 E=$1; ROOT=$2; shift 2
 WHICH=${*:-wmins dv3 tdmpc2 rlpd wsrl}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+set +u  # /etc/profile and Lmod read unset variables
 type module >/dev/null 2>&1 || source /etc/profile
 type module >/dev/null 2>&1 || { echo "FAIL: no 'module' command"; exit 1; }
 mkdir -p "$E/pipfix"
@@ -19,13 +20,14 @@ def manylinux_compatible(*_, **__):
     return True
 PY
 module load StdEnv/2023 || { echo "FAIL: module load StdEnv/2023"; exit 1; }
+set -u
 declare -A PYV=([wmins]=3.10 [dv3]=3.10 [tdmpc2]=3.11 [rlpd]=3.10 [wsrl]=3.10)
 NFAIL=0
 for w in $WHICH; do
   echo "=== $w $(date +%T)"
   v=${PYV[$w]:-}; fz="$HERE/${w}_freeze.txt"
   if [[ -z "$v" || ! -f "$fz" ]]; then echo "$w FAIL: unknown env or missing $fz"; NFAIL=$((NFAIL+1)); continue; fi
-  if ! (module load python/$v && { [ -x "$E/$w/bin/python" ] || python -m venv "$E/$w"; }); then
+  if ! (set +u; module load python/$v && { [ -x "$E/$w/bin/python" ] || python -m venv "$E/$w"; }); then
     echo "$w FAIL: venv"; NFAIL=$((NFAIL+1)); continue; fi
   "$E/$w/bin/python" -c "import sys; assert sys.version.startswith('$v.'), sys.version" || { echo "$w FAIL: python version"; NFAIL=$((NFAIL+1)); continue; }
   grep -v "^-e \|^mani_skill\|^#" "$fz" > "$E/${w}_req.txt"
@@ -37,6 +39,7 @@ for w in $WHICH; do
   if [[ $ok == 1 ]] && grep -q "^-e .*mani_skill" "$fz"; then $PIPX --no-deps -e "$ROOT/third_party/ManiSkill" || ok=0; fi
   # report: exact match against the container freeze (except the editable ManiSkill line)
   diff <(grep -v "^-e \|^mani_skill\|^#" "$fz" | sort) <("$E/$w/bin/pip" freeze 2>/dev/null | grep -v "^-e \|^mani_skill\|^#" | sort) > "$E/${w}_freeze_diff.txt" || ok=0
+  if [[ $ok == 1 && -f "$HERE/${w}_check.py" ]]; then "$E/$w/bin/python" "$HERE/${w}_check.py" || ok=0; fi
   echo "$w ok=$ok (freeze diff lines: $(wc -l < "$E/${w}_freeze_diff.txt")) $(date +%T)"
   [[ $ok == 1 ]] || NFAIL=$((NFAIL+1))
 done

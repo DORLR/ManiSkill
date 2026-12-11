@@ -88,7 +88,7 @@ Config `dmc_proprio` (size1m, train_ratio 1024, batch 16 x 64, replay_context 1)
 | final `cp.save()` at the end of train() | upstream only saves every 15 min; we evaluate the final agent |
 | `run.steps 4164480` (10x) | DreamerV3 counts the reset observation of every episode as a step (241 per episode): 1x = 1728 x 241 = 416,448 gives 414,720 real simulator steps |
 | `run.debug False`, `jax.prealloc False`, `logger.outputs jsonl` | execution/logging only (parallel env processes; several runs share the GPU) |
-| `run.envs` 8 (planned) | default 16 parallel envs > 12-CPU budget; execution setting; must divide 1728 so every snapshot falls on an episode boundary |
+| `run.envs` 16 (official default) where >= 18 CPUs are free, 8 on the 12-CPU container | default 16 parallel envs > 12-CPU budget; execution setting; must divide 1728 so every snapshot falls on an episode boundary |
 | `run.milestones` | agent-only snapshots at k x 416,448 (10x budget) |
 Eval: official `agent.policy` (always samples; upstream has no deterministic mode; upstream eval_only does the same).
 Smoke (4 envs, 4,820 steps): prefill 1280 episodes OK; 18.5 env steps/s with ~1 update per step (GPU 46% busy).
