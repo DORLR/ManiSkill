@@ -66,6 +66,10 @@ def main() -> None:
     ap.add_argument("--anchor", default=DEFAULT_ANCHOR)
     ap.add_argument("--seed", type=int, default=20261210)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--eps_mode", choices=["independent", "start_frame"], default="independent",
+                    help="independent: eps drawn independently of the start pose (first conversion). start_frame: "
+                         "lateral/rotation eps = -x0 so every start is at lateral/rotation 0 in the policy frame, as "
+                         "in every online/eval episode and in the collector's own g frame; axial eps from the sampler.")
     args = ap.parse_args()
     out = Path(args.out)
     if out.suffix != ".npz":
@@ -119,6 +123,9 @@ def main() -> None:
             raise ValueError(f"traj {tid}: dx inconsistent with x")
         xc_traj = xc_all[rows].astype(np.float32)
         eps = sampler.sample_np(port_id_by_gid[g], rng, quad_id=i % 4)
+        if args.eps_mode == "start_frame":
+            eps = np.asarray(eps, np.float64).copy()
+            eps[1:6] = -x_traj[0, 1:6].astype(np.float64)
         eps_arr[i] = eps
         grasp_out[i] = g
 
@@ -135,6 +142,7 @@ def main() -> None:
         "source_sha256": hashlib.sha256((ROOT / args.states).read_bytes()).hexdigest(),
         "anchor": args.anchor,
         "seed": args.seed,
+        "eps_mode": args.eps_mode,
         "n_traj": N,
         "steps_per_traj": T,
         "total_steps": N * T,
