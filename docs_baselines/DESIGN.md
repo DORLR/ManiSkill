@@ -54,8 +54,8 @@ episodes, 0 placement failures, 0 worker errors -> exactly 414,720 steps per see
 
 Output: /root/autodl-tmp/bl_runs/pool/pool_conv_C_s20261210.npz (seed 20261210, `--eps_mode start_frame`, option C
 chosen by Qingxin). Per trajectory: eps lateral/rotation = -x_0[1:6] (every start lies at lateral/rotation 0 in the
-policy frame, as in every online and evaluation episode, and as in the scripted collector's own g frame whose BOX it
-used); eps axial from DiskErrorSampler U(-1.5, 1.5) mm (quadrant = trajectory index mod 4). Measured with option C:
+policy frame, as (up to placement error, <= 1 mm / 0.6 deg) in every online and evaluation episode, and as in the scripted collector's own g frame whose BOX it
+used); eps axial from DiskErrorSampler U(-1.5, 1.5) mm (the sampler's lateral quadrant cycling has no effect here). Measured with option C:
 all starts have |xg_0[1:6]| = 0, xg_0[0] in [-42.2, -15.3] mm (online/eval starts: about -35 mm; 901 of 1280 pool
 trajectories start 2.5-22 mm from the faceplate — a property of the pool). 231 of 1280 trajectories (7 of the 98
 strict-success ones) have |x_0 lateral| > 5.0 mm (max 6.05) or |x_0 rotation| > 0.75 mm at 17 mm (max 1.04 mm =
@@ -75,7 +75,7 @@ commands to 0.001 mm when no action needed clipping; a clipped first step change
 
 ## 4. Per baseline
 
-Common: 3 seeds (0, 1, 2), final checkpoint, evaluated by the locked evaluator through an external-controller
+Common: 3 seeds (0, 1, 2), snapshots at k x 1x (k = 1..10, section 1), each evaluated by the locked evaluator through an external-controller
 adapter (baselines/ext_controller.py: the policy runs in its own env/process; the adapter rebuilds o23 / stack8
 from the evaluator's f18 history with the same arithmetic, clips the action to [-1, 1], scales by ACT_SCALE).
 
@@ -86,7 +86,7 @@ Config `dmc_proprio` (size1m, train_ratio 1024, batch 16 x 64, replay_context 1)
 | suite `blind` registered in main.py ctor + `env.blind: {use_seed, use_logdir}` in configs.yaml | plug in the shared env (per-env seeds = hash(seed, index), as upstream does for other suites) |
 | `run.prefill` + `_prefill_replay` in embodied/run/train.py | pre-fill replay with the converted pool: rows laid out exactly as the Driver records online steps; replay-context latents = zeros (= RSSM initial state); DreamerV3 recomputes stored latents when it trains on them; online-queue disabled during prefill |
 | final `cp.save()` at the end of train() | upstream only saves every 15 min; we evaluate the final agent |
-| `run.steps 416448` | DreamerV3 counts the reset observation of every episode as a step (241 per episode): 1728 x 241 = 416,448 gives 414,720 real simulator steps |
+| `run.steps 4164480` (10x) | DreamerV3 counts the reset observation of every episode as a step (241 per episode): 1x = 1728 x 241 = 416,448 gives 414,720 real simulator steps |
 | `run.debug False`, `jax.prealloc False`, `logger.outputs jsonl` | execution/logging only (parallel env processes; several runs share the GPU) |
 | `run.envs` 8 (planned) | default 16 parallel envs > 12-CPU budget; execution setting; must divide 1728 so every snapshot falls on an episode boundary |
 | `run.milestones` | agent-only snapshots at k x 416,448 (10x budget) |
@@ -94,7 +94,7 @@ Eval: official `agent.policy` (always samples; upstream has no deterministic mod
 Smoke (4 envs, 4,820 steps): prefill 1280 episodes OK; 18.5 env steps/s with ~1 update per step (GPU 46% busy).
 
 ### 4.2 TD-MPC2 — github.com/nicklashansen/tdmpc2 @ 332f19e (ext/tdmpc2)
-Default config, model_size 5 (README default), task `blind-insert`, steps 414,719 (loop runs steps+1 env steps).
+Default config, model_size 5 (README default), task `blind-insert`, steps 4,147,199 = 10x - 1 (loop runs steps+1 env steps).
 Discount: official heuristic from episode length, 240 -> 47/48 ~ 0.979 (Qingxin: keep official).
 | change | reason |
 |---|---|
@@ -106,7 +106,7 @@ Eval: agent.act(obs, t0, eval_mode=True) (as TD-MPC2's own eval), on GPU (offici
 
 ### 4.3 RLPD — github.com/ikostrikov/rlpd @ c90fd4b (ext/rlpd)
 README defaults: configs/rlpd_config.py (10 critics, 2 min-Q, LayerNorm), utd 20, start_training 5000, batch 256,
-offline_ratio 0.5; max_steps 414,719 (loop runs max_steps+1 env steps).
+offline_ratio 0.5; max_steps 4,147,199 = 10x - 1 (loop runs max_steps+1 env steps).
 | change | reason |
 |---|---|
 | drop d4rl/dmcgym imports; register BlindInsertion-v0 | no D4RL tasks |
@@ -121,7 +121,7 @@ steps, reward scale 1 / bias 0 (locomotion settings; upstream has no Cal-QL scri
 there because MC returns are hard to estimate). Known limitation: MC returns of the 120-step pool trajectories are
 computed to the truncation point without bootstrap (upstream behaviour); with mostly negative rewards they are not
 lower bounds. Fine-tune: WSRL script defaults — SAC, config locomotion_wsrl, utd 4, batch 1024, warmup 5000,
-no offline data retention, 414,720 online steps.
+no offline data retention, 4,147,200 (10x) online steps.
 | change | reason |
 |---|---|
 | guard d4rl/mj_envs imports; env type `blind` (dense, handled like locomotion) | no D4RL tasks |
@@ -132,7 +132,7 @@ no offline data retention, 414,720 online steps.
 ### 4.5 BC — WSRL's BCAgent (ext/wsrl/wsrl/agents/bc.py)
 Defaults of BCAgent.create (MLP 256x256, Gaussian policy, Adam 3e-4, 1000 warmup + cosine decay over 1M steps),
 1M gradient steps (WSRL's default num_offline_steps), batch 256, trained only on the 98 pool trajectories that end
-in strict success (11,760 transitions), no online data. Eval: mode of the policy (argmax=True).
+in strict success (98 x 119 = 11,662 transitions after dropping the time-limit transition), no online data. Eval: mode of the policy (argmax=True).
 
 Offline data layout: like d4rl.qlearning_dataset (terminate_on_end=False) the time-limit transition of every pool
 trajectory is dropped for RLPD, WSRL-SAC and BC (119 of 120 kept); Cal-QL's own loader drops it itself.
@@ -151,7 +151,7 @@ on reset (like the generative policies). Episodes whose rollout raises are recor
 
 ## 5b. Portability
 All launchers source baselines/paths.sh: repository root from the script location, pool / python paths from
-BL_POOL, BL_PY_{DV3,TDMPC2,RLPD,WSRL}, BLIND_SIM_PY (defaults = AutoDL container paths). Run directories are
+BL_POOL, BL_PY_{DV3,TDMPC2,RLPD,WSRL}, BLIND_SIM_PY (defaults = AutoDL container paths). Policy descriptors (make_ext_ckpt.py) store absolute paths: they are generated on the evaluation machine. Run directories are
 command-line arguments. The final evaluation of all methods (DreamIn included) runs on one machine stack, or a
 per-episode equivalence check between stacks must pass first.
 
