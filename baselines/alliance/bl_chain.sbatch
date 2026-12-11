@@ -11,8 +11,8 @@
 # directory aside (never deletes) and the next job starts fresh.
 set -eu
 ALG=$1; SEED=$2; NAME=${3:-${ALG}_s$SEED}
-[[ -n "${BL_SBATCH_OPTS:-}" ]] || { echo "BL_SBATCH_OPTS must be set (and exported) for the successor jobs"; exit 1; }
-export BL_SBATCH_OPTS
+[[ ${BL_CHAIN:-1} == 0 || -n "${BL_SBATCH_OPTS:-}" ]] || { echo "BL_SBATCH_OPTS must be set (and exported) for the successor jobs"; exit 1; }
+export BL_SBATCH_OPTS=${BL_SBATCH_OPTS:-}
 if [[ -d /project/rrg-cglee/qingxin/bi2 ]]; then source /project/rrg-cglee/qingxin/bi2/baselines/alliance/env_trillium.sh
 else source /project/def-cglee/qingxin/bi2/baselines/alliance/env_fir.sh; fi
 export BL_RESUME_EVERY=${BL_RESUME_EVERY:-48000}
