@@ -1,7 +1,9 @@
 """Resume states for the borrowed baseline codebases (DreamIn v2 baselines).
 
 A resume state is one directory <root>/state_<step>/ holding
-  arrays.npz   numpy arrays (replay buffer contents up to its size), written uncompressed
+  arrays.npz   numpy arrays (replay buffer contents up to its size); uncompressed by default, zip-deflated when
+               BL_RESUME_COMPRESS=1 (container disk budget: stack8 observations deflate ~8x; storage only, the
+               arrays read back are identical, and every array is read back and compared before the state is used)
   meta.pkl     everything else (agent bytes, RNG objects/states, counters, simulator states)
 It is written to a temporary directory first and renamed, so a crash never leaves a half-written state; older
 states are deleted only after the new one is complete. Only the newest state is kept (BL_RESUME_KEEP_ALL=1 keeps
@@ -29,9 +31,15 @@ def save_state(root: str, step: int, arrays: dict, meta: dict) -> str:
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir()
     with open(tmp / "arrays.npz", "wb") as f:
-        np.savez(f, **arrays)
+        (np.savez_compressed if os.environ.get("BL_RESUME_COMPRESS") == "1" else np.savez)(f, **arrays)
         f.flush()
         os.fsync(f.fileno())
+    with np.load(tmp / "arrays.npz", allow_pickle=False) as z:  # verify before older states are deleted
+        if sorted(z.files) != sorted(arrays):
+            raise IOError(f"{tmp}: arrays.npz keys differ")
+        for k, v in arrays.items():
+            if not np.array_equal(z[k], np.asarray(v)) or z[k].dtype != np.asarray(v).dtype:
+                raise IOError(f"{tmp}: arrays.npz entry {k} does not read back identically")
     with open(tmp / "meta.pkl", "wb") as f:
         pickle.dump(dict(meta, step=int(step)), f, pickle.HIGHEST_PROTOCOL)
         f.flush()
