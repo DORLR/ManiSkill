@@ -19,6 +19,14 @@ from pathlib import Path
 import numpy as np
 
 
+def _same_bytes(x: np.ndarray, y: np.ndarray, chunk: int = 64 << 20) -> bool:
+    bx = np.ascontiguousarray(x).reshape(-1).view(np.uint8)
+    by = np.ascontiguousarray(y).reshape(-1).view(np.uint8)
+    if bx.size != by.size:
+        return False
+    return all(np.array_equal(bx[i:i + chunk], by[i:i + chunk]) for i in range(0, bx.size, chunk))
+
+
 def save_state(root: str, step: int, arrays: dict, meta: dict) -> str:
     root_p = Path(root)
     root_p.mkdir(parents=True, exist_ok=True)
@@ -38,9 +46,8 @@ def save_state(root: str, step: int, arrays: dict, meta: dict) -> str:
         if sorted(z.files) != sorted(arrays):
             raise IOError(f"{tmp}: arrays.npz keys differ")
         for k, v in arrays.items():  # bitwise: NaN rows (TD-MPC2 reset rows) must compare equal to themselves
-            r, a = z[k], np.asarray(v)
-            if r.dtype != a.dtype or r.shape != a.shape or not np.array_equal(
-                    np.ascontiguousarray(r).reshape(-1).view(np.uint8), np.ascontiguousarray(a).reshape(-1).view(np.uint8)):
+            r, a = z[k], np.asarray(v)  # one decoded copy per key; compared in 64 MiB slices (small temporaries)
+            if r.dtype != a.dtype or r.shape != a.shape or not _same_bytes(r, a):
                 raise IOError(f"{tmp}: arrays.npz entry {k} does not read back identically")
             del r
     with open(tmp / "meta.pkl", "wb") as f:
