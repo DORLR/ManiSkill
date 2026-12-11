@@ -158,3 +158,17 @@ per-episode equivalence check between stacks must pass first.
 ## 6. Open items
 * The paper's "545,280 steps" = 414,720 + 130,560 offline; the pool really holds 153,600 offline transitions
   (1280 x 120). Not yet resolved.
+
+## 7. Decision log (newest last; Toronto time)
+| when | decision | by | reason |
+|---|---|---|---|
+| 12-10 | WSRL pre-training = Cal-QL as in the official code | Qingxin | official WSRL recipe |
+| 12-10 | TD-MPC2 discount = official heuristic (0.979 for 240 steps) | Qingxin | official default |
+| 12-10 | pool eps option C (start at lateral/rotation 0 in the policy frame) | Qingxin (Q1) | matches every online/eval start and the collector's own frame |
+| 12-10 | use all 1280 pool trajectories, incl. 231 with eps slightly outside the online range | Qingxin (Q2) | same data as DreamIn (its world model uses all 1280) |
+| 12-10 | 10x budget, snapshots at k x 1x (k=1..10), all evaluated | Qingxin | HANDOFF sections 7-8 |
+| 12-10 | split: DreamerV3 on Trillium (24 h jobs, resumes from its logdir checkpoint incl. replay chunks); RLPD/WSRL/TD-MPC2 on Fir (7 d) or the AutoDL container | Qingxin (HANDOFF 10) | only DreamerV3 has official resume; no resume code added to other codebases (minimal-change rule) |
+| 12-10 | drop the time-limit transition of each pool trajectory for RLPD/WSRL-SAC/BC (119 of 120 kept) | agent | what d4rl.qlearning_dataset does for the official D4RL loaders; Cal-QL's loader does it itself |
+| 12-10 | DreamerV3 eval: official sampled policy (mode='eval'), sampling counter set from the evaluator's episode seed | agent | official eval behaviour; makes results independent of worker scheduling |
+| 12-10 | official periodic in-training evaluations kept (not counted in the budget) | agent | official defaults; they never enter training data |
+| 12-10 | DreamerV3 run.envs: 16 (official default) where >= 18 CPUs are available (Trillium quarter node: 24), 8 on the 12-CPU container | agent | execution setting; must divide 1728 episodes so every snapshot is an episode boundary |
