@@ -35,6 +35,11 @@ def save_state(root: str, step: int, arrays: dict, meta: dict) -> str:
         f.flush()
         os.fsync(f.fileno())
     os.rename(tmp, final)
+    dfd = os.open(root_p, os.O_RDONLY)  # make the rename durable before older states are deleted
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
     if os.environ.get("BL_RESUME_KEEP_ALL") == "1":
         return str(final)
     for old in root_p.glob("state_*"):
@@ -44,15 +49,15 @@ def save_state(root: str, step: int, arrays: dict, meta: dict) -> str:
 
 
 def load_latest(root: str):
-    """-> (step, arrays dict, meta dict); raises if there is no state."""
+    """-> (step, arrays, meta); arrays is an open NpzFile read one key at a time (keeps the RAM peak low):
+    close it after use. Raises if there is no state."""
     states = sorted(Path(root).glob("state_*"), key=lambda p: int(p.name.split("_")[1]))
     if not states:
         raise FileNotFoundError(f"no resume state in {root}")
     d = states[-1]
     with open(d / "meta.pkl", "rb") as f:
         meta = pickle.load(f)
-    with np.load(d / "arrays.npz") as z:
-        arrays = {k: z[k] for k in z.files}
+    arrays = np.load(d / "arrays.npz")
     assert int(d.name.split("_")[1]) == meta["step"]
     return meta["step"], arrays, meta
 
