@@ -5,6 +5,9 @@
 set -u
 SEED=$1; LOGDIR=$2; STEPS=$3; ENVS=$4; shift 4
 ROOT=/root/autodl-tmp/blind_insertion_v2
+# the step counter advances in chunks of ENVS*ceil(10/ENVS) and all envs reset together: require exact division
+CH=$(( ENVS * ( (10 + ENVS - 1) / ENVS ) ))
+if (( STEPS % CH != 0 || 1728 % ENVS != 0 )) && [[ "$STEPS" == 416448 ]]; then echo "ENVS=$ENVS does not divide the budget"; exit 1; fi
 export PYTHONPATH=$ROOT
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=false

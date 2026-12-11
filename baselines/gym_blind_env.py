@@ -21,12 +21,13 @@ OBS_DIM = 184
 class BlindGymEnv(gym.Env):
     metadata = {"render.modes": []}
 
-    def __init__(self, log_path: str | None = None):
+    def __init__(self, log_path: str | None = None, seed: int | None = None):
+        # WSRL passes the seed to the constructor (gym.make(name, seed=seed)); RLPD calls env.seed(seed).
         self.observation_space = spaces.Box(-np.inf, np.inf, (OBS_DIM,), np.float32)
         self.action_space = spaces.Box(-1.0, 1.0, (6,), np.float32)
-        self._seed = 0
+        self._seed = int(seed or 0)
         self._client = None
-        self._log_path = log_path or os.environ.get("BLIND_SIM_LOG")
+        self._log_path = log_path
         self.last_strict = None
 
     def seed(self, seed=None):
@@ -37,7 +38,10 @@ class BlindGymEnv(gym.Env):
 
     def reset(self):
         if self._client is None:
-            self._client = BlindEnvClient(seed=self._seed, obs_mode="stack8", log_path=self._log_path)
+            log = self._log_path
+            if log is None and os.environ.get("BLIND_SIM_LOG"):
+                log = f"{os.environ['BLIND_SIM_LOG']}.seed{self._seed}"  # train and eval envs have different seeds
+            self._client = BlindEnvClient(seed=self._seed, obs_mode="stack8", log_path=log)
             assert self._client.obs_dim == OBS_DIM
         return self._client.reset()
 
@@ -63,9 +67,11 @@ def register() -> None:
         gym.register(id="BlindInsertion-v0", entry_point="baselines.gym_blind_env:BlindGymEnv", max_episode_steps=HORIZON)
 
 
-def pool_d4rl_dict(path: str, only_strict_end: bool = False) -> dict:
-    """The converted pool in D4RL `qlearning_dataset` layout (+ timeouts), obs = stack8.
-    only_strict_end: keep only the trajectories whose final state is a strict success (BC data, 98 of 1280)."""
+def pool_d4rl_dict(path: str, only_strict_end: bool = False, drop_timeouts: bool = False) -> dict:
+    """The converted pool in D4RL layout (+ timeouts), obs = stack8.
+    only_strict_end: keep only the trajectories whose final state is a strict success (BC data, 98 of 1280).
+    drop_timeouts: drop the last (time-limit) transition of every trajectory, as d4rl.qlearning_dataset
+    (terminate_on_end=False) does for D4RL data in the official RLPD / WSRL loaders (119 of 120 kept)."""
     z = np.load(path)
     st, act, rew = z["stack8"], z["act"], z["rew"]
     if only_strict_end:
@@ -74,6 +80,11 @@ def pool_d4rl_dict(path: str, only_strict_end: bool = False) -> dict:
     N, T = act.shape[:2]
     timeouts = np.zeros((N, T), bool)
     timeouts[:, -1] = True
+    if drop_timeouts:
+        st, act, rew = st[:, :-1], act[:, :-1], rew[:, :-1]  # frames 0..T-1, transitions 0..T-2
+        T = T - 1
+        timeouts = np.zeros((N, T), bool)
+        timeouts[:, -1] = True
     return {
         "observations": st[:, :-1].reshape(N * T, -1).astype(np.float32),
         "next_observations": st[:, 1:].reshape(N * T, -1).astype(np.float32),

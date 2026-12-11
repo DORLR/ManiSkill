@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import traceback
 from multiprocessing.connection import Client
 from pathlib import Path
@@ -48,6 +49,9 @@ def main() -> None:
             elif cmd == "step":
                 obs, r, done, info = core.step(msg[1])
                 ok = _send(conn, ("ok", obs.tobytes(), float(r), bool(done), info))
+                if done:  # one monitoring line per episode in the server log (not seen by the learner)
+                    print(json.dumps({"time": round(time.time(), 1), "strict": bool(info["strict"]),
+                                      "gid": info["gid"], **core.stats}), flush=True)
             elif cmd == "stats":
                 ok = _send(conn, ("ok", dict(core.stats)))
             elif cmd == "close":
