@@ -7,20 +7,22 @@ set -eu
 SEED=$1; RUNDIR=$(realpath -m "$2")
 source "$(dirname "${BASH_SOURCE[0]}")/paths.sh"
 PY=$PY_WSRL
+OFF=${WSRL_OFFLINE_STEPS:-250000}  # official 250k; override only for smoke tests
 mkdir -p "$RUNDIR"; cd $ROOT/ext/wsrl
 export PYTHONPATH=$ROOT:$ROOT/ext/wsrl OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 WANDB_MODE=disabled \
   XLA_PYTHON_CLIENT_PREALLOCATE=false BLIND_SIM_LOG=$RUNDIR/sim_server.log
-if ! ls -d "$RUNDIR"/pretrain/wsrl/*/checkpoint_250000 >/dev/null 2>&1; then
+if ! ls -d "$RUNDIR"/pretrain/wsrl/*/checkpoint_$OFF >/dev/null 2>&1; then
   $PY -u finetune.py --agent calql --config experiments/configs/train_config.py:locomotion_cql --use_redq \
     --env BlindInsertion-v0 --pool_path $POOL --reward_scale 1.0 --reward_bias 0.0 \
-    --num_offline_steps 250000 --num_online_steps 0 --seed $SEED --save_dir $RUNDIR/pretrain --debug
+    --num_offline_steps $OFF --num_online_steps 0 --seed $SEED --save_dir "$RUNDIR/pretrain" --debug ${WSRL_PRETRAIN_EXTRA:-}
 fi
-N_CK=$(ls -d "$RUNDIR"/pretrain/wsrl/*/checkpoint_250000 | wc -l)
+N_CK=$(ls -d "$RUNDIR"/pretrain/wsrl/*/checkpoint_$OFF | wc -l)
 [[ "$N_CK" == 1 ]] || { echo "expected exactly one pre-training checkpoint, found $N_CK"; exit 1; }
 if [[ -d "$RUNDIR/finetune" ]]; then echo "$RUNDIR/finetune exists: use a new run directory"; exit 1; fi
-CK=$(ls -d "$RUNDIR"/pretrain/wsrl/*/checkpoint_250000 | head -1)
+CK=$(ls -d "$RUNDIR"/pretrain/wsrl/*/checkpoint_$OFF | head -1)
+[[ -n "$CK" ]] || { echo "no pre-training checkpoint"; exit 1; }
 echo "resume from $CK"
 exec $PY -u finetune.py --agent sac --config experiments/configs/train_config.py:locomotion_wsrl \
   --env BlindInsertion-v0 --pool_path $POOL --reward_scale 1.0 --reward_bias 0.0 \
-  --num_offline_steps 250000 --num_online_steps $(( 10 * ONE_X )) --milestone_every $ONE_X --utd 4 --batch_size 1024 --warmup_steps 5000 \
+  --num_offline_steps $OFF --num_online_steps $(( 10 * ONE_X )) --milestone_every $ONE_X --utd 4 --batch_size 1024 --warmup_steps 5000 \
   --resume_path $CK --seed $SEED --save_dir $RUNDIR/finetune --debug "${@:3}"

@@ -3,7 +3,7 @@
 # DreamerV3 counts the reset observation of every episode as a step (241 per 240-step episode):
 #   1x = 1728 episodes x 241 = 416,448 counted steps = 414,720 real simulator steps (DreamIn's budget).
 # STEPS defaults to 10x = 4,164,480; agent-only snapshots at every k x 1x, k = 1..10 (run.milestones).
-set -u
+set -eu
 SEED=$1; LOGDIR=$(realpath -m "$2"); ENVS=$3; shift 3
 ONE=416448
 STEPS=$(( 10 * ONE ))

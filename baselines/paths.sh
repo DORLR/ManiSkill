@@ -11,5 +11,7 @@ PY_DV3="${BL_PY_DV3:-/root/miniconda3/envs/dv3/bin/python}"
 PY_TDMPC2="${BL_PY_TDMPC2:-/root/autodl-tmp/envs/tdmpc2/bin/python}"
 PY_RLPD="${BL_PY_RLPD:-/root/autodl-tmp/envs/rlpd/bin/python}"
 PY_WSRL="${BL_PY_WSRL:-/root/autodl-tmp/envs/wsrl/bin/python}"
+export BLIND_SIM_PY="${BLIND_SIM_PY:-/root/miniconda3/envs/wmins/bin/python}"
+[[ -x "$BLIND_SIM_PY" ]] || { echo "BLIND_SIM_PY=$BLIND_SIM_PY is not executable"; exit 1; }
 ONE_X=414720  # DreamIn's real-simulator budget (18 rounds x 96 episodes x 240 steps)
 for _f in "$POOL"; do [[ -f "$_f" ]] || { echo "missing $_f (set BL_POOL)"; exit 1; }; done

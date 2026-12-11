@@ -6,7 +6,10 @@ Output (npz, float32 unless noted), N = number of trajectories, T = 120:
   stack8 (N, T+1, 184)  [o23_{t-7}..o23_t], frames before t=0 repeat o23_0 (same as the env)
   act    (N, T, 6)      a_t = clip((c_t - c_{t-1}) / ACT_SCALE, -1, 1), c_{-1} = x_0
   rew    (N, T)         r_t = step_reward(...) with DreamIn's initial anchor (wm_r0.pt), the env's exact reward
-  eps    (N, 6)         perception error drawn per trajectory from DiskErrorSampler (quadrant cycling)
+  eps    (N, 6)         policy-frame offset per trajectory. start_frame (default, option C): eps[1:6] = -x_0[1:6]
+                        (start at lateral/rotation 0 as online), eps[0] ~ DiskErrorSampler U(-1.5, 1.5) mm;
+                        independent (superseded): all of eps from DiskErrorSampler (quadrant cycling)
+  eps_in_range (N,) bool  eps inside DiskErrorSampler's support
   strict_end (N,) bool  strict_pose(x_T) (the success criterion on the final state)
   traj_id, grasp (N,)   source ids
 Per trajectory: is_first at t=0, the last step is a time-limit truncation (not terminal); x_T = x_{T-1} + dx_{T-1}.
@@ -66,7 +69,7 @@ def main() -> None:
     ap.add_argument("--anchor", default=DEFAULT_ANCHOR)
     ap.add_argument("--seed", type=int, default=20261210)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--eps_mode", choices=["independent", "start_frame"], default="independent",
+    ap.add_argument("--eps_mode", choices=["independent", "start_frame"], default="start_frame",
                     help="independent: eps drawn independently of the start pose (first conversion). start_frame: "
                          "lateral/rotation eps = -x0 so every start is at lateral/rotation 0 in the policy frame, as "
                          "in every online/eval episode and in the collector's own g frame; axial eps from the sampler.")
