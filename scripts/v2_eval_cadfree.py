@@ -463,7 +463,7 @@ def _run_blind_rollout(robot, ctrl, ctrl_kind: str, H_star_cam: np.ndarray, R_ca
     hist_x = [x_cam.copy()] * (HIST + 1)
     hist_xc = [cmd_cam.copy()] * (HIST + 1)
     if hasattr(ctrl, "reset"):
-        if ctrl_kind in ("dm", "fm"):
+        if ctrl_kind in ("dm", "fm", "external"):
             ctrl.reset(1, seed=int(ep_rng_seed))
         else:
             ctrl.reset(1)

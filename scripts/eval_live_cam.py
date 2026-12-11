@@ -144,6 +144,11 @@ def load_controller(
         pi.load_state_dict(sd, strict=True)
         pi.eval()
         return name, pi, ptype
+    if ptype == "external":
+        # Baselines run with their official code in their own Python env (baselines/ext_controller.py)
+        from baselines.ext_controller import ExternalController
+
+        return name, ExternalController(ck), "external"
     if ptype == "dreamerv3":
         from blindins.dreamerv3 import DreamerV3DeployPolicy
 
