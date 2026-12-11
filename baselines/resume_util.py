@@ -62,6 +62,21 @@ def load_latest(root: str):
     return meta["step"], arrays, meta
 
 
+def rng_state(g):
+    """Plain-data state of a numpy Generator (incl. gym's subclass, which does not unpickle) or RandomState."""
+    if hasattr(g, "bit_generator"):
+        return {"kind": "generator", "state": g.bit_generator.state}
+    return {"kind": "randomstate", "state": g.get_state()}
+
+
+def set_rng_state(g, st) -> None:
+    """Restore rng_state() output into an existing generator object of the same kind."""
+    if st["kind"] == "generator":
+        g.bit_generator.state = st["state"]
+    else:
+        g.set_state(st["state"])
+
+
 def buffer_arrays(dataset_dict: dict, size: int, prefix: str = "buf/") -> dict:
     out = {}
     for k, v in dataset_dict.items():

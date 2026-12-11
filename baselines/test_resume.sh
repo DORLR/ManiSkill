@@ -43,10 +43,6 @@ for k in ma:
     if k == "save_dir":
         continue
     x, y = ma[k], mc[k]
-    if k.endswith("rng") and hasattr(x, "bit_generator"):
-        x, y = x.bit_generator.state, y.bit_generator.state
-    elif k.endswith("rng") and hasattr(x, "get_state"):
-        x, y = x.get_state(), y.get_state()
     if pickle.dumps(x) != pickle.dumps(y):
         bad.append(k)
 # the snapshot holds the same agent as meta["agent"] (compared above); here only check that both were written
