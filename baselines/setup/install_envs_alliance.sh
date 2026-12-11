@@ -38,7 +38,7 @@ for w in $WHICH; do
   [[ $ok == 1 ]] && { $PIPX --no-deps -r "$E/${w}_req.txt" || ok=0; }
   if [[ $ok == 1 ]] && grep -q "^-e .*mani_skill" "$fz"; then $PIPX --no-deps -e "$ROOT/third_party/ManiSkill" || ok=0; fi
   # report: exact match against the container freeze (except the editable ManiSkill line)
-  diff <(grep -v "^-e \|^mani_skill\|^#" "$fz" | sort) <("$E/$w/bin/pip" freeze 2>/dev/null | grep -v "^-e \|^mani_skill\|^#" | sort) > "$E/${w}_freeze_diff.txt" || ok=0
+  diff <(grep -v "^-e \|^mani_skill\|^#" "$fz" | sort) <("$E/$w/bin/pip" freeze 2>/dev/null | grep -v "^-e \|^mani_skill\|^#" | sed 's#^jaxlib @ .*jaxlib-\([^-]*\)-.*#jaxlib==\1#; s#%2B#+#' | sort) > "$E/${w}_freeze_diff.txt" || ok=0
   if [[ $ok == 1 && -f "$HERE/${w}_check.py" ]]; then "$E/$w/bin/python" "$HERE/${w}_check.py" || ok=0; fi
   echo "$w ok=$ok (freeze diff lines: $(wc -l < "$E/${w}_freeze_diff.txt")) $(date +%T)"
   [[ $ok == 1 ]] || NFAIL=$((NFAIL+1))
