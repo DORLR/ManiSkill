@@ -8,7 +8,7 @@ SEED=$1; LOGDIR=$(realpath -m "$2"); ENVS=$3; shift 3
 ONE=416448
 STEPS=$(( 10 * ONE ))
 if [[ $# -gt 0 && "$1" =~ ^[0-9]+$ ]]; then STEPS=$1; shift; fi
-MILESTONES=$(for k in 1 2 3 4 5 6 7 8 9 10; do echo -n "$(( k * ONE )),"; done)
+MILESTONES=${BL_DV3_MILESTONES:-$(for k in 1 2 3 4 5 6 7 8 9 10; do echo -n "$(( k * ONE )),"; done)}  # override only for smoke tests
 source "$(dirname "${BASH_SOURCE[0]}")/paths.sh"
 # the counter advances in chunks of ENVS*ceil(10/ENVS) and all envs reset together: every milestone must be hit exactly
 CH=$(( ENVS * ( (10 + ENVS - 1) / ENVS ) ))
