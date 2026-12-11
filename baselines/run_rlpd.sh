@@ -2,7 +2,7 @@
 # Official RLPD (c90fd4b), README locomotion flags. Usage: run_rlpd.sh SEED RUNDIR
 # max_steps=414719: the loop runs max_steps+1 env steps -> 414,720 real simulator steps.
 set -eu
-SEED=$1; RUNDIR=$2
+SEED=$1; RUNDIR=$(realpath -m "$2")
 ROOT=/root/autodl-tmp/blind_insertion_v2
 mkdir -p "$RUNDIR"; cd $ROOT/ext/rlpd
 export PYTHONPATH=$ROOT:$ROOT/ext/rlpd OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 WANDB_MODE=disabled \

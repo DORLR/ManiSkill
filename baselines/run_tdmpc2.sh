@@ -2,7 +2,7 @@
 # Official TD-MPC2 (332f19e) on the DreamIn v2 task. Usage: run_tdmpc2.sh SEED RUNDIR
 # steps=414719: the loop runs steps+1 env steps -> 414,720 real simulator steps. model_size=5 (README default).
 set -eu
-SEED=$1; RUNDIR=$2
+SEED=$1; RUNDIR=$(realpath -m "$2")
 ROOT=/root/autodl-tmp/blind_insertion_v2
 mkdir -p "$RUNDIR"; cd "$RUNDIR"
 export PYTHONPATH=$ROOT OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 BLIND_SIM_LOG=$RUNDIR/sim_server.log

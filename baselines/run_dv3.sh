@@ -3,7 +3,7 @@
 # STEPS: DreamerV3 counts the reset observation of every episode as a step (241 per 240-step episode):
 #        1728 episodes x 241 = 416448 gives the same 414,720 real simulator steps as DreamIn.
 set -u
-SEED=$1; LOGDIR=$2; STEPS=$3; ENVS=$4; shift 4
+SEED=$1; LOGDIR=$(realpath -m "$2"); STEPS=$3; ENVS=$4; shift 4
 ROOT=/root/autodl-tmp/blind_insertion_v2
 # the step counter advances in chunks of ENVS*ceil(10/ENVS) and all envs reset together: require exact division
 CH=$(( ENVS * ( (10 + ENVS - 1) / ENVS ) ))
