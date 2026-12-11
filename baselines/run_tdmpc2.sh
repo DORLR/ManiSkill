@@ -4,6 +4,8 @@
 set -eu
 SEED=$1; RUNDIR=$(realpath -m "$2")
 source "$(dirname "${BASH_SOURCE[0]}")/paths.sh"
+# never mix two runs in one directory (snapshots of an earlier run would be overwritten or refused hours later)
+if [[ -d "$RUNDIR" && -n "$(ls -A "$RUNDIR" 2>/dev/null)" ]]; then echo "$RUNDIR is not empty: use a new run directory"; exit 1; fi
 mkdir -p "$RUNDIR"; cd "$RUNDIR"
 export PYTHONPATH=$ROOT OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 BLIND_SIM_LOG=$RUNDIR/sim_server.log
 exec "$PY_TDMPC2" -u $ROOT/ext/tdmpc2/tdmpc2/train.py \

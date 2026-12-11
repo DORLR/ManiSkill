@@ -101,7 +101,7 @@ Discount: official heuristic from episode length, 240 -> 47/48 ~ 0.979 (Qingxin:
 | envs/blind.py + one line in envs/__init__.py | the shared env as a TD-MPC2 task (stack8, Timeout 240, never terminal); import errors are not silenced |
 | buffer capacity = buffer_size (1M) when prefill is set | upstream caps capacity at `steps`; the pool would be evicted |
 | `prefill` config key + `_prefill` in train.py (Buffer.load) | rows laid out as OnlineTrainer.to_td (NaN placeholders on row 0) |
-| final agent.save; `milestone_every` snapshots (models/milestone_<n>.pt) | with wandb disabled upstream saves nothing; 10x budget |
+| final agent.save (duplicate of the logger's own final.pt, harmless); `milestone_every` snapshots (models/milestone_<n>.pt) | explicit final save; 10x budget |
 Eval: agent.act(obs, t0, eval_mode=True) (as TD-MPC2's own eval), on GPU (official code is cuda-only).
 
 ### 4.3 RLPD — github.com/ikostrikov/rlpd @ c90fd4b (ext/rlpd)
@@ -172,3 +172,5 @@ per-episode equivalence check between stacks must pass first.
 | 12-10 | DreamerV3 eval: official sampled policy (mode='eval'), sampling counter set from the evaluator's episode seed | agent | official eval behaviour; makes results independent of worker scheduling |
 | 12-10 | official periodic in-training evaluations kept (not counted in the budget) | agent | official defaults; they never enter training data |
 | 12-10 | DreamerV3 run.envs: 16 (official default) where >= 18 CPUs are available (Trillium quarter node: 24), 8 on the 12-CPU container | agent | execution setting; must divide 1728 episodes so every snapshot is an episode boundary |
+| 12-10 | DreamerV3 snapshots stay on its counted steps (k x 416,448); a real-simulator-step counter (transitions without reset obs) is saved in every checkpoint and snapshot | agent | each resume across 24 h jobs abandons the in-progress episodes of all envs, so real steps at a snapshot = k x 414,720 minus about ENVS per resume (16 per resume, < 0.001 %); the counter reports the exact number |
+| 12-10 | launchers refuse a non-empty run directory (WSRL: an existing finetune dir) | agent | RLPD's snapshot save would fail hours in, TD-MPC2's would silently overwrite |

@@ -15,6 +15,9 @@ if ! ls -d "$RUNDIR"/pretrain/wsrl/*/checkpoint_250000 >/dev/null 2>&1; then
     --env BlindInsertion-v0 --pool_path $POOL --reward_scale 1.0 --reward_bias 0.0 \
     --num_offline_steps 250000 --num_online_steps 0 --seed $SEED --save_dir $RUNDIR/pretrain --debug
 fi
+N_CK=$(ls -d "$RUNDIR"/pretrain/wsrl/*/checkpoint_250000 | wc -l)
+[[ "$N_CK" == 1 ]] || { echo "expected exactly one pre-training checkpoint, found $N_CK"; exit 1; }
+if [[ -d "$RUNDIR/finetune" ]]; then echo "$RUNDIR/finetune exists: use a new run directory"; exit 1; fi
 CK=$(ls -d "$RUNDIR"/pretrain/wsrl/*/checkpoint_250000 | head -1)
 echo "resume from $CK"
 exec $PY -u finetune.py --agent sac --config experiments/configs/train_config.py:locomotion_wsrl \
