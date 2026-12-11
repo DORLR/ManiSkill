@@ -23,6 +23,8 @@ def save_state(root: str, step: int, arrays: dict, meta: dict) -> str:
     final = root_p / f"state_{int(step)}"
     if final.exists():
         raise FileExistsError(final)
+    for stale in root_p.glob(".tmp_state_*"):  # left by a process killed while saving (one writer per directory)
+        shutil.rmtree(stale, ignore_errors=True)
     tmp = root_p / f".tmp_state_{int(step)}_{os.getpid()}"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir()
