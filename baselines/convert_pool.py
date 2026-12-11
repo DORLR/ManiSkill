@@ -101,6 +101,7 @@ def main() -> None:
     rew = np.zeros((N, T), np.float32)
     eps_arr = np.zeros((N, 6), np.float32)
     strict_end = np.zeros(N, bool)
+    eps_in_range = np.zeros(N, bool)  # eps inside the online sampler's support (lateral disk, rotation ball)
     grasp_out = np.zeros(N, np.int16)
     n_clip_any = 0
     n_clip_dim = np.zeros(6, np.int64)
@@ -127,6 +128,9 @@ def main() -> None:
             eps = np.asarray(eps, np.float64).copy()
             eps[1:6] = -x_traj[0, 1:6].astype(np.float64)
         eps_arr[i] = eps
+        eps_in_range[i] = bool(np.linalg.norm(eps[1:3]) <= sampler.lat_radius_mm + 1e-6
+                               and np.linalg.norm(eps[3:6]) <= sampler.rot_mm + 1e-6
+                               and abs(eps[0]) <= sampler.ax_mm + 1e-6)
         grasp_out[i] = g
 
         o23[i], stack[i], a_raw, rew[i] = convert_traj(x_traj, xc_traj, eps, L_mm, A, B, rc)
@@ -143,6 +147,8 @@ def main() -> None:
         "anchor": args.anchor,
         "seed": args.seed,
         "eps_mode": args.eps_mode,
+        "eps_in_range": int(eps_in_range.sum()),
+        "eps_in_range_and_strict_end": int((eps_in_range & strict_end).sum()),
         "n_traj": N,
         "steps_per_traj": T,
         "total_steps": N * T,
@@ -156,7 +162,7 @@ def main() -> None:
         "reward_max": float(rew.max()),
         "return_mean_undiscounted": float(rew.sum(1).mean()),
     }
-    np.savez(out, o23=o23, stack8=stack, act=act, rew=rew, eps=eps_arr, strict_end=strict_end,
+    np.savez(out, o23=o23, stack8=stack, act=act, rew=rew, eps=eps_arr, strict_end=strict_end, eps_in_range=eps_in_range,
              traj_id=traj_ids.astype(np.int32), grasp=grasp_out, meta=json.dumps(meta))
     Path(str(out) + ".meta.json").write_text(json.dumps(meta, indent=1))
     print(json.dumps(meta, indent=1))
