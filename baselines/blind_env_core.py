@@ -257,6 +257,26 @@ class BlindInsertionCore:
         self.frames = deque([o23] * STACK, maxlen=STACK)
         return self._obs(o23)
 
+    # ------------------------------------------------------------------ resume (episode boundaries only)
+    def get_state(self) -> dict:
+        """Everything that decides future episodes: RNG, grasp-setup reuse, quadrant counter, counters."""
+        return {"rng": self.rng.bit_generator.state, "n_placed": int(self._n_placed), "setup_key": self._setup_key,
+                "eps_on_setup": int(self._eps_on_setup), "stats": dict(self.stats)}
+
+    def set_state(self, st: dict) -> None:
+        """Restore get_state() output in a fresh simulator; the grasp setup in use is rebuilt deterministically."""
+        if st["setup_key"] is not None:
+            gi, g0, g1 = st["setup_key"]
+            if not self._setup_grasp(int(gi), (float(g0), float(g1))):
+                raise RuntimeError(f"resume: setup {st['setup_key']} failed")
+        else:
+            self._setup_key = None
+        self._eps_on_setup = int(st["eps_on_setup"])
+        self._n_placed = int(st["n_placed"])
+        self.rng.bit_generator.state = st["rng"]
+        self.stats = dict(st["stats"])
+        self._t = None
+
     def _o23(self) -> np.ndarray:
         xg = self.hist_x[-1] + self.eps
         ug = self.hist_xc[-1] - self.hist_x[-1]

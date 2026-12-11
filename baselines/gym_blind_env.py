@@ -29,6 +29,9 @@ class BlindGymEnv(gym.Env):
         self._client = None
         self._log_path = log_path
         self.last_strict = None
+        self._pre_reset_state = None  # simulator state just before the latest reset (resume support)
+        self._steps_since_reset = None
+        self._episode_over = False
 
     def seed(self, seed=None):
         if self._client is not None:
@@ -36,18 +39,45 @@ class BlindGymEnv(gym.Env):
         self._seed = int(seed or 0)
         return [self._seed]
 
-    def reset(self):
+    def _ensure_client(self):
         if self._client is None:
             log = self._log_path
             if log is None and os.environ.get("BLIND_SIM_LOG"):
                 log = f"{os.environ['BLIND_SIM_LOG']}.seed{self._seed}"  # train and eval envs have different seeds
             self._client = BlindEnvClient(seed=self._seed, obs_mode="stack8", log_path=log)
             assert self._client.obs_dim == OBS_DIM
+
+    def reset(self):
+        self._ensure_client()
+        self._pre_reset_state = self._client.get_state()
+        self._steps_since_reset = 0
+        self._episode_over = False
         return self._client.reset()
+
+    def resume_state(self):
+        """Simulator state for resuming, valid at an episode boundary: right after a reset (then the state before
+        that reset is returned, and the caller resets again after restoring) or right after an episode ended
+        (the current state; the next reset continues from it). None if the env never started."""
+        if self._client is None:
+            return None
+        if self._steps_since_reset == 0:
+            return self._pre_reset_state
+        if self._episode_over:
+            return self._client.get_state()
+        raise RuntimeError(f"resume_state() needs an episode boundary ({self._steps_since_reset} steps since reset)")
+
+    def load_resume_state(self, st) -> None:
+        """Restore resume_state() output; the caller then calls reset() (through its wrappers)."""
+        if st is None:
+            return
+        self._ensure_client()
+        self._client.set_state(st)
 
     def step(self, action):
         obs, r, done, info = self._client.step(action)
+        self._steps_since_reset += 1
         if done:
+            self._episode_over = True
             self.last_strict = bool(info["strict"])
             info["is_success"] = self.last_strict
         # the time limit is applied by gym's TimeLimit wrapper (max_episode_steps=HORIZON)

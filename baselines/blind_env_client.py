@@ -165,6 +165,12 @@ class BlindEnvClient:
         _, ob, r, done, info = self._call("step", a)
         return self._obs(ob), r, done, info
 
+    def get_state(self) -> dict:
+        return self._call("get_state")[1]
+
+    def set_state(self, st: dict) -> None:
+        self._call("set_state", st)
+
     def stats(self) -> dict:
         return self._call("stats")[1]
 

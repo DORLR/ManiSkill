@@ -52,6 +52,11 @@ def main() -> None:
                 if done:  # one monitoring line per episode in the server log (not seen by the learner)
                     print(json.dumps({"time": round(time.time(), 1), "ep_strict": bool(info["strict"]),
                                       "gid": info["gid"], **core.stats}), flush=True)
+            elif cmd == "get_state":
+                ok = _send(conn, ("ok", core.get_state()))
+            elif cmd == "set_state":
+                core.set_state(msg[1])
+                ok = _send(conn, ("ok",))
             elif cmd == "stats":
                 ok = _send(conn, ("ok", dict(core.stats)))
             elif cmd == "close":

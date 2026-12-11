@@ -50,6 +50,17 @@ episodes, 0 placement failures, 0 worker errors -> exactly 414,720 steps per see
   (RLPD, WSRL, BC, TD-MPC2). 8 = DreamIn's history window HIST. o23 of a "before start" frame equals o23_0 because
   the evaluator's history repeats x_0 with zero command terms, so the convention is identical at train and eval.
 
+### 2b. Why stack8 for the memoryless baselines (confirmed by Qingxin, 2026-12-10)
+TD-MPC2, RLPD, WSRL and BC get `stack8` (the last 8 o23 frames, 184 numbers); DreamerV3 gets o23 with its own RSSM memory.
+1. Their official networks have no recurrence. Adding a GRU would rewrite the algorithms (recurrent replay, burn-in),
+   which breaks the minimal-change rule; frame stacking is the only minimal way to give them history.
+2. 8 = HIST, the same window DreamIn's own memoryless ablation uses (cat_ar_mlp: MLPPolicy on 8 x f18 = 144 numbers,
+   no cov5). The baselines get 8 x o23 = 184 (with cov5), which is still no more information than DreamIn's GRU
+   policy (all past o23).
+3. Reference numbers, seed 0, strict success on test / test_inj / unseen_f / unseen_g: Cat GRU 92.8 / 72.8 / 95.8 /
+   60.9 vs Cat MLP stack8 84.4 / 38.9 / 73.6 / 19.6 (results_v2_cadfree/final_eval_s2_abl.json). Memory matters, so
+   the set includes both memory-based baselines (DreamerV3, recurrent PPO) and memoryless ones.
+
 ## 3. Offline pool conversion (baselines/convert_pool.py, ONE file for every baseline)
 
 Output: /root/autodl-tmp/bl_runs/pool/pool_conv_C_s20261210.npz (seed 20261210, `--eps_mode start_frame`, option C
