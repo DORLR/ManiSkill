@@ -38,8 +38,11 @@ BL_RESUME=1 "$RUN" 0 "$OUT/C" "${O[@]}" > "$OUT.C4.log" 2>&1
 grep -q "RESUMED at env step $N" "$OUT.C4.log"; grep -q "Training completed successfully" "$OUT.C4.log"
 # launcher refusals: a non-empty RUNDIR without BL_RESUME, BL_RESUME=1 without a state, changed settings
 if "$RUN" 0 "$OUT/C" "${O[@]}" > "$OUT.R1.log" 2>&1; then echo "non-empty RUNDIR accepted"; exit 1; fi
+grep -q "is not empty" "$OUT.R1.log"
 if BL_RESUME=1 "$RUN" 0 "$OUT/E" "${O[@]}" > "$OUT.R2.log" 2>&1; then echo "BL_RESUME=1 without state accepted"; exit 1; fi
+grep -q "no resume state" "$OUT.R2.log"
 if BL_RESUME=1 "$RUN" 0 "$OUT/C" "${O[@]}" eval_freq=600 > "$OUT.R3.log" 2>&1; then echo "changed settings accepted"; exit 1; fi
+grep -q "AssertionError" "$OUT.R3.log" && grep -q "eval_freq" "$OUT.R3.log"
 "$PY_TDMPC2" - "$RA/state_$N" "$OUT/B/$P/resume/state_$N" <<'PY'
 import io, pickle, sys
 import numpy as np
