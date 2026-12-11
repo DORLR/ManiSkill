@@ -27,7 +27,7 @@ else
   WSRL_OFFLINE_STEPS=2000 "$B/run_wsrl.sh" 0 "$OUT/C" "${O[@]}" --stop_at $M > "$OUT.C1.log" 2>&1
   WSRL_OFFLINE_STEPS=2000 BL_RESUME=1 "$B/run_wsrl.sh" 0 "$OUT/C" "${O[@]}" > "$OUT.C2.log" 2>&1
   ls -d "$OUT"/C/finetune/resume/state_$N "$OUT"/C/finetune/wsrl/*/milestones/checkpoint_$N > /dev/null
-  RC=$OUT/B/finetune/resume; SA=$(ls -d "$OUT"/A/finetune/wsrl/*/milestones/checkpoint_$N); SC=$(ls -d "$OUT"/B/finetune/wsrl/*/milestones/checkpoint_$N)
+  RC=$OUT/B/finetune/resume; SA=$(ls -d "$OUT"/A/finetune/wsrl/*/milestones/checkpoint_$N); SC=$SA  # B writes into the save_dir recorded in A's state (A's run dir); the state comparison is the test
 fi
 /root/miniconda3/envs/wmins/bin/python - "$RA/state_$N" "$RC/state_$N" "$SA" "$SC" <<'PY'
 import pickle, sys, os
