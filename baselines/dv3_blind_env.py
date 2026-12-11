@@ -2,6 +2,11 @@
 
 Fixed 240-step episodes end by time limit: is_last=True, is_terminal=False. `log/strict` (1 on the last step of a
 strictly successful episode) is a log key: DreamerV3 removes `log/` keys before the agent and the replay.
+
+Resume: DreamerV3 restarts its envs with the same seeds (hash of run seed and env index) when a run continues from
+its checkpoint, which would replay the task sequence (grasps, placement errors) of the first job. The seed is
+therefore salted with the number of episodes this env index already finished (counted in its own sim_server.log,
+which is appended to): unchanged for a fresh run, a new independent sequence after every restart.
 """
 from __future__ import annotations
 
@@ -14,14 +19,26 @@ import numpy as np
 from baselines.blind_env_client import BlindEnvClient
 
 
+def _episodes_logged(path: str) -> int:
+    if not os.path.exists(path):
+        return 0
+    with open(path, "rb") as f:
+        return sum(1 for line in f if line.startswith(b'{"time"') and b'"ep_strict"' in line)
+
+
 class BlindDV3(embodied.Env):
     def __init__(self, task, seed=0, logdir=None):
         assert task == "insert", task
         log_path = None
+        seed = int(seed)
         if logdir is not None:
             os.makedirs(str(logdir), exist_ok=True)
             log_path = os.path.join(str(logdir), "sim_server.log")
-        self._env = BlindEnvClient(seed=int(seed), obs_mode="o23", log_path=log_path)
+            n_prev = _episodes_logged(log_path)
+            if n_prev:
+                seed = hash((seed, n_prev)) % (2 ** 32 - 1)
+                print(f"BlindDV3 {logdir}: {n_prev} earlier episodes -> sim seed {seed}", flush=True)
+        self._env = BlindEnvClient(seed=seed, obs_mode="o23", log_path=log_path)
         self._done = True
 
     @property
