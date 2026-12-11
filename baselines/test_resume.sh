@@ -5,7 +5,7 @@
 # not work: the official codebases leave some data RNGs unseeded.) Run C checks the stop_at -> BL_RESUME=1 path. Usage: test_resume.sh rlpd|wsrl OUTDIR [WSRL_PRETRAIN_RUNDIR]
 set -eu
 ALG=$1; OUT=$(realpath -m "$2"); B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-export JAX_PLATFORMS=cpu CUDA_VISIBLE_DEVICES=""
+export JAX_PLATFORMS=cpu CUDA_VISIBLE_DEVICES="" XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"  # 1 core per learner (container CPU budget)
 M=480; N=960   # m = 2 episodes of 240 steps
 if [[ $ALG == rlpd ]]; then
   O=(--max_steps=$((N - 1)) --milestone_every=$M --start_training=240 --eval_interval=300 --eval_episodes=1)
