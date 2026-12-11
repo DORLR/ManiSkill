@@ -17,16 +17,25 @@ if [[ -f $LOGDIR/FAILED ]]; then echo "$LOGDIR/FAILED exists: fix and remove it 
 mkdir -p $LOGDIR
 NEXT=none
 if [[ ${DV3_CHAIN:-1} == 1 ]]; then
-  NEXT=$(sbatch --parsable --dependency=afterany:$SLURM_JOB_ID $BL_ROOT/baselines/alliance/dv3_chain.sbatch $SEED $NAME)
+  for try in 1 2 3; do
+    NEXT=$(sbatch --parsable --export=ALL --dependency=afterany:$SLURM_JOB_ID $BL_ROOT/baselines/alliance/dv3_chain.sbatch $SEED $NAME) && break
+    NEXT=none; sleep 60
+  done
 fi
-echo "job $SLURM_JOB_ID on $(hostname) $(date); successor $NEXT"; nvidia-smi --query-gpu=name --format=csv,noheader
+echo "job $SLURM_JOB_ID on $(hostname) $(date); successor $NEXT"; nvidia-smi --query-gpu=name --format=csv,noheader || true
+BEFORE=$(cat $LOGDIR/ckpt/latest 2>/dev/null || echo none); TO=${DV3_TIMEOUT:-$(( 23 * 3600 + 40 * 60 ))}; T0=$(date +%s)
 set +e
-timeout -s INT --kill-after=600 ${DV3_TIMEOUT:-$(( 23 * 3600 + 40 * 60 ))} $BL_ROOT/baselines/run_dv3.sh $SEED $LOGDIR 16 ${DV3_EXTRA:-}
+timeout -s INT --kill-after=600 $TO $BL_ROOT/baselines/run_dv3.sh $SEED $LOGDIR 16 ${DV3_EXTRA:-}
 rc=$?
 set -e
-echo "run_dv3 rc=$rc $(date)"
+EL=$(( $(date +%s) - T0 )); AFTER=$(cat $LOGDIR/ckpt/latest 2>/dev/null || echo none)
+echo "run_dv3 rc=$rc after ${EL}s, checkpoint $BEFORE -> $AFTER $(date)"
 if [[ $rc == 0 ]]; then
   touch $LOGDIR/DONE; [[ $NEXT == none ]] || scancel $NEXT
-elif [[ $rc != 124 ]]; then  # not the planned stop: do not loop on an error
+elif [[ ( $rc == 124 || $rc == 137 ) && $EL -ge $TO ]]; then
+  if [[ "$AFTER" == "$BEFORE" ]]; then
+    echo "no progress in job $SLURM_JOB_ID (rc=$rc)" > $LOGDIR/FAILED; [[ $NEXT == none ]] || scancel $NEXT; exit 1
+  fi
+else  # not the planned stop: do not loop on an error
   echo "rc=$rc job $SLURM_JOB_ID" > $LOGDIR/FAILED; [[ $NEXT == none ]] || scancel $NEXT; exit $rc
 fi

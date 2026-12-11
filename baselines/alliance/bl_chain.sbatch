@@ -11,6 +11,8 @@
 # directory aside (never deletes) and the next job starts fresh.
 set -eu
 ALG=$1; SEED=$2; NAME=${3:-${ALG}_s$SEED}
+[[ -n "${BL_SBATCH_OPTS:-}" ]] || { echo "BL_SBATCH_OPTS must be set (and exported) for the successor jobs"; exit 1; }
+export BL_SBATCH_OPTS
 if [[ -d /project/rrg-cglee/qingxin/bi2 ]]; then source /project/rrg-cglee/qingxin/bi2/baselines/alliance/env_trillium.sh
 else source /project/def-cglee/qingxin/bi2/baselines/alliance/env_fir.sh; fi
 export BL_RESUME_EVERY=${BL_RESUME_EVERY:-48000}
@@ -22,6 +24,7 @@ case $ALG in
   wsrl) STATES="$RUNDIR/finetune/resume/state_*"; PARTIAL=$RUNDIR/finetune ;;  # keep the Cal-QL pre-training
   *) echo "unknown $ALG"; exit 1 ;;
 esac
+newest() { ls -d $STATES 2>/dev/null | sed 's/.*state_//' | sort -n | tail -n 1; }
 if compgen -G "$STATES" > /dev/null; then RES=1
 else
   RES=0
@@ -30,19 +33,28 @@ fi
 mkdir -p $RUNDIR
 NEXT=none
 if [[ ${BL_CHAIN:-1} == 1 ]]; then
-  NEXT=$(sbatch --parsable ${BL_SBATCH_OPTS:-} --export=ALL --dependency=afterany:$SLURM_JOB_ID \
-    $BL_ROOT/baselines/alliance/bl_chain.sbatch $ALG $SEED $NAME)
+  for try in 1 2 3; do
+    NEXT=$(sbatch --parsable $BL_SBATCH_OPTS --export=ALL --dependency=afterany:$SLURM_JOB_ID \
+      $BL_ROOT/baselines/alliance/bl_chain.sbatch $ALG $SEED $NAME) && break
+    NEXT=none; sleep 60
+  done
 fi
 echo "job $SLURM_JOB_ID on $(hostname) $(date): $ALG seed $SEED resume=$RES successor=$NEXT"
-nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
+BEFORE=$(newest); TO=${BL_TIMEOUT:-$(( 23 * 3600 + 40 * 60 ))}; T0=$(date +%s)
 set +e
-BL_RESUME=$RES timeout -s INT --kill-after=600 ${BL_TIMEOUT:-$(( 23 * 3600 + 40 * 60 ))} \
+BL_RESUME=$RES timeout -s INT --kill-after=600 $TO \
   $BL_ROOT/baselines/run_$ALG.sh $SEED $RUNDIR ${BL_EXTRA_ARGS:-} >> $RUNDIR.log 2>&1
 rc=$?
 set -e
-echo "run_$ALG rc=$rc $(date)"
+EL=$(( $(date +%s) - T0 )); AFTER=$(newest)
+echo "run_$ALG rc=$rc after ${EL}s, newest resume state ${BEFORE:-none} -> ${AFTER:-none} $(date)"
 if [[ $rc == 0 ]]; then
   touch $RUNDIR/DONE; [[ $NEXT == none ]] || scancel $NEXT
-elif [[ $rc != 124 ]]; then
+elif [[ ( $rc == 124 || $rc == 137 ) && $EL -ge $TO ]]; then
+  if [[ "${AFTER:-none}" == "${BEFORE:-none}" ]]; then  # a whole job without a new state: do not loop
+    echo "no progress in job $SLURM_JOB_ID (rc=$rc)" > $RUNDIR/FAILED; [[ $NEXT == none ]] || scancel $NEXT; exit 1
+  fi
+else
   echo "rc=$rc job $SLURM_JOB_ID" > $RUNDIR/FAILED; [[ $NEXT == none ]] || scancel $NEXT; exit $rc
 fi
