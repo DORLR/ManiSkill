@@ -16,4 +16,4 @@ export BLIND_SIM_PY="${BLIND_SIM_PY:-/root/miniconda3/envs/wmins/bin/python}"
 ONE_X=414720  # DreamIn's real-simulator budget (18 rounds x 96 episodes x 240 steps)
 for _f in "$POOL"; do [[ -f "$_f" ]] || { echo "missing $_f (set BL_POOL)"; exit 1; }; done
 # AutoDL container (50 GB data disk): deflate resume states by default (see resume_util.py); clusters keep them raw
-[[ -d /root/autodl-tmp ]] && export BL_RESUME_COMPRESS="${BL_RESUME_COMPRESS:-1}"
+if [[ -d /root/autodl-tmp ]]; then export BL_RESUME_COMPRESS="${BL_RESUME_COMPRESS:-1}"; fi
