@@ -63,10 +63,14 @@ def register() -> None:
         gym.register(id="BlindInsertion-v0", entry_point="baselines.gym_blind_env:BlindGymEnv", max_episode_steps=HORIZON)
 
 
-def pool_d4rl_dict(path: str) -> dict:
-    """The converted pool in D4RL `qlearning_dataset` layout (+ timeouts), obs = stack8."""
+def pool_d4rl_dict(path: str, only_strict_end: bool = False) -> dict:
+    """The converted pool in D4RL `qlearning_dataset` layout (+ timeouts), obs = stack8.
+    only_strict_end: keep only the trajectories whose final state is a strict success (BC data, 98 of 1280)."""
     z = np.load(path)
     st, act, rew = z["stack8"], z["act"], z["rew"]
+    if only_strict_end:
+        keep = z["strict_end"].astype(bool)
+        st, act, rew = st[keep], act[keep], rew[keep]
     N, T = act.shape[:2]
     timeouts = np.zeros((N, T), bool)
     timeouts[:, -1] = True
