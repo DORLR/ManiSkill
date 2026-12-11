@@ -1,6 +1,6 @@
 # Fair baselines for DreamIn v2 — design and provenance (draft, 2026-12-10 Toronto)
 
-Status: code written, first review round running; numbers below are measured unless marked "planned".
+Status: code written, review rounds 1-2 done (fixes applied); numbers below are measured unless marked "planned".
 
 ## 1. Fairness rule (decided by Qingxin)
 
@@ -8,8 +8,22 @@ Every learning baseline gets the same data as DreamIn: the same offline pool (12
 153,600 transitions, all from the 32 train grasps) plus 414,720 real online simulator steps, on the same task
 (32 train grasps of data/split.json, grasp jitter `sample_fixed_grasp`, start error `DiskErrorSampler` with quadrant
 cycling, u_cap ~ U(1.25, 2.0) mm, 240-step episodes, same reward, same observation information), official default
-hyper-parameters (no tuning), the final checkpoint (DreamIn uses its final round), 3 seeds, the same locked
-evaluation. Budgets are reported as real simulator steps.
+hyper-parameters (no tuning), 3 seeds, the same locked evaluation. Budgets are reported as real simulator steps.
+
+Budget extension (Qingxin, 2026-12-10): every online baseline trains to 10 x 414,720 = 4,147,200 learner env steps
+and saves an agent snapshot after exactly k x 414,720 learner env steps, k = 1..10 (pre-registered). Every snapshot
+gets the same locked evaluation; no snapshot is chosen on test. Main table: k = 1 (the equal budget). Also reported:
+strict success vs. real simulator steps, and per baseline the first k reaching DreamIn's test success
+(Cont 89-99 %, Cat 84-93 %) or "not reached by 10x". How each codebase counts steps:
+| baseline | learner env steps counted by | 10x setting | snapshot rule |
+|---|---|---|---|
+| DreamerV3 | Driver steps incl. the reset obs (241 per episode, no action repeat) | run.steps 4,164,480 | step = k x 416,448 (= k x 1728 episodes) |
+| TD-MPC2 | `_step` (one env step per iteration, no action repeat) | steps 4,147,199 (loop runs steps+1) | after env step k x 414,720 |
+| RLPD | loop index i (one env step per iteration) | max_steps 4,147,199 (loop runs max_steps+1) | after env step k x 414,720 |
+| WSRL | online iterations after the resumed offline step 250,000 | num_online_steps 4,147,200 | after k x 414,720 online steps |
+Not counted (official behaviour, kept): the codebases' own periodic evaluation episodes (RLPD 10 every 5k steps,
+WSRL 20 every 20k, TD-MPC2 10 every 50k, DreamerV3 none) run extra simulator episodes that never enter training
+data; RLPD/WSRL use a separate env for them, TD-MPC2 uses its training env. BC has no online data (unaffected).
 
 DreamIn's own online data, measured from runs_v2_cadfree/{cont_mse,cat_ar_mp03}_s*/metrics.jsonl: 18 rounds x 96
 episodes, 0 placement failures, 0 worker errors -> exactly 414,720 steps per seed.
@@ -38,8 +52,16 @@ episodes, 0 placement failures, 0 worker errors -> exactly 414,720 steps per see
 
 ## 3. Offline pool conversion (baselines/convert_pool.py, ONE file for every baseline)
 
-Output: /root/autodl-tmp/bl_runs/pool/pool_conv_s20261210.npz (seed 20261210). Per trajectory: eps drawn from
-DiskErrorSampler (quadrant = trajectory index mod 4), o23/stack8 built with the env's own O23Tracker,
+Output: /root/autodl-tmp/bl_runs/pool/pool_conv_C_s20261210.npz (seed 20261210, `--eps_mode start_frame`, option C
+chosen by Qingxin). Per trajectory: eps lateral/rotation = -x_0[1:6] (every start lies at lateral/rotation 0 in the
+policy frame, as in every online and evaluation episode, and as in the scripted collector's own g frame whose BOX it
+used); eps axial from DiskErrorSampler U(-1.5, 1.5) mm (quadrant = trajectory index mod 4). Measured with option C:
+all starts have |xg_0[1:6]| = 0, xg_0[0] in [-42.2, -15.3] mm (online/eval starts: about -35 mm; 901 of 1280 pool
+trajectories start 2.5-22 mm from the faceplate — a property of the pool). 231 of 1280 trajectories (7 of the 98
+strict-success ones) have |x_0 lateral| > 5.0 mm (max 6.05) or |x_0 rotation| > 0.75 mm at 17 mm (max 1.04 mm =
+3.5 deg), i.e. eps slightly outside the online sampler's support; flagged per trajectory (`eps_in_range`).
+Handling: open question Q2 (use all / drop / clip). The first conversion (eps independent of the start pose,
+pool_conv_s20261210.npz) is superseded. o23/stack8 built with the env's own O23Tracker,
 a_t = clip((c_t - c_{t-1}) / ACT_SCALE, -1, 1) with c_{-1} = x_0, rewards with the env's step reward and the fixed
 anchor, x_120 = x_119 + dx_119, first step flagged, last step = time-limit truncation.
 Measured: 98 trajectories end in strict success (same as the collector's count), 380 of 153,600 action steps
@@ -65,7 +87,8 @@ Config `dmc_proprio` (size1m, train_ratio 1024, batch 16 x 64, replay_context 1)
 | final `cp.save()` at the end of train() | upstream only saves every 15 min; we evaluate the final agent |
 | `run.steps 416448` | DreamerV3 counts the reset observation of every episode as a step (241 per episode): 1728 x 241 = 416,448 gives 414,720 real simulator steps |
 | `run.debug False`, `jax.prealloc False`, `logger.outputs jsonl` | execution/logging only (parallel env processes; several runs share the GPU) |
-| `run.envs` (planned: see QUESTIONS) | default 16 parallel envs > CPU budget; execution setting |
+| `run.envs` 8 (planned) | default 16 parallel envs > 12-CPU budget; execution setting; must divide 1728 so every snapshot falls on an episode boundary |
+| `run.milestones` | agent-only snapshots at k x 416,448 (10x budget) |
 Eval: official `agent.policy` (always samples; upstream has no deterministic mode; upstream eval_only does the same).
 Smoke (4 envs, 4,820 steps): prefill 1280 episodes OK; 18.5 env steps/s with ~1 update per step (GPU 46% busy).
 
@@ -77,7 +100,7 @@ Discount: official heuristic from episode length, 240 -> 47/48 ~ 0.979 (Qingxin:
 | envs/blind.py + one line in envs/__init__.py | the shared env as a TD-MPC2 task (stack8, Timeout 240, never terminal); import errors are not silenced |
 | buffer capacity = buffer_size (1M) when prefill is set | upstream caps capacity at `steps`; the pool would be evicted |
 | `prefill` config key + `_prefill` in train.py (Buffer.load) | rows laid out as OnlineTrainer.to_td (NaN placeholders on row 0) |
-| final agent.save | with wandb disabled upstream saves nothing |
+| final agent.save; `milestone_every` snapshots (models/milestone_<n>.pt) | with wandb disabled upstream saves nothing; 10x budget |
 Eval: agent.act(obs, t0, eval_mode=True) (as TD-MPC2's own eval), on GPU (official code is cuda-only).
 
 ### 4.3 RLPD — github.com/ikostrikov/rlpd @ c90fd4b (ext/rlpd)
@@ -88,7 +111,7 @@ offline_ratio 0.5; max_steps 414,719 (loop runs max_steps+1 env steps).
 | drop d4rl/dmcgym imports; register BlindInsertion-v0 | no D4RL tasks |
 | `PoolDataset` (same post-processing as D4RLDataset) | the converted pool as the offline dataset |
 | define missing `log_dir` flag | upstream bug (flag read but never defined) |
-| final checkpoint save; log training strict success | evaluate the final agent |
+| final checkpoint save (absolute log dir for orbax); `--milestone_every` snapshots (log_dir/.../milestones); log training strict success | evaluate every k x 1x snapshot |
 Eval: agent.eval_actions (deterministic, as RLPD's evaluate()).
 
 ### 4.4 WSRL — github.com/zhouzypaul/wsrl @ ad4dc12 (ext/wsrl)
@@ -103,12 +126,15 @@ no offline data retention, 414,720 online steps.
 | guard d4rl/mj_envs imports; env type `blind` (dense, handled like locomotion) | no D4RL tasks |
 | pool via `qlearning_dataset_and_calc_mc(..., dataset=pool)` / get_d4rl_dataset body | same functions as for D4RL data |
 | eval success = strict success | upstream uses D4RL normalized score |
-| save the final online checkpoint | upstream saves every 100k steps only |
+| save the final online checkpoint; `--milestone_every` snapshots (save_dir/milestones, never pruned); resume asserts step == 250,000; gym seed passed to the env | 10x budget; upstream keep=30 would prune snapshots |
 
 ### 4.5 BC — WSRL's BCAgent (ext/wsrl/wsrl/agents/bc.py)
 Defaults of BCAgent.create (MLP 256x256, Gaussian policy, Adam 3e-4, 1000 warmup + cosine decay over 1M steps),
 1M gradient steps (WSRL's default num_offline_steps), batch 256, trained only on the 98 pool trajectories that end
 in strict success (11,760 transitions), no online data. Eval: mode of the policy (argmax=True).
+
+Offline data layout: like d4rl.qlearning_dataset (terminate_on_end=False) the time-limit transition of every pool
+trajectory is dropped for RLPD, WSRL-SAC and BC (119 of 120 kept); Cal-QL's own loader drops it itself.
 
 ### 4.6 Kept / dropped
 Kept: model-free PPO `mf_strong` (online only, compare on total real steps) and straight push.
@@ -121,6 +147,12 @@ tests `--clearance-mm 0.25`, `--clearance-mm 0.15` (suites test test_inj unseen_
 eval_live_cam.load_controller for policy_type "external", and external controllers receive the per-episode seed
 on reset (like the generative policies). Episodes whose rollout raises are recorded by the evaluator as
 "exception": we check that count is 0 for every result file.
+
+## 5b. Portability
+All launchers source baselines/paths.sh: repository root from the script location, pool / python paths from
+BL_POOL, BL_PY_{DV3,TDMPC2,RLPD,WSRL}, BLIND_SIM_PY (defaults = AutoDL container paths). Run directories are
+command-line arguments. The final evaluation of all methods (DreamIn included) runs on one machine stack, or a
+per-episode equivalence check between stacks must pass first.
 
 ## 6. Open items
 * The paper's "545,280 steps" = 414,720 + 130,560 offline; the pool really holds 153,600 offline transitions
