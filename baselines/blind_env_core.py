@@ -264,14 +264,18 @@ class BlindInsertionCore:
                 "eps_on_setup": int(self._eps_on_setup), "stats": dict(self.stats)}
 
     def set_state(self, st: dict) -> None:
-        """Restore get_state() output in a fresh simulator; the grasp setup in use is rebuilt deterministically."""
-        if st["setup_key"] is not None:
-            gi, g0, g1 = st["setup_key"]
-            if not self._setup_grasp(int(gi), (float(g0), float(g1))):
-                raise RuntimeError(f"resume: setup {st['setup_key']} failed")
-        else:
-            self._setup_key = None
-        self._eps_on_setup = int(st["eps_on_setup"])
+        """Restore get_state() output in a fresh simulator. The grasp setup still in use is rebuilt (same grasp and
+        episode seed). Not bit-exact: the motion planner's own RNGs (mplib/OMPL, never seeded, as in DreamIn's
+        training env) start fresh, so IK restarts may differ; episodes follow the same distribution."""
+        key = st["setup_key"]
+        self._setup_key = None
+        self._eps_on_setup = 0
+        if key is not None and int(st["eps_on_setup"]) < self.eps_per_setup:
+            # a setup that reset() would reuse; one whose episodes are used up is replaced by reset() anyway
+            if self._setup_grasp(int(key[0]), (float(key[1]), float(key[2]))):
+                self._eps_on_setup = int(st["eps_on_setup"])
+            else:  # rare: reset() then draws the next setup, like after any failed setup
+                print(f"resume: rebuilding setup {key} failed; the next reset draws a new one", flush=True)
         self._n_placed = int(st["n_placed"])
         self.rng.bit_generator.state = st["rng"]
         self.stats = dict(st["stats"])
