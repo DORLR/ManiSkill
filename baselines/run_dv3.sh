@@ -15,5 +15,5 @@ cd $ROOT/ext/dreamerv3
 exec /root/miniconda3/envs/dv3/bin/python -u dreamerv3/main.py \
   --configs dmc_proprio --task blind_insert --seed "$SEED" --logdir "$LOGDIR" \
   --run.steps "$STEPS" --run.envs "$ENVS" --run.debug False --jax.prealloc False \
-  --run.prefill /root/autodl-tmp/bl_runs/pool/pool_conv_s20261210.npz \
+  --run.prefill /root/autodl-tmp/bl_runs/pool/pool_conv_C_s20261210.npz \
   --logger.outputs jsonl "$@"

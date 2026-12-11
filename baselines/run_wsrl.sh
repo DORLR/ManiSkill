@@ -6,7 +6,7 @@
 set -eu
 SEED=$1; RUNDIR=$(realpath -m "$2")
 ROOT=/root/autodl-tmp/blind_insertion_v2
-POOL=/root/autodl-tmp/bl_runs/pool/pool_conv_s20261210.npz
+POOL=/root/autodl-tmp/bl_runs/pool/pool_conv_C_s20261210.npz
 PY=/root/autodl-tmp/envs/wsrl/bin/python
 mkdir -p "$RUNDIR"; cd $ROOT/ext/wsrl
 export PYTHONPATH=$ROOT:$ROOT/ext/wsrl OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 WANDB_MODE=disabled \
