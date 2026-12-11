@@ -37,9 +37,12 @@ def save_state(root: str, step: int, arrays: dict, meta: dict) -> str:
     with np.load(tmp / "arrays.npz", allow_pickle=False) as z:  # verify before older states are deleted
         if sorted(z.files) != sorted(arrays):
             raise IOError(f"{tmp}: arrays.npz keys differ")
-        for k, v in arrays.items():
-            if not np.array_equal(z[k], np.asarray(v)) or z[k].dtype != np.asarray(v).dtype:
+        for k, v in arrays.items():  # bitwise: NaN rows (TD-MPC2 reset rows) must compare equal to themselves
+            r, a = z[k], np.asarray(v)
+            if r.dtype != a.dtype or r.shape != a.shape or not np.array_equal(
+                    np.ascontiguousarray(r).reshape(-1).view(np.uint8), np.ascontiguousarray(a).reshape(-1).view(np.uint8)):
                 raise IOError(f"{tmp}: arrays.npz entry {k} does not read back identically")
+            del r
     with open(tmp / "meta.pkl", "wb") as f:
         pickle.dump(dict(meta, step=int(step)), f, pickle.HIGHEST_PROTOCOL)
         f.flush()
