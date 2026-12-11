@@ -60,7 +60,8 @@ all starts have |xg_0[1:6]| = 0, xg_0[0] in [-42.2, -15.3] mm (online/eval start
 trajectories start 2.5-22 mm from the faceplate — a property of the pool). 231 of 1280 trajectories (7 of the 98
 strict-success ones) have |x_0 lateral| > 5.0 mm (max 6.05) or |x_0 rotation| > 0.75 mm at 17 mm (max 1.04 mm =
 3.5 deg), i.e. eps slightly outside the online sampler's support; flagged per trajectory (`eps_in_range`).
-Handling: open question Q2 (use all / drop / clip). The first conversion (eps independent of the start pose,
+Handling (Qingxin, Q2 = a): all 1280 trajectories are used (BC: all 98 strict-success ones), as is — the same data
+DreamIn uses (its world model trains on all 1280); the flag is only recorded. The first conversion (eps independent of the start pose,
 pool_conv_s20261210.npz) is superseded. o23/stack8 built with the env's own O23Tracker,
 a_t = clip((c_t - c_{t-1}) / ACT_SCALE, -1, 1) with c_{-1} = x_0, rewards with the env's step reward and the fixed
 anchor, x_120 = x_119 + dx_119, first step flagged, last step = time-limit truncation.
