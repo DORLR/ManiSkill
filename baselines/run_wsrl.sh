@@ -4,6 +4,7 @@
 # Stage 2: WSRL fine-tuning (SAC, locomotion_wsrl, utd 4, batch 1024, warmup 5000, no offline data retention),
 #          10 x 414,720 online env steps (loop counter starts at the resumed 250,000); snapshots every 414,720.
 # BL_STOP_K=k: stop after k x 414,720 online steps (a full resume state is saved at every snapshot).
+# BL_RESUME_EVERY=n: also save a resume state every n steps (multiple of 240; for wall-time-limited clusters).
 # BL_RESUME=1: continue stage 2 in RUNDIR from its newest resume state (same command otherwise).
 set -eu
 SEED=$1; RUNDIR=$(realpath -m "$2")
@@ -25,6 +26,7 @@ if [[ "${BL_RESUME:-0}" == 1 ]]; then
   ls -d "$RUNDIR"/finetune/resume/state_* >/dev/null 2>&1 || { echo "BL_RESUME=1 but no resume state in $RUNDIR/finetune"; exit 1; }
   EXTRA+=(--resume_run)
 elif [[ -d "$RUNDIR/finetune" ]]; then echo "$RUNDIR/finetune exists: use a new run directory (or BL_RESUME=1)"; exit 1; fi
+[[ -n "${BL_RESUME_EVERY:-}" ]] && EXTRA+=(--resume_every $BL_RESUME_EVERY)
 [[ -n "${BL_STOP_K:-}" ]] && EXTRA+=(--stop_at $(( BL_STOP_K * ONE_X )))
 CK=$(ls -d "$RUNDIR"/pretrain/wsrl/*/checkpoint_$OFF | head -1)
 [[ -n "$CK" ]] || { echo "no pre-training checkpoint"; exit 1; }
