@@ -1,6 +1,5 @@
 #!/bin/bash
 #SBATCH --account=rrg-cglee
-#SBATCH --partition=compute_s4h
 #SBATCH --gpus-per-node=1
 #SBATCH --time=24:00:00
 #SBATCH --job-name=bl_dv3
