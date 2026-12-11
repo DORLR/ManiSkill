@@ -1,0 +1,521 @@
+{
+  "split_seed": 20261205,
+  "source_states": "data/contact_v0_states.npz",
+  "counts": {
+    "train": {
+      "total": 32,
+      "by_port": {
+        "A": 8,
+        "B": 10,
+        "C": 9,
+        "D": 5
+      },
+      "rows": 93481
+    },
+    "dev": {
+      "total": 9,
+      "by_port": {
+        "A": 2,
+        "B": 3,
+        "C": 2,
+        "D": 2
+      },
+      "rows": 23976
+    },
+    "test": {
+      "total": 12,
+      "by_port": {
+        "A": 3,
+        "B": 4,
+        "C": 3,
+        "D": 2
+      },
+      "rows": 32581
+    }
+  },
+  "splits": {
+    "train": [
+      {
+        "grasp": "A_g00",
+        "port": "A",
+        "gid": 0,
+        "condition": "train",
+        "episode_seed": 4000000,
+        "pitch_deg": -44.19651418150338,
+        "grasp_pos_m": -0.023512655088588692
+      },
+      {
+        "grasp": "A_g02",
+        "port": "A",
+        "gid": 2,
+        "condition": "train",
+        "episode_seed": 4000002,
+        "pitch_deg": -49.67338236850959,
+        "grasp_pos_m": -0.02681435502002171
+      },
+      {
+        "grasp": "A_g04",
+        "port": "A",
+        "gid": 4,
+        "condition": "pitch_interp",
+        "episode_seed": 4000004,
+        "pitch_deg": -38.81734857403028,
+        "grasp_pos_m": -0.026809005447807704
+      },
+      {
+        "grasp": "A_g05",
+        "port": "A",
+        "gid": 5,
+        "condition": "pitch_interp",
+        "episode_seed": 4000005,
+        "pitch_deg": -39.12956200605995,
+        "grasp_pos_m": -0.014103037584113957
+      },
+      {
+        "grasp": "A_g06",
+        "port": "A",
+        "gid": 6,
+        "condition": "pitch_extrap",
+        "episode_seed": 4000006,
+        "pitch_deg": -55.86569455170466,
+        "grasp_pos_m": -0.01352130653952054
+      },
+      {
+        "grasp": "A_g07",
+        "port": "A",
+        "gid": 7,
+        "condition": "pitch_extrap",
+        "episode_seed": 4000007,
+        "pitch_deg": -22.308552210823535,
+        "grasp_pos_m": -0.025406689501355023
+      },
+      {
+        "grasp": "A_g10",
+        "port": "A",
+        "gid": 10,
+        "condition": "pos_interp",
+        "episode_seed": 4000010,
+        "pitch_deg": -54.6969241250135,
+        "grasp_pos_m": -0.019598680342543775
+      },
+      {
+        "grasp": "A_g12",
+        "port": "A",
+        "gid": 12,
+        "condition": "pos_extrap",
+        "episode_seed": 4000012,
+        "pitch_deg": -35.41520134251152,
+        "grasp_pos_m": -0.028765856408158656
+      },
+      {
+        "grasp": "B_g00",
+        "port": "B",
+        "gid": 100,
+        "condition": "train",
+        "episode_seed": 4001000,
+        "pitch_deg": -52.17414195562982,
+        "grasp_pos_m": -0.017434163680185244
+      },
+      {
+        "grasp": "B_g03",
+        "port": "B",
+        "gid": 103,
+        "condition": "pitch_interp",
+        "episode_seed": 4001003,
+        "pitch_deg": -40.6534727144834,
+        "grasp_pos_m": -0.016642848113625403
+      },
+      {
+        "grasp": "B_g05",
+        "port": "B",
+        "gid": 105,
+        "condition": "pitch_interp",
+        "episode_seed": 4001005,
+        "pitch_deg": -38.019135732474425,
+        "grasp_pos_m": -0.02506703243809679
+      },
+      {
+        "grasp": "B_g06",
+        "port": "B",
+        "gid": 106,
+        "condition": "pitch_extrap",
+        "episode_seed": 4001006,
+        "pitch_deg": -57.451322371716785,
+        "grasp_pos_m": -0.027985990645455663
+      },
+      {
+        "grasp": "B_g07",
+        "port": "B",
+        "gid": 107,
+        "condition": "pitch_extrap",
+        "episode_seed": 4001007,
+        "pitch_deg": -55.259436361865696,
+        "grasp_pos_m": -0.021271548199071698
+      },
+      {
+        "grasp": "B_g10",
+        "port": "B",
+        "gid": 110,
+        "condition": "pos_interp",
+        "episode_seed": 4001010,
+        "pitch_deg": -30.714223242243474,
+        "grasp_pos_m": -0.020807086474561462
+      },
+      {
+        "grasp": "B_g11",
+        "port": "B",
+        "gid": 111,
+        "condition": "pos_interp",
+        "episode_seed": 4001011,
+        "pitch_deg": -32.18343731594697,
+        "grasp_pos_m": -0.019267150207954557
+      },
+      {
+        "grasp": "B_g12",
+        "port": "B",
+        "gid": 112,
+        "condition": "pos_extrap",
+        "episode_seed": 4001012,
+        "pitch_deg": -47.26235232031186,
+        "grasp_pos_m": -0.028569810131732844
+      },
+      {
+        "grasp": "B_g13",
+        "port": "B",
+        "gid": 113,
+        "condition": "pos_extrap",
+        "episode_seed": 4001013,
+        "pitch_deg": -25.124134061201957,
+        "grasp_pos_m": -0.02995022963667633
+      },
+      {
+        "grasp": "B_g17",
+        "port": "B",
+        "gid": 117,
+        "condition": "combined",
+        "episode_seed": 4001017,
+        "pitch_deg": -23.810018598000806,
+        "grasp_pos_m": -0.029261915108766093
+      },
+      {
+        "grasp": "C_g00",
+        "port": "C",
+        "gid": 200,
+        "condition": "train",
+        "episode_seed": 4002000,
+        "pitch_deg": -47.13164212323383,
+        "grasp_pos_m": -0.021344709910505827
+      },
+      {
+        "grasp": "C_g01",
+        "port": "C",
+        "gid": 201,
+        "condition": "train",
+        "episode_seed": 4002001,
+        "pitch_deg": -36.33294962826296,
+        "grasp_pos_m": -0.013708353079640117
+      },
+      {
+        "grasp": "C_g04",
+        "port": "C",
+        "gid": 204,
+        "condition": "pitch_interp",
+        "episode_seed": 4002004,
+        "pitch_deg": -38.55902657145333,
+        "grasp_pos_m": -0.016055935974642114
+      },
+      {
+        "grasp": "C_g06",
+        "port": "C",
+        "gid": 206,
+        "condition": "pitch_extrap",
+        "episode_seed": 4002006,
+        "pitch_deg": -24.229446036610874,
+        "grasp_pos_m": -0.027620877740267284
+      },
+      {
+        "grasp": "C_g07",
+        "port": "C",
+        "gid": 207,
+        "condition": "pitch_extrap",
+        "episode_seed": 4002007,
+        "pitch_deg": -59.439705455717515,
+        "grasp_pos_m": -0.015079077334978529
+      },
+      {
+        "grasp": "C_g09",
+        "port": "C",
+        "gid": 209,
+        "condition": "pos_interp",
+        "episode_seed": 4002009,
+        "pitch_deg": -33.33884599949858,
+        "grasp_pos_m": -0.019719361813560782
+      },
+      {
+        "grasp": "C_g10",
+        "port": "C",
+        "gid": 210,
+        "condition": "pos_interp",
+        "episode_seed": 4002010,
+        "pitch_deg": -29.85384673821332,
+        "grasp_pos_m": -0.0208865591169112
+      },
+      {
+        "grasp": "C_g11",
+        "port": "C",
+        "gid": 211,
+        "condition": "pos_interp",
+        "episode_seed": 4002011,
+        "pitch_deg": -35.235648430265655,
+        "grasp_pos_m": -0.020806360803515916
+      },
+      {
+        "grasp": "C_g13",
+        "port": "C",
+        "gid": 213,
+        "condition": "pos_extrap",
+        "episode_seed": 4002013,
+        "pitch_deg": -36.926034574519534,
+        "grasp_pos_m": -0.02824843980070235
+      },
+      {
+        "grasp": "D_g05",
+        "port": "D",
+        "gid": 305,
+        "condition": "pitch_interp",
+        "episode_seed": 4003005,
+        "pitch_deg": -40.008490774773755,
+        "grasp_pos_m": -0.02247412141380781
+      },
+      {
+        "grasp": "D_g07",
+        "port": "D",
+        "gid": 307,
+        "condition": "pitch_extrap",
+        "episode_seed": 4018845,
+        "pitch_deg": -22.920086667228862,
+        "grasp_pos_m": -0.013696732948357656
+      },
+      {
+        "grasp": "D_g08",
+        "port": "D",
+        "gid": 308,
+        "condition": "pitch_extrap",
+        "episode_seed": 4010927,
+        "pitch_deg": -56.1055982525476,
+        "grasp_pos_m": -0.027347846340099458
+      },
+      {
+        "grasp": "D_g09",
+        "port": "D",
+        "gid": 309,
+        "condition": "pos_interp",
+        "episode_seed": 4003009,
+        "pitch_deg": -37.056382903652256,
+        "grasp_pos_m": -0.020266559399595978
+      },
+      {
+        "grasp": "D_g10",
+        "port": "D",
+        "gid": 310,
+        "condition": "pos_interp",
+        "episode_seed": 4010929,
+        "pitch_deg": -47.92216431691722,
+        "grasp_pos_m": -0.020258594219090452
+      }
+    ],
+    "dev": [
+      {
+        "grasp": "A_g08",
+        "port": "A",
+        "gid": 8,
+        "condition": "pitch_extrap",
+        "episode_seed": 4000008,
+        "pitch_deg": -22.727756627996477,
+        "grasp_pos_m": -0.01370136237664766
+      },
+      {
+        "grasp": "A_g16",
+        "port": "A",
+        "gid": 16,
+        "condition": "combined",
+        "episode_seed": 4000016,
+        "pitch_deg": -59.38294186821045,
+        "grasp_pos_m": -0.02823705189947244
+      },
+      {
+        "grasp": "B_g08",
+        "port": "B",
+        "gid": 108,
+        "condition": "pitch_extrap",
+        "episode_seed": 4001008,
+        "pitch_deg": -59.84569464770098,
+        "grasp_pos_m": -0.02597333085280606
+      },
+      {
+        "grasp": "B_g09",
+        "port": "B",
+        "gid": 109,
+        "condition": "pos_interp",
+        "episode_seed": 4001009,
+        "pitch_deg": -48.716354947222314,
+        "grasp_pos_m": -0.02086123861193692
+      },
+      {
+        "grasp": "B_g14",
+        "port": "B",
+        "gid": 114,
+        "condition": "pos_extrap",
+        "episode_seed": 4001014,
+        "pitch_deg": -51.64753456189255,
+        "grasp_pos_m": -0.0284340667653475
+      },
+      {
+        "grasp": "C_g03",
+        "port": "C",
+        "gid": 203,
+        "condition": "pitch_interp",
+        "episode_seed": 4002003,
+        "pitch_deg": -40.36699781531386,
+        "grasp_pos_m": -0.01720217058848797
+      },
+      {
+        "grasp": "C_g08",
+        "port": "C",
+        "gid": 208,
+        "condition": "pitch_extrap",
+        "episode_seed": 4002008,
+        "pitch_deg": -55.51005465146841,
+        "grasp_pos_m": -0.024902879635089855
+      },
+      {
+        "grasp": "D_g03",
+        "port": "D",
+        "gid": 303,
+        "condition": "pitch_interp",
+        "episode_seed": 4003003,
+        "pitch_deg": -41.881405050344384,
+        "grasp_pos_m": -0.027516916808919958
+      },
+      {
+        "grasp": "D_g04",
+        "port": "D",
+        "gid": 304,
+        "condition": "pitch_interp",
+        "episode_seed": 4010923,
+        "pitch_deg": -38.54071744752483,
+        "grasp_pos_m": -0.027401222621939364
+      }
+    ],
+    "test": [
+      {
+        "grasp": "A_g01",
+        "port": "A",
+        "gid": 1,
+        "condition": "train",
+        "episode_seed": 4000001,
+        "pitch_deg": -29.17921728129246,
+        "grasp_pos_m": -0.022878691148167426
+      },
+      {
+        "grasp": "A_g09",
+        "port": "A",
+        "gid": 9,
+        "condition": "pos_interp",
+        "episode_seed": 4000009,
+        "pitch_deg": -54.16602117532241,
+        "grasp_pos_m": -0.020614133241790913
+      },
+      {
+        "grasp": "A_g11",
+        "port": "A",
+        "gid": 11,
+        "condition": "pos_interp",
+        "episode_seed": 4000011,
+        "pitch_deg": -36.7786664804453,
+        "grasp_pos_m": -0.019189417936730714
+      },
+      {
+        "grasp": "B_g01",
+        "port": "B",
+        "gid": 101,
+        "condition": "train",
+        "episode_seed": 4001001,
+        "pitch_deg": -36.873899188835345,
+        "grasp_pos_m": -0.01464386410212802
+      },
+      {
+        "grasp": "B_g02",
+        "port": "B",
+        "gid": 102,
+        "condition": "train",
+        "episode_seed": 4008921,
+        "pitch_deg": -31.35448525953816,
+        "grasp_pos_m": -0.021328824848629448
+      },
+      {
+        "grasp": "B_g04",
+        "port": "B",
+        "gid": 104,
+        "condition": "pitch_interp",
+        "episode_seed": 4001004,
+        "pitch_deg": -40.79132049924912,
+        "grasp_pos_m": -0.017328842602048762
+      },
+      {
+        "grasp": "B_g15",
+        "port": "B",
+        "gid": 115,
+        "condition": "combined",
+        "episode_seed": 4001015,
+        "pitch_deg": -56.19835166638046,
+        "grasp_pos_m": -0.029488271387571624
+      },
+      {
+        "grasp": "C_g02",
+        "port": "C",
+        "gid": 202,
+        "condition": "train",
+        "episode_seed": 4002002,
+        "pitch_deg": -44.097017351012866,
+        "grasp_pos_m": -0.015123490925122428
+      },
+      {
+        "grasp": "C_g16",
+        "port": "C",
+        "gid": 216,
+        "condition": "combined",
+        "episode_seed": 4002016,
+        "pitch_deg": -22.60311183789352,
+        "grasp_pos_m": -0.029765940260519055
+      },
+      {
+        "grasp": "C_g17",
+        "port": "C",
+        "gid": 217,
+        "condition": "combined",
+        "episode_seed": 4002017,
+        "pitch_deg": -24.729367084936502,
+        "grasp_pos_m": -0.029916077208827007
+      },
+      {
+        "grasp": "D_g11",
+        "port": "D",
+        "gid": 311,
+        "condition": "pos_interp",
+        "episode_seed": 4003011,
+        "pitch_deg": -45.85529431895882,
+        "grasp_pos_m": -0.019540516172503932
+      },
+      {
+        "grasp": "D_g16",
+        "port": "D",
+        "gid": 316,
+        "condition": "combined",
+        "episode_seed": 4003016,
+        "pitch_deg": -59.00258350615453,
+        "grasp_pos_m": -0.029524955091186043
+      }
+    ]
+  }
+}

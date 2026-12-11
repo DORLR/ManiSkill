@@ -1,0 +1,96 @@
+{
+  "protocol": "dreamin_v2_cadfree",
+  "complete": true,
+  "zero_v1_rows": true,
+  "rot_lever_mm": 17.0,
+  "act_scale": [
+    1.2000000476837158,
+    1.0,
+    1.0,
+    0.07999999821186066,
+    0.07999999821186066,
+    0.07999999821186066
+  ],
+  "box": [
+    55.0,
+    14.0,
+    14.0,
+    3.0,
+    3.0,
+    3.0
+  ],
+  "u_cap_range": [
+    1.25,
+    2.0
+  ],
+  "fixed_grasp": {
+    "pitch_deg": -35.0,
+    "pos_m": -0.02,
+    "pitch_jitter_deg": 2.0,
+    "pos_jitter_m": 0.001
+  },
+  "seed": 20261208,
+  "n_train_grasps": 32,
+  "trajs_attempted": 1280,
+  "trajs_ok": 1280,
+  "place_fails": 0,
+  "fallback_places": 795,
+  "strict_entered_trajs": 98,
+  "total_ik_fails": 0,
+  "mode_counts": {
+    "far_push": 320,
+    "free_air": 128,
+    "rot_jam": 192,
+    "hole_entry": 256,
+    "face_sweep": 384
+  },
+  "total_rows": 153600,
+  "rows_by_port": {
+    "A": 38400,
+    "B": 48000,
+    "C": 43200,
+    "D": 24000
+  },
+  "on_face_rows": 101068,
+  "in_hole_rows": 9983,
+  "free_space_rows": 33903,
+  "on_face_quadrants": {
+    "q0(+y,+z)": 3845,
+    "q1(-y,+z)": 6169,
+    "q2(-y,-z)": 59143,
+    "q3(+y,-z)": 31911
+  },
+  "on_face_lat_bins": {
+    "<1mm": 3287,
+    "1-2mm": 5830,
+    "2-3mm": 10523,
+    "3-4mm": 13561,
+    "4-5mm": 11822,
+    ">=5mm": 56045
+  },
+  "dx_abs_p95": [
+    0.628,
+    0.4165,
+    0.4732,
+    0.0321,
+    0.034,
+    0.032
+  ],
+  "dx_abs_p9995": [
+    0.7947,
+    0.7858,
+    0.8371,
+    0.0711,
+    0.0706,
+    0.0706
+  ],
+  "dx_abs_max": [
+    0.9936,
+    1.0933,
+    0.9932,
+    0.0811,
+    0.0783,
+    0.0796
+  ],
+  "elapsed_s": 766.2
+}
