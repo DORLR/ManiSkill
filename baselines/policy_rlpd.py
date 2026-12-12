@@ -57,11 +57,23 @@ def check_full_restore(restored, ckpt_dir, step=None) -> None:
     from flax import serialization, traverse_util
     from flax.training import checkpoints
 
-    raw = checkpoints.restore_checkpoint(ckpt_dir, target=None, step=step)
+    import os
+
+    path = ckpt_dir
+    if step is not None or not os.path.basename(os.path.normpath(ckpt_dir)).startswith("checkpoint_"):
+        path = os.path.join(ckpt_dir, f"checkpoint_{step}") if step is not None else checkpoints.latest_checkpoint(ckpt_dir)
+    if os.path.isdir(path) and os.path.exists(os.path.join(path, "_METADATA")):
+        # orbax checkpoint (RLPD env): the stored tree's metadata gives every leaf path and shape without restoring
+        import orbax.checkpoint as ocp
+
+        raw = ocp.PyTreeCheckpointer().metadata(path)
+        raw = getattr(raw, "tree", raw)
+    else:  # legacy flax msgpack checkpoint (WSRL env)
+        raw = checkpoints.restore_checkpoint(ckpt_dir, target=None, step=step)
 
     def leaves(tree):
         flat = traverse_util.flatten_dict(tree, keep_empty_nodes=False) if isinstance(tree, dict) else {}
-        return {"/".join(map(str, k)): tuple(np.shape(v)) for k, v in flat.items()}
+        return {"/".join(map(str, k)): tuple(getattr(v, "shape", None) or np.shape(v)) for k, v in flat.items()}
 
     # network parameters only (optimizer states hold empty nodes that serialise differently)
     a = {k: v for k, v in leaves(serialization.to_state_dict(restored)).items() if "params" in k.split("/")}
