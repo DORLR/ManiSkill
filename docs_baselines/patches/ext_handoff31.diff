@@ -1,0 +1,92 @@
+diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/dreamerv3/embodied/run/train.py ext/dreamerv3/embodied/run/train.py
+--- /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/dreamerv3/embodied/run/train.py	2026-12-10 20:47:26.799040228 -0500
++++ ext/dreamerv3/embodied/run/train.py	2026-12-12 13:36:14.228291013 -0500
+@@ -154,6 +154,8 @@
+   policy call so the rows match online rows exactly. Online queue insertion is disabled during prefill so the
+   'online' first-sampling priority keeps applying to real online data only.
+   """
++  from baselines.obs_norm import check_pool  # HANDOFF 31 P1: pool and env must use the same input standardisation
++  check_pool(path)
+   data = np.load(path)
+   obs, act, rew = data['o23'], data['act'], data['rew']
+   N, T1, D = obs.shape
+diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/tdmpc2/tdmpc2/train.py ext/tdmpc2/tdmpc2/train.py
+--- /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/tdmpc2/tdmpc2/train.py	2026-12-11 00:01:24.483815842 -0500
++++ ext/tdmpc2/tdmpc2/train.py	2026-12-12 13:36:14.228426368 -0500
+@@ -83,6 +83,8 @@
+ 	row 0 has NaN action/reward/terminated placeholders (never used: _prepare_batch drops index 0)."""
+ 	import numpy as np
+ 	from tensordict.tensordict import TensorDict
++	from baselines.obs_norm import check_pool  # HANDOFF 31 P1: pool and env must use the same input standardisation
++	check_pool(path)
+ 	z = np.load(path)
+ 	obs, act, rew = z['stack8'], z['act'], z['rew']
+ 	N, T1 = obs.shape[:2]
+diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/wsrl/experiments/configs/train_config.py ext/wsrl/experiments/configs/train_config.py
+--- /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/wsrl/experiments/configs/train_config.py	2026-12-10 19:54:47.565838963 -0500
++++ ext/wsrl/experiments/configs/train_config.py	2026-12-12 13:43:00.968775181 -0500
+@@ -275,9 +275,10 @@
+             )
+         ),
+ 
+-        # DreamIn v2 baseline: BC with the BCAgent defaults (wsrl/agents/bc.py create(): MLP 256x256, Gaussian
+-        # policy without tanh, Adam 3e-4 with 1000 warmup + cosine decay over 1M steps); no overrides.
+-        "blind_bc": ConfigDict(dict(agent_kwargs=dict())),
++        # DreamIn v2 BC (HANDOFF 31 P4): BCAgent with a tanh-squashed Gaussian actor, WSRL's own SAC actor setting
++        # (experiments/configs/sac_config.py policy_kwargs); everything else BCAgent's defaults (256x2, Adam 3e-4).
++        "blind_bc": ConfigDict(dict(agent_kwargs=dict(policy_kwargs=dict(tanh_squash_distribution=True,
++                                                                          std_parameterization="exp")))),
+     }
+ 
+     return possible_structures[config_string]
+diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/wsrl/finetune.py ext/wsrl/finetune.py
+--- /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/wsrl/finetune.py	2026-12-10 23:12:41.160360687 -0500
++++ ext/wsrl/finetune.py	2026-12-12 13:37:02.314910062 -0500
+@@ -87,6 +87,8 @@
+ flags.DEFINE_integer("log_interval", 5_000, "Log every n steps")
+ flags.DEFINE_integer("eval_interval", 20_000, "Evaluate every n steps")
+ flags.DEFINE_integer("save_interval", 100_000, "Save every n steps.")
++flags.DEFINE_integer("keep_checkpoints", 30, "DreamIn v2 baseline: how many periodic checkpoints to keep (official: 30; "
++                     "BC keeps all for the dev selection, HANDOFF 31 P4/P7).")
+ flags.DEFINE_integer("milestone_every", 0, "DreamIn v2 baseline: also save the agent every n ONLINE env steps "
+                      "into save_dir/milestones (never deleted; 0: off).")
+ flags.DEFINE_integer(
+@@ -512,7 +514,7 @@
+             logging.info("Saving checkpoint...")
+             # DreamIn v2 baseline: overwrite=True so a resumed run (from the last milestone) can rewrite later steps
+             checkpoint_path = checkpoints.save_checkpoint(
+-                save_dir, agent, step=step, keep=30, overwrite=True
++                save_dir, agent, step=step, keep=FLAGS.keep_checkpoints, overwrite=True
+             )
+             logging.info("Saved checkpoint to %s", checkpoint_path)
+         n_online = step - FLAGS.num_offline_steps
+diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/wsrl/wsrl/common/wandb.py ext/wsrl/wsrl/common/wandb.py
+--- /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/wsrl/wsrl/common/wandb.py	2026-12-10 19:44:51.974645364 -0500
++++ ext/wsrl/wsrl/common/wandb.py	2026-12-12 13:37:02.314655295 -0500
+@@ -1,4 +1,5 @@
+ import datetime
++import os
+ import random
+ import string
+ import tempfile
+@@ -75,7 +76,8 @@
+         print(self.config)
+ 
+         if wandb_output_dir is None:
+-            wandb_output_dir = tempfile.mkdtemp()
++            # DreamIn v2 baseline (HANDOFF 31 P6, logging only): offline run files under the run directory
++            wandb_output_dir = os.environ.get("BL_WANDB_DIR") or tempfile.mkdtemp()
+ 
+         self._variant = copy(variant)
+ 
+@@ -83,7 +85,9 @@
+             self._variant["hostname"] = gethostname()
+ 
+         if disable_online_logging:
+-            mode = "disabled"
++            # DreamIn v2 baseline (HANDOFF 31 P6, logging only): --debug keeps wandb offline instead of off when
++            # BL_WANDB_MODE=offline, so losses / Q / temperature / CQL statistics are written to local files
++            mode = os.environ.get("BL_WANDB_MODE", "disabled")
+         else:
+             mode = "online"
+ 
