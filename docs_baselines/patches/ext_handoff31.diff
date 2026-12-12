@@ -170,3 +170,21 @@ diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dre
          else:
              mode = "online"
  
+diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/wsrl/wsrl/networks/actor_critic_nets.py ext/wsrl/wsrl/networks/actor_critic_nets.py
+--- /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/wsrl/wsrl/networks/actor_critic_nets.py	2026-12-10 19:44:51.975001765 -0500
++++ ext/wsrl/wsrl/networks/actor_critic_nets.py	2026-12-12 17:19:07.433512029 -0500
+@@ -123,7 +123,13 @@
+                 # means, log_stds = jnp.split(base_network_output, 2, axis=-1)
+                 # log_stds = jnp.clip(log_stds + Scalar(-1.0)(), -20.0, 2.0)
+ 
+-                stds = jnp.exp(log_stds)
++                # DreamIn baselines (HANDOFF 34, user-approved numerical-stability fix): cap the log-std at log(std_max)
++                # BEFORE exp. Official code was stds = jnp.exp(log_stds) followed by the clip below: above std_max that
++                # clip has zero gradient, the raw log-std drifts, and past 88.72 float32 exp overflows to inf; the
++                # forward stays finite but the backward gives 0*inf = NaN (BC s0 died at ~245k updates). exp(log(10))
++                # is exactly 10 in float32 and the floor is still applied by the official clip below, so forward values
++                # and every finite gradient are unchanged (cf. RLPD tanh_normal.py: clip log-std, then exp).
++                stds = jnp.exp(jnp.minimum(log_stds, jnp.log(self.std_max)))
+ 
+             elif self.std_parameterization == "softplus":
+                 stds = nn.Dense(self.action_dim, kernel_init=self.init_fn())(outputs)

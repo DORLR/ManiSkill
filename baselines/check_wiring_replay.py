@@ -46,11 +46,12 @@ class _Probe(ExternalController):
     """ext_controller's observation builder with the policy call replaced by a recorder."""
 
     def __init__(self):
-        ext = {"python": "-", "module": "-", "args_json": "{}", "obs_mode": "stack8"}
+        ext = {"python": "-", "module": "-", "args_json": "{}", "obs_mode": "stack8", "obs_norm": "raw"}
         if os.environ.get("BL_OBS_NORM"):  # HANDOFF 31 P1: check the standardised evaluator path
             from baselines.obs_norm import env_constants
 
             ext["obs_norm"] = env_constants()[2]
+            ext["obs_mode"] = "stack8_std"  # HANDOFF 34 A
         super().__init__({"ext": ext})
         self._reset_done = True
         self.last = None

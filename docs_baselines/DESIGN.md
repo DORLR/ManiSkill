@@ -339,3 +339,59 @@ command, no BL_DV3_MILESTONES / DV3_EXTRA / BL_EXTRA_ARGS); every cluster run's 
 snapshot (milestone 23,040; DreamerV3 23,136). No cluster run directory existed.
 | 12-12 ~15:00 Toronto (13-12 03:56 CST) | BC s0 (HANDOFF 31 tanh BC) diverged: parameters non-finite at checkpoint_250000 (240,000 and all earlier checkpoints finite, checked leaf by leaf). The run stopped there because wandb (offline, the official logging path) cannot serialise the NaN histogram; without logging the run would continue with NaN parameters, so no candidate is lost. Handling = the pre-registered Q3 rule: candidates are the finite checkpoints (10k..240k, 24) for the dev selection; the fixed-budget BC row uses the last finite checkpoint (240k). Not re-run (no selection by outcome). BC s1 / s2 continue in the queue under the same rule | agent | Q3 rule, HANDOFF 31 P4/P7 |
 | 12-12 ~16:30 Toronto | HANDOFF 32 smoke on the live container runs: snapshot 1 (23,040 real steps) appeared for DreamerV3 s0 (milestone_23136), RLPD s0 (checkpoint_23040) and WSRL s0 (online checkpoint_23040) and each loaded in the locked evaluator (2 dev episodes each, rc 0, no exception; bl_runs/smoke32/eval). TD-MPC2 runs only on the clusters: its first cluster job is checked for milestone_23040.pt | agent | HANDOFF 32 |
+
+## 10. HANDOFF 34 (2026-12-12, user decision): BC NaN fix + rerun, robustness fixes A-E
+### 10.1 Named deviation from official code: WSRL Policy log-std capped before exp (user-approved)
+ext/wsrl/wsrl/networks/actor_critic_nets.py, "exp" branch: official `stds = exp(log_stds)` -> ours
+`stds = exp(minimum(log_stds, log(std_max)))`; the official clip(stds, std_min, std_max) * sqrt(T) below is kept.
+Why: above std_max the official clip has zero gradient, the raw log-std drifts with no restoring force, and past 88.72
+float32 exp overflows to inf; forward stays finite (clip -> 10) but the backward is 0*inf = NaN and one Adam step makes
+every parameter NaN. BC s0 (HANDOFF 31) had finite parameters at 240k and NaN at 250k.
+Why upper cap only (HANDOFF 34 suggested clipping both ends): exp(log(10)) is exactly 10 in float32, while
+exp(log(1e-5)) = 1.0000003e-5 != float32(1e-5) (1 ulp; found by review). With the upper cap only, the forward value
+is bitwise equal to the official code for every raw log-std where the official forward is finite (checked on 1e5 values
+in [-40, 120]), and gradients are identical wherever the official gradient is finite (1e5 values in [-11.4, 2.2];
+outside the range both are 0); only the 0*inf = NaN path is removed. Remaining caveat: different compiled graph, so
+results are "same forward and gradient up to float rounding/compilation", not bit-identical runs.
+Evidence (review34/ scripts, container): unit check at raw log-std 95: official grad NaN, fixed 0. One BC update from
+BC s1 checkpoint 710k on the 256 pool states with the largest raw log-std (max 214): official -> non-finite
+parameters, fixed -> finite. Raw log-std of the BC actor on all pool states: s0 240k max 46, s1 400k max 95, s1 710k
+max 155; on the 98 strict-end training trajectories only 3.3 (s0 240k) / 3.6 (s1 710k) at the checkpoints, but
+resuming s0 from 240k (params + Adam state, uniform batches of 256 from the training states) the training-state max
+swings 3 -> 68 within 5k updates (identical under both codes; no NaN in 15k updates with our batch sequence, so the
+exact s0 failure was not reproduced here; the laptop verifier reports reproducing it). Two reviews: fix correct and
+minimal, no blocker (wording of identity claims corrected as above).
+WSRL: the same Policy class is the SAC/CQL actor. The container WSRL s0 process started before the fix and keeps its
+loaded code (no hot reload; if it ever resumes from a resume state it would continue on the fixed code - log it then).
+The cluster WSRL chains (none started) run the fixed code. Raw actor log-std of WSRL s0 checkpoints on pool states:
+CQL pre-training 100k/200k/250k max 3.9/8.1/4.4, online 23,040/46,080/latest max 1.6/1.2/1.5 (min -22.9); far below
+88.72, so the official and fixed code give the same forward and the same gradients (the cap at log 10 = the official
+clip's zero gradient): same algorithm, differences only at float-rounding level.
+BC rerun: old BC queue stopped 12-12 ~17:05 Toronto (bc_s1 at 710k, still finite; bc_s2 not started); bc_s0 / bc_s1
+moved to bl_runs/superseded_2026-12-12/main31_bc_pre34 (checkpoints deleted except s0 240k/250k and s1 240k/250k/710k
+as evidence). BC s0 -> s1 -> s2 relaunched from scratch with the fix (same tanh head, same everything else,
+checkpoints every 10k, code bi2_v31, bl_runs/main31/bc_s{0,1,2}). The last-finite-checkpoint rule stays as a
+safeguard.
+### 10.2 Robustness fixes (glue only)
+* A: make_ext_ckpt writes obs_mode "o23_std" / "stack8_std" for policies trained on standardised inputs; the new
+  ext_controller strips the suffix and requires it to agree with obs_norm. The pre-P1 root
+  (/root/autodl-tmp/blind_insertion_v2, untouched) refuses such descriptors (ValueError: stack8_std, checked). All
+  baseline evaluations run from /root/autodl-tmp/bi2_v31 (container) or the cluster copies of the same code only.
+* B: every descriptor carries obs_norm ("raw" or the constants sha256); ext_controller raises when a learned-policy
+  descriptor has none (checked); straight push must be raw.
+* C: policy_wsrl requires args agent and config (no default SAC/locomotion_wsrl; checked: KeyError).
+* Review (2 reviewers): one BLOCKER found and fixed (the edit had dropped `self.gpu` from ext_controller), straight-push
+  guard added; re-review CLEAN. Smoke (staging copy, 2 dev episodes each, locked evaluator): RLPD, WSRL, BC, TD-MPC2
+  (GPU path) and DreamerV3 descriptors all ran (rc 0); the 3 negative checks refused. Descriptors made before
+  HANDOFF 34 no longer load: re-create them with the new make_ext_ckpt.
+* D: TD-MPC2 chain length: to be computed when the Fir speed job (pending) has run: whether 26 x 11h40 (Fir) / 14 x
+  23h40 (Trillium) reach 10x at the measured speed incl. eval episodes and resume writes; jobs appended if not.
+### 10.3 Paper notes (E)
+* DreamerV3 s0 has a container copy (8 envs; CH = 16 env chunk, same counted-step schedule) and cluster copies (16
+  envs). The final copy per seed is decided by the HANDOFF 20 time rule (first to 10x); the copy used is recorded in
+  the results table with its env count.
+* DreamIn's dev selection used 16 (seed 0) / 5 (seeds 1-2) candidate rounds, not 18; the main table uses the last
+  checkpoint of each budget (HANDOFF 33); the baseline dev-selection row is supplementary.
+* TD-MPC2's logged episode counter includes the 1,280 pool episodes loaded into its buffer at start (online episodes =
+  logged - 1,280).
+* speed_tdmpc2.sbatch: its comment said 9000 steps; it runs steps=8639 (8,640 env steps, milestone every 2,880); comment corrected (the queued job keeps its submitted copy; no effect).

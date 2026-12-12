@@ -44,6 +44,7 @@ def main() -> None:
     if a.module == "baselines.policy_straight":
         if a.run_dir:  # straight push decodes the raw f18 from stack8: it must get raw inputs
             raise ValueError("straight push takes no --run-dir (raw inputs only)")
+        ck["ext"]["obs_norm"] = "raw"  # HANDOFF 34 B: always explicit
     else:
         if not a.run_dir:
             raise ValueError("--run-dir is required for a learned policy")
@@ -55,6 +56,10 @@ def main() -> None:
             if tag != load()[2]:
                 raise ValueError(f"run {a.run_dir} was trained with obs_norm {tag}, constants file has {load()[2]}")
             ck["ext"]["obs_norm"] = tag
+            # HANDOFF 34 A: a mode name the pre-P1 code (old container root) rejects, so it can never feed raw inputs
+            ck["ext"]["obs_mode"] = a.obs_mode + "_std"
+        else:
+            ck["ext"]["obs_norm"] = "raw"  # HANDOFF 34 B: always explicit
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save(ck, out)
     print(f"wrote {out}: {ck}")

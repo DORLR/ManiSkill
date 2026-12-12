@@ -6,7 +6,7 @@
 #SBATCH --time=01:30:00
 #SBATCH --job-name=bl_tdmpc2_speed
 #SBATCH --output=%x-%j.out
-# TD-MPC2 speed on one H100 (official settings, 9000 steps) to decide whether 10x fits Fir's 7-day limit.
+# TD-MPC2 speed on one H100 (official settings, 8,640 env steps = steps=8639) to decide whether 10x fits Fir's 7-day limit.
 set -eu
 source /project/def-cglee/qingxin/bi2/baselines/alliance/env_fir.sh
 OUT=/project/def-cglee/qingxin/bl_runs/speed_tdmpc2_$SLURM_JOB_ID
