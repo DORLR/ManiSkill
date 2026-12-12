@@ -284,3 +284,19 @@ Checks before launch (31.2.3):
   Training env vs evaluator observation path (check_wiring_replay.py, BL_OBS_NORM set, std pool, 10 strict pool
   trajectories replayed in the simulator): max abs diff of the standardised stack8 1.2e-7 to 4.8e-7 (float32 rounding;
   raw run had 3.8e-6); replayed trajectories identical to the raw run's (same strict flags and pose errors).
+
+Review and smoke (31.2): reviewers 1 (P1 parity), 2 (recipe per method), 3 (logging/launchers/disk); findings fixed:
+RLPD eval loader rebuilt the default 2x256 net and flax restored the 3-layer checkpoint into it silently (BLOCKER ->
+config_overrides + check_full_restore, which reads orbax metadata for RLPD and the msgpack tree for WSRL/BC);
+descriptor/normalisation coupling (RUNDIR/obs_norm_sha256 + make_ext_ckpt --run-dir); WSRL replay capacity;
+wandb console/stats off; offline .wandb reader; DV3 guard against resuming a pre-P1 logdir. Re-review: CLEAN.
+Smoke on the container (bl_runs/smoke31, 2026-12-13 02:48-03:05 CST): all five launchers ran to their small budgets
+without errors; resolved configs read back from the offline wandb files (RLPD backup_entropy false, hidden_dims
+(256,256,256), num_min_qs 2, utd 20, start_training 5000; WSRL stage 1 cql_alpha 5, use_calql False, ensemble 10/2;
+stage 2 sac, utd 4, batch 1024, warmup 5000, replay 4,147,200; BC tanh_squash True; TD-MPC2 "Buffer capacity:
+4,319,360", storage on CUDA); metrics written by every method (wandb offline runs, DV3 metrics.jsonl, TD-MPC2
+eval.csv); the eval smoke caught the orbax issue of check_full_restore (fixed, re-run: all six descriptors incl. the
+DV3 deterministic one ran 2 dev episodes each, 0 exceptions).
+
+| 12-12 ~14:10 Toronto | HANDOFF 31 relaunch from scratch. Container (code root /root/autodl-tmp/bi2_v31, runs bl_runs/main31): DreamerV3 s0 (8 envs), RLPD s0, WSRL s0, BC s0 -> s1 -> s2 sequentially. Trillium: RLPD/WSRL/TD-MPC2/DreamerV3 s0-s2 chains (5/4/14/3 x 24 h, as before). Fir: the same (6/5/26/6 x 12 h, as before) + TD-MPC2 speed test (8,639 steps). Old container runs stopped (before the smoke: the 12-CPU booking had no room for both) and deleted; old pending cluster jobs (79 Trillium, 130 Fir) cancelled; wm320v2 untouched | agent | HANDOFF 31.2-31.4 |
+| 12-12 ~14:10 Toronto | BC dev selection (P7) over all 100 checkpoints (every 10k updates) per seed | agent | spec: "BC's 10k checkpoints" |
