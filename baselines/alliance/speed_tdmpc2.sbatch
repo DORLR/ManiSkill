@@ -11,4 +11,4 @@ set -eu
 source /project/def-cglee/qingxin/bi2/baselines/alliance/env_fir.sh
 OUT=/project/def-cglee/qingxin/bl_runs/speed_tdmpc2_$SLURM_JOB_ID
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
-$BL_ROOT/baselines/run_tdmpc2.sh 0 $OUT steps=8999 milestone_every=3000
+$BL_ROOT/baselines/run_tdmpc2.sh 0 $OUT steps=8639 milestone_every=2880

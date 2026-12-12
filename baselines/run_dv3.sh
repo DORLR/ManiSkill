@@ -16,6 +16,9 @@ if (( ONE % CH != 0 || 1728 % ENVS != 0 )); then echo "ENVS=$ENVS does not divid
 export PYTHONPATH=$ROOT
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
+# a non-empty logdir without the tag predates HANDOFF 31 P1 (raw replay): never resume it with standardised inputs
+if [[ -n "$(ls -A "$LOGDIR" 2>/dev/null)" && ! -f "$LOGDIR/obs_norm_sha256" ]]; then echo "$LOGDIR predates obs_norm (HANDOFF 31 P1)"; exit 1; fi
+bl_record_norm "$LOGDIR"
 cd $ROOT/ext/dreamerv3
 exec "$PY_DV3" -u dreamerv3/main.py \
   --configs dmc_proprio --task blind_insert --seed "$SEED" --logdir "$LOGDIR" \

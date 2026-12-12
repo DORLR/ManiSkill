@@ -13,6 +13,7 @@ Usage: python check_wiring_replay.py POOL.npz STATES.npz WRAPPED.npz OUT.json [N
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -45,7 +46,12 @@ class _Probe(ExternalController):
     """ext_controller's observation builder with the policy call replaced by a recorder."""
 
     def __init__(self):
-        super().__init__({"ext": {"python": "-", "module": "-", "args_json": "{}", "obs_mode": "stack8"}})
+        ext = {"python": "-", "module": "-", "args_json": "{}", "obs_mode": "stack8"}
+        if os.environ.get("BL_OBS_NORM"):  # HANDOFF 31 P1: check the standardised evaluator path
+            from baselines.obs_norm import env_constants
+
+            ext["obs_norm"] = env_constants()[2]
+        super().__init__({"ext": ext})
         self._reset_done = True
         self.last = None
 

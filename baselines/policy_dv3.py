@@ -4,8 +4,12 @@ Builds the agent exactly as dreamerv3/main.py:make_agent does (same config.yaml 
 the observation/action spaces of baselines.dv3_blind_env.BlindDV3 written out (so no simulator is started), and
 loads the final checkpoint the way embodied/run/eval_only.py does. Actions come from the official `agent.policy`,
 which always samples from the policy distribution (the official code has no deterministic mode); the official
-eval script evaluates the same way.
-args: {"repo": ".../ext/dreamerv3", "logdir": run dir, "ckpt": checkpoint dir (default <logdir>/ckpt)}
+eval script evaluates the same way. That is the PRIMARY number.
+SUPPLEMENTARY (HANDOFF 31, clearly labelled): args["deterministic"] = true replaces the policy's sample by its
+`.pred()` (for the bounded_normal actor: tanh(mean)), i.e. dreamerv3.agent.sample is patched before the agent is
+built; everything else (world-model filtering, checkpoint) is identical.
+args: {"repo": ".../ext/dreamerv3", "logdir": run dir, "ckpt": checkpoint dir (default <logdir>/ckpt),
+       "deterministic": optional bool (default false)}
 """
 from __future__ import annotations
 
@@ -20,6 +24,15 @@ class _Pol:
         import elements
         import ruamel.yaml as yaml  # noqa: F401
         from dreamerv3.agent import Agent
+
+        self.deterministic = bool(args.get("deterministic", False))
+        if self.deterministic:
+            import jax
+
+            import dreamerv3.agent as _agent_mod
+
+            _agent_mod.sample = lambda xs: jax.tree.map(lambda x: x.pred(), xs)
+            print("DreamerV3 SUPPLEMENTARY deterministic actions: policy .pred() (tanh(mean))", file=sys.stderr, flush=True)
 
         config = elements.Config.load(f"{args['logdir']}/config.yaml")
         config = config.update({"jax.platform": "cpu", "jax.prealloc": False})

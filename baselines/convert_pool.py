@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from collections import deque
 from pathlib import Path
@@ -63,8 +64,38 @@ def convert_traj(x_traj: np.ndarray, xc_traj: np.ndarray, eps: np.ndarray, L_mm:
     return o23, stack, a_raw, rew
 
 
+def normalize_pool(src: str, out: str, consts_path: str | None) -> None:
+    """HANDOFF 31 P1: copy of a converted (raw) pool with o23 and stack8 standardised by baselines/obs_norm.py
+    (identical function to the env and the evaluator); everything else byte-identical; meta records the sha256."""
+    from baselines.obs_norm import load, normalize_o23, normalize_stack8
+
+    outp = Path(out)
+    if outp.exists():
+        raise FileExistsError(f"{outp} exists; never overwrite")
+    consts = load(consts_path)
+    with np.load(src, allow_pickle=False) as z:
+        arrs = {k: z[k] for k in z.files}
+    meta = json.loads(str(arrs["meta"]))
+    if meta.get("obs_norm_sha256"):
+        raise ValueError("source pool is already normalised")
+    raw_o23, raw_st = arrs["o23"], arrs["stack8"]
+    arrs["o23"] = normalize_o23(raw_o23, consts)
+    arrs["stack8"] = normalize_stack8(raw_st, consts)
+    # the stack8 frames are the o23 frames (newest = o23_t): must stay consistent after normalisation
+    assert np.array_equal(arrs["stack8"][..., -O23_DIM:], arrs["o23"])
+    meta.update(obs_norm_sha256=consts[2], obs_norm_source=os.path.basename(src),
+                obs_norm_source_sha256=hashlib.sha256(Path(src).read_bytes()).hexdigest())
+    arrs["meta"] = json.dumps(meta)
+    np.savez(outp, **arrs)
+    Path(str(outp) + ".meta.json").write_text(json.dumps(meta, indent=1))
+    print(json.dumps(meta, indent=1))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--normalize_from", default=None,
+                    help="HANDOFF 31 P1: write a standardised copy of this converted pool to --out and exit")
+    ap.add_argument("--obs_norm", default=None, help="constants file (default baselines/obs_norm_o23.json)")
     ap.add_argument("--states", default="data_v2/v2_train_states.npz")
     ap.add_argument("--anchor", default=DEFAULT_ANCHOR)
     ap.add_argument("--seed", type=int, default=20261210)
@@ -74,6 +105,9 @@ def main() -> None:
                          "lateral/rotation eps = -x0 so every start is at lateral/rotation 0 in the policy frame, as "
                          "in every online/eval episode and in the collector's own g frame; axial eps from the sampler.")
     args = ap.parse_args()
+    if args.normalize_from:
+        normalize_pool(args.normalize_from, args.out, args.obs_norm)
+        return
     out = Path(args.out)
     if out.suffix != ".npz":
         raise ValueError("--out must end with .npz")

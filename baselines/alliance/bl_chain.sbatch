@@ -21,7 +21,7 @@ if [[ -f $RUNDIR/DONE ]]; then echo "$RUNDIR/DONE exists: nothing to do"; exit 0
 if [[ -f $RUNDIR/FAILED ]]; then echo "$RUNDIR/FAILED exists: fix and remove it first"; exit 1; fi
 case $ALG in
   rlpd) STATES="$RUNDIR/*/resume/state_*"; PARTIAL=$RUNDIR ;;
-  wsrl) STATES="$RUNDIR/finetune/resume/state_*"; PARTIAL=$RUNDIR/finetune ;;  # keep the Cal-QL pre-training
+  wsrl) STATES="$RUNDIR/finetune/resume/state_*"; PARTIAL=$RUNDIR/finetune ;;  # keep the CQL pre-training
   tdmpc2) STATES="$RUNDIR/logs/blind-insert/$SEED/dreamin_s$SEED/resume/state_*"; PARTIAL=$RUNDIR ;;
   *) echo "unknown $ALG"; exit 1 ;;
 esac

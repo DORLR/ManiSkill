@@ -4,7 +4,8 @@ WSRL, BC). Loaded by `scripts/eval_live_cam.load_controller` for checkpoints wit
 The evaluator hands `act()` the 8-frame f18 history (144 numbers, oldest first, x_0 repeated before the start).
 Each call is one control step; we take the newest frame f18_t, update the running search record exactly as the
 training env does (O23Tracker: cov5 of x+eps relative to its first value), and send either o23_t ('o23') or the
-last 8 o23 frames ('stack8', frames before t=0 repeat o23_0) to the policy process. The returned normalized
+last 8 o23 frames ('stack8', frames before t=0 repeat o23_0) to the policy process (standardised per frame when the
+descriptor carries ext["obs_norm"], HANDOFF 31 P1). The returned normalized
 action is clipped to [-1, 1] (as the training env does) and scaled by ACT_SCALE to mm.
 """
 from __future__ import annotations
@@ -60,6 +61,14 @@ class ExternalController:
         self.args = str(ext["args_json"])
         self.obs_mode = str(ext["obs_mode"])
         self.gpu = bool(ext.get("gpu", False))
+        # HANDOFF 31 P1: descriptors of policies trained on standardised inputs carry the constants' sha256
+        self.obs_norm = None
+        if ext.get("obs_norm"):
+            from baselines import obs_norm as _on
+
+            self.obs_norm = _on.load(os.environ.get("BL_OBS_NORM") or None)
+            if self.obs_norm[2] != str(ext["obs_norm"]):
+                raise ValueError(f"descriptor obs_norm {ext['obs_norm']} != constants {self.obs_norm[2]}")
         if self.obs_mode not in ("o23", "stack8"):
             raise ValueError(self.obs_mode)
         self.act_scale = torch.tensor(np.asarray(ACT_SCALE, dtype=np.float32))
@@ -169,6 +178,10 @@ class ExternalController:
             self._frames.append(o23)
         self._t += 1
         x = o23 if self.obs_mode == "o23" else np.concatenate(list(self._frames)).astype(np.float32)
+        if self.obs_norm is not None:
+            from baselines.obs_norm import normalize_stack8
+
+            x = normalize_stack8(x, self.obs_norm)
         a = np.clip(np.asarray(self._call("act", x.tobytes())[1], dtype=np.float64), -1.0, 1.0)
         a_mm = torch.from_numpy((a * ACT_SCALE.astype(np.float64))[None, :])
         return a_mm, None

@@ -102,6 +102,9 @@ def pool_d4rl_dict(path: str, only_strict_end: bool = False, drop_timeouts: bool
     only_strict_end: keep only the trajectories whose final state is a strict success (BC data, 98 of 1280).
     drop_timeouts: drop the last (time-limit) transition of every trajectory, as d4rl.qlearning_dataset
     (terminate_on_end=False) does for D4RL data in the official RLPD / WSRL loaders (119 of 120 kept)."""
+    from baselines.obs_norm import check_pool  # HANDOFF 31 P1: pool and env must use the same input standardisation
+
+    check_pool(path)
     z = np.load(path)
     st, act, rew = z["stack8"], z["act"], z["rew"]
     if only_strict_end:

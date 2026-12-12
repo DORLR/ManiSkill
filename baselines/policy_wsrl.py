@@ -33,6 +33,9 @@ class _Pol:
         self.agent = checkpoints.restore_checkpoint(args["ckpt"], target=agent)
         if self.agent is agent:
             raise RuntimeError(f"no checkpoint restored from {args['ckpt']}")
+        from baselines.policy_rlpd import check_full_restore
+
+        check_full_restore(self.agent, args["ckpt"])
         self.clip = float(args.get("clip_action", 0.99999))
 
     def reset(self, seed: int) -> None:

@@ -16,6 +16,8 @@ Must run inside the simulator env (`wmins`). Observation modes:
   'o23'    : o23_t (23 numbers)                   - recurrent DreamerV3
   'stack8' : [o23_{t-7}, ..., o23_t] (184 numbers), frames before t=0 repeat o23_0 (same convention as the
              evaluator, whose history repeats x_0 with zero command terms; o23 of such a frame equals o23_0).
+Input standardisation (HANDOFF 31 P1): when BL_OBS_NORM names the constants file (baselines/paths.sh sets it), every
+returned o23 frame is (o23 - mu) / sd (baselines/obs_norm.py); the internal frames, reward and state stay raw.
 """
 from __future__ import annotations
 
@@ -144,6 +146,9 @@ class BlindInsertionCore:
         if obs_mode not in ("o23", "stack8"):
             raise ValueError(obs_mode)
         self.obs_mode = obs_mode
+        from baselines.obs_norm import env_constants
+
+        self.obs_norm = env_constants()  # None: raw o23 (no BL_OBS_NORM)
         self.horizon = int(horizon)
         self.eps_per_setup = int(eps_per_setup)
         self.rng = np.random.default_rng(int(seed) & 0xFFFFFFFF)
@@ -288,9 +293,12 @@ class BlindInsertionCore:
         return self.tracker.make(xg, ug, da)
 
     def _obs(self, o23: np.ndarray) -> np.ndarray:
-        if self.obs_mode == "o23":
-            return o23
-        return np.concatenate(list(self.frames)).astype(np.float32)
+        x = o23 if self.obs_mode == "o23" else np.concatenate(list(self.frames)).astype(np.float32)
+        if self.obs_norm is None:
+            return x
+        from baselines.obs_norm import normalize_stack8
+
+        return normalize_stack8(x, self.obs_norm)
 
     def step(self, a_norm) -> tuple[np.ndarray, float, bool, dict]:
         from blindins.cam_goal import local_dls_ik
