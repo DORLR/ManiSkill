@@ -10,6 +10,65 @@ diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dre
    data = np.load(path)
    obs, act, rew = data['o23'], data['act'], data['rew']
    N, T1, D = obs.shape
+diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/rlpd/train_finetuning.py ext/rlpd/train_finetuning.py
+--- /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/rlpd/train_finetuning.py	2026-12-10 23:12:41.160225377 -0500
++++ ext/rlpd/train_finetuning.py	2026-12-12 14:30:50.557663163 -0500
+@@ -58,6 +58,9 @@
+ )
+ # DreamIn v2 baseline: pool_path = converted offline pool. (`log_dir` is absl.logging's own flag, as upstream.)
+ flags.DEFINE_integer("milestone_every", 0, "DreamIn v2 baseline: also save the agent every n env steps (0: off).")
++flags.DEFINE_integer("snapshot_every", 0, "DreamIn v2 baseline (HANDOFF 32): also save the agent (milestone-style, agent "
++                     "only, no resume state) every n env steps while the step is <= snapshot_until (0: off).")
++flags.DEFINE_integer("snapshot_until", 0, "DreamIn v2 baseline (HANDOFF 32): last env step of the extra snapshots.")
+ flags.DEFINE_string("pool_path", "", "Converted DreamIn v2 offline pool (npz).")
+ flags.DEFINE_boolean("resume", False, "DreamIn v2 baseline: continue from the newest resume state in log_dir.")
+ flags.DEFINE_integer("resume_every", 0, "DreamIn v2 baseline: also save a resume state every n env steps (a multiple of "
+@@ -92,7 +95,8 @@
+ def _resume_flags():
+     """Settings a resumed run must share with the run that saved the state."""
+     keys = ("env_name", "offline_ratio", "seed", "batch_size", "max_steps", "start_training", "pretrain_steps",
+-            "utd_ratio", "milestone_every", "pool_path", "eval_interval", "eval_episodes")
++            "utd_ratio", "milestone_every", "pool_path", "eval_interval", "eval_episodes", "snapshot_every",
++            "snapshot_until")
+     return {k: getattr(FLAGS, k) for k in keys} | {"config": dict(FLAGS.config)}
+ 
+ 
+@@ -253,7 +257,8 @@
+                 for k, v in update_info.items():
+                     wandb.log({f"training/{k}": v}, step=i + FLAGS.pretrain_steps)
+ 
+-        if FLAGS.milestone_every and (i + 1) % FLAGS.milestone_every == 0:
++        at_snapshot = (FLAGS.snapshot_every and (i + 1) % FLAGS.snapshot_every == 0 and i + 1 <= FLAGS.snapshot_until)
++        if (FLAGS.milestone_every and (i + 1) % FLAGS.milestone_every == 0) or at_snapshot:
+             # DreamIn v2 baseline: snapshot after exactly i + 1 env steps (and their updates)
+             # overwrite=True: after a crash between this save and the next resume state, the resumed run rewrites it
+             checkpoints.save_checkpoint(os.path.join(log_dir, "milestones"), agent, step=i + 1, keep=1000,
+diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/tdmpc2/tdmpc2/config.yaml ext/tdmpc2/tdmpc2/config.yaml
+--- /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/tdmpc2/tdmpc2/config.yaml	2026-12-11 00:00:41.940502991 -0500
++++ ext/tdmpc2/tdmpc2/config.yaml	2026-12-12 14:30:46.990076488 -0500
+@@ -30,6 +30,8 @@
+ exp_name: default
+ prefill: null  # DreamIn v2 baseline: converted offline pool (npz) loaded into the buffer before training
+ milestone_every: 0  # DreamIn v2 baseline: also save the agent every n env steps (models/milestone_<n>.pt; 0: off)
++snapshot_every: 0  # DreamIn v2 baseline (HANDOFF 32): extra agent-only snapshots (models/milestone_<n>.pt) every n env steps ...
++snapshot_until: 0  # ... while the step is <= snapshot_until (no resume state; 0: off)
+ resume: false  # DreamIn v2 baseline: continue from the newest resume state in <work_dir>/resume
+ stop_at: 0  # DreamIn v2 baseline: stop after this many env steps (a multiple of milestone_every; 0: run to the end)
+ resume_every: 0  # DreamIn v2 baseline: also save a resume state every n env steps (multiple of the episode; 0: milestones only)
+diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/tdmpc2/tdmpc2/trainer/online_trainer.py ext/tdmpc2/tdmpc2/trainer/online_trainer.py
+--- /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/tdmpc2/tdmpc2/trainer/online_trainer.py	2026-12-11 00:10:53.005799216 -0500
++++ ext/tdmpc2/tdmpc2/trainer/online_trainer.py	2026-12-12 14:30:46.990133497 -0500
+@@ -240,7 +240,9 @@
+ 				train_metrics.update(_train_metrics)
+ 
+ 			# DreamIn v2 baseline: snapshot after exactly _step + 1 env steps (and their updates)
+-			if m_every and (self._step + 1) % m_every == 0:
++			s_every, s_until = int(self.cfg.get('snapshot_every', 0) or 0), int(self.cfg.get('snapshot_until', 0) or 0)
++			at_snapshot = s_every and (self._step + 1) % s_every == 0 and self._step + 1 <= s_until  # HANDOFF 32
++			if (m_every and (self._step + 1) % m_every == 0) or at_snapshot:
+ 				self.logger.model_dir.mkdir(parents=True, exist_ok=True)
+ 				self.agent.save(self.logger.model_dir / f'milestone_{self._step + 1}.pt')
+ 
 diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/tdmpc2/tdmpc2/train.py ext/tdmpc2/tdmpc2/train.py
 --- /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/tdmpc2/tdmpc2/train.py	2026-12-11 00:01:24.483815842 -0500
 +++ ext/tdmpc2/tdmpc2/train.py	2026-12-12 13:36:14.228426368 -0500
@@ -41,8 +100,8 @@ diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dre
      return possible_structures[config_string]
 diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/wsrl/finetune.py ext/wsrl/finetune.py
 --- /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/wsrl/finetune.py	2026-12-10 23:12:41.160360687 -0500
-+++ ext/wsrl/finetune.py	2026-12-12 13:37:02.314910062 -0500
-@@ -87,6 +87,8 @@
++++ ext/wsrl/finetune.py	2026-12-12 14:30:50.557803616 -0500
+@@ -87,8 +87,13 @@
  flags.DEFINE_integer("log_interval", 5_000, "Log every n steps")
  flags.DEFINE_integer("eval_interval", 20_000, "Evaluate every n steps")
  flags.DEFINE_integer("save_interval", 100_000, "Save every n steps.")
@@ -50,8 +109,22 @@ diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dre
 +                     "BC keeps all for the dev selection, HANDOFF 31 P4/P7).")
  flags.DEFINE_integer("milestone_every", 0, "DreamIn v2 baseline: also save the agent every n ONLINE env steps "
                       "into save_dir/milestones (never deleted; 0: off).")
++flags.DEFINE_integer("snapshot_every", 0, "DreamIn v2 baseline (HANDOFF 32): also save the agent into save_dir/milestones "
++                     "(agent only, no resume state) every n ONLINE env steps while <= snapshot_until (0: off).")
++flags.DEFINE_integer("snapshot_until", 0, "DreamIn v2 baseline (HANDOFF 32): last online env step of the extra snapshots.")
  flags.DEFINE_integer(
-@@ -512,7 +514,7 @@
+     "n_eval_trajs", 20, "Number of trajectories to use for each evaluation."
+ )
+@@ -111,7 +116,7 @@
+ def _resume_flags():
+     """Settings a resumed run must share with the run that saved the state."""
+     keys = ("env", "reward_scale", "reward_bias", "pool_path", "num_offline_steps", "num_online_steps", "agent", "utd",
+-            "batch_size", "replay_buffer_capacity", "seed", "warmup_steps", "milestone_every",
++            "batch_size", "replay_buffer_capacity", "seed", "warmup_steps", "milestone_every", "snapshot_every", "snapshot_until",
+             "online_sampling_method", "offline_data_ratio", "clip_action", "eval_interval", "n_eval_trajs",
+             "pool_only_strict_end", "deterministic_eval")
+     return {k: getattr(FLAGS, k) for k in keys} | {"config": FLAGS.config.to_dict()}
+@@ -512,11 +517,13 @@
              logging.info("Saving checkpoint...")
              # DreamIn v2 baseline: overwrite=True so a resumed run (from the last milestone) can rewrite later steps
              checkpoint_path = checkpoints.save_checkpoint(
@@ -60,6 +133,13 @@ diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dre
              )
              logging.info("Saved checkpoint to %s", checkpoint_path)
          n_online = step - FLAGS.num_offline_steps
+-        if FLAGS.milestone_every and n_online > 0 and n_online % FLAGS.milestone_every == 0:
++        at_snapshot = (FLAGS.snapshot_every and n_online > 0 and n_online % FLAGS.snapshot_every == 0
++                       and n_online <= FLAGS.snapshot_until)
++        if (FLAGS.milestone_every and n_online > 0 and n_online % FLAGS.milestone_every == 0) or at_snapshot:
+             # DreamIn v2 baseline: snapshot after exactly n_online env steps (and their updates)
+             checkpoints.save_checkpoint(os.path.join(save_dir, "milestones"), agent, step=n_online, keep=1000,
+                                         overwrite=True)
 diff -ru -x __pycache__ -x '*.pyc' -x .git -x '*.json' /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/wsrl/wsrl/common/wandb.py ext/wsrl/wsrl/common/wandb.py
 --- /mnt/storage3/qingxin/dreamin_diag/code/blind_insertion_v2/ext/wsrl/wsrl/common/wandb.py	2026-12-10 19:44:51.974645364 -0500
 +++ ext/wsrl/wsrl/common/wandb.py	2026-12-12 13:37:02.314655295 -0500
