@@ -6,6 +6,7 @@
 #          replay capacity 4,147,200 (= the 10x online budget; the 2e6 default was never reached in the official
 #          ~300k-step runs) so no method forgets its online data (HANDOFF 31 P5 parity: RLPD, DreamerV3, TD-MPC2 keep all),
 #          10 x 414,720 online env steps (loop counter starts at the resumed 250,000); snapshots every 414,720.
+#         HANDOFF 32: also agent-only snapshots every 23,040 env steps (one DreamIn round) up to 1x (18 dev-selection candidates).
 # BL_STOP_K=k: stop after k x 414,720 online steps (a full resume state is saved at every snapshot).
 # BL_RESUME_EVERY=n: also save a resume state every n steps (multiple of 240; for wall-time-limited clusters).
 # BL_RESUME=1: continue stage 2 in RUNDIR from its newest resume state (same command otherwise).
@@ -39,5 +40,5 @@ echo "resume from $CK"
 export BL_WANDB_DIR=$RUNDIR/finetune_wandb; mkdir -p $BL_WANDB_DIR
 exec $PY -u finetune.py --agent sac --config experiments/configs/train_config.py:locomotion_wsrl \
   --env BlindInsertion-v0 --pool_path $POOL --reward_scale 1.0 --reward_bias 0.0 \
-  --num_offline_steps $OFF --num_online_steps $(( 10 * ONE_X )) --milestone_every $ONE_X --utd 4 --batch_size 1024 --warmup_steps 5000 --replay_buffer_capacity $(( 10 * ONE_X )) \
+  --num_offline_steps $OFF --num_online_steps $(( 10 * ONE_X )) --milestone_every $ONE_X --snapshot_every $SNAP --snapshot_until $ONE_X --utd 4 --batch_size 1024 --warmup_steps 5000 --replay_buffer_capacity $(( 10 * ONE_X )) \
   --resume_path $CK --seed $SEED --save_dir $RUNDIR/finetune --debug "${EXTRA[@]}" "${@:3}"

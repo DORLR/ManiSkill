@@ -300,3 +300,40 @@ DV3 deterministic one ran 2 dev episodes each, 0 exceptions).
 
 | 12-12 ~14:10 Toronto | HANDOFF 31 relaunch from scratch. Container (code root /root/autodl-tmp/bi2_v31, runs bl_runs/main31): DreamerV3 s0 (8 envs), RLPD s0, WSRL s0, BC s0 -> s1 -> s2 sequentially. Trillium: RLPD/WSRL/TD-MPC2/DreamerV3 s0-s2 chains (5/4/14/3 x 24 h, as before). Fir: the same (6/5/26/6 x 12 h, as before) + TD-MPC2 speed test (8,639 steps). Old container runs stopped (before the smoke: the 12-CPU booking had no room for both) and deleted; old pending cluster jobs (79 Trillium, 130 Fir) cancelled; wm320v2 untouched | agent | HANDOFF 31.2-31.4 |
 | 12-12 ~14:10 Toronto | BC dev selection (P7) over all 100 checkpoints (every 10k updates) per seed | agent | spec: "BC's 10k checkpoints" |
+
+## 9. HANDOFF 32 (2026-12-12 ~14:35 Toronto, user answer to Q5): 1/18-x snapshots for budget-matched dev selection
+Change: every online baseline run saves an agent-only snapshot (same place/format as the k x 1x milestones, no resume
+state) every 23,040 env steps (= one DreamIn round = 96 episodes) up to 1x: flags snapshot_every / snapshot_until
+(RLPD train_finetuning.py, WSRL finetune.py stage 2 online steps, TD-MPC2 config + online_trainer.py; all in the
+resume-consistency checks) and 17 extra DreamerV3 run.milestones k x 23,136 counted steps (= 96 x 241 = 23,040 real
+steps; 8 and 16 envs land on episode boundaries; after a cluster chain resume DreamerV3 abandons in-progress episodes,
+so real steps can differ by ~16 per resume - the saved realsteps counter is exact). Beyond 1x: k x 1x milestones only.
+Disk (measured snapshot sizes RLPD 14 MB, WSRL 39 MB, DV3 7.7 MB, TD-MPC2 42 MB): +17 snapshots per run ~0.2-0.7 GB;
+container peak to 10x estimated ~76 % (< 85 %).
+Reviews: A (code: exact step, 18 files, no training/RNG change, resume, adapters) CLEAN; B (rule, disk, clusters): no
+blocker; its should-fix items are recorded here as pre-registered rules (before any dev evaluation exists):
+* Candidates at budget 1x: all 18 snapshots (23,040 ... 414,720) per run - the user's decision. Note (correcting
+  HANDOFF 32's wording): DreamIn did not evaluate all 18 rounds; seed 0 used rounds {3,5,...,17} x 2 min_p values
+  (16 candidates, scripts/v2_run_stage1.sh:74-81), seeds 1-2 rounds {7,11,13,15,17} (5 candidates,
+  v2_run_stage2.sh:158-163). 18 candidates give the baselines at least as many choices as DreamIn (conservative for
+  DreamIn's claim). Secondary row (no extra evaluation): selection over DreamIn's seed-1/2 set, steps 184,320 /
+  276,480 / 322,560 / 368,640 / 414,720.
+* Budget k >= 2 (DreamIn has no rule): candidates = every saved snapshot with step <= k x 1x (the 18 plus the 2x..kx
+  milestones), "best within budget". (DreamIn's own earlier DreamerV3 baseline used only the end of the window.)
+* BC: all 100 checkpoints (every 10k updates), checkpoints with non-finite parameters dropped first (Q3 rule).
+* Evaluation of candidates: scripts/v2_eval_cadfree.py --suites dev dev_inj --seed 20261208, default flags (as
+  v2_run_stage1.sh:83), all candidates of one run on one machine stack, in the policy mode of the reported row
+  (DreamerV3: sampled). Selection with scripts/v2_select_dev.py's rule (pooled macro strict success over dev +
+  dev_inj); if a run's candidates sit in several JSON files, a merge wrapper reuses its functions and asserts identical
+  seed/flags.
+* Tie-break (the selector prefers the higher round number parsed from the tag, then the tag string): controller tags are
+  <method>_s<seed>@r<NN> with NN = step / 23,040 - 1 (r00..r17 within 1x, r35 = 2x, r53 = 3x, ...); BC
+  <method>_s<seed>@r<updates/10000>. So the later snapshot wins a tie, as for DreamIn.
+* Report per method / seed / budget: selected tag and step, pooled macro, dev and dev_inj macro and per port, the full
+  candidate table; then the locked test evaluation of the selected snapshot (reusing the k x 1x evaluation when the
+  selected snapshot is a milestone). Separate rows from the fixed-k table.
+Cluster chains (none had started): the queued jobs call $BL_ROOT/baselines/run_*.sh at run time, so the code was updated
+in place: the head jobs were put on hold (scontrol hold), the code rsynced to both clusters, then released. Submission
+environment checked from the submission commands (BL_STOP_K / BL_RESUME_EVERY unset, TD-MPC2 BL_RESUME_EVERY=14400 per
+command, no BL_DV3_MILESTONES / DV3_EXTRA / BL_EXTRA_ARGS); every cluster run's first job is checked for its first
+snapshot (milestone 23,040; DreamerV3 23,136). No cluster run directory existed.

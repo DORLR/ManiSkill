@@ -26,6 +26,7 @@ bl_record_norm() {
   else echo "$v" > "$1/obs_norm_sha256"; fi
 }
 ONE_X=414720  # DreamIn's real-simulator budget (18 rounds x 96 episodes x 240 steps)
+SNAP=$(( ONE_X / 18 ))  # HANDOFF 32: one DreamIn round = 23,040 env steps; agent snapshots every SNAP up to 1x
 for _f in "$POOL"; do [[ -f "$_f" ]] || { echo "missing $_f (set BL_POOL)"; exit 1; }; done
 # AutoDL container (50 GB data disk): deflate resume states by default (see resume_util.py); clusters keep them raw
 if [[ -d /root/autodl-tmp ]]; then export BL_RESUME_COMPRESS="${BL_RESUME_COMPRESS:-1}"; fi
