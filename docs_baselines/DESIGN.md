@@ -409,3 +409,46 @@ safeguard.
   final copy per seed by the HANDOFF 20 time rule, recorded in the table).
 * Budget accounting: 1x = 414,720 online real sim steps; with the 153,600-transition offline pool, 568,320 in total
   for every method that uses the pool (RLPD's loader uses 152,320 of them, see section 6).
+### 11.1 Reference table (35.1)
+/root/autodl-tmp/dreamin_reference.csv held only cat_ar_mp03 rows labelled "dreamin" (confirmed). New file
+dreamin_reference_v35.csv (built by baselines/make_ref35.sh from DreamIn's own result files with the new
+eval_to_rows.py; old file kept unchanged; copy in agent_work/results_for_paper, sha256 d146a948...): dreamin_cont =
+cont_mse_s{0,1,2}, dreamin_cat = cat_ar_mp03_s{0,1,2}, straight_push, mf_strong_ppo. Selected rounds verified: r17 for
+all three cont_mse seeds (selected_v2_dev.json seed 0, selected_s2_main.json seeds 1-2). Check against the paper:
+dreamin_cont 3-seed mean macro main = 95.6 / 89.5 / 87.0 / 75.6 % (test / test_inj / unseen_f / unseen_g) = paper, no
+mismatch. Fact recorded: DreamIn's stress_clearance_015.json has 1 evaluator exception on test (all controllers share the
+episode); the reference rows carry n_exceptions; baseline result files must have 0.
+### 11.2 eval_to_rows.py + action guard (35.2)
+Primary metric = macro_success (evaluator macro_by_group); primary CI = the evaluator's micro_ci95_cluster (as the user
+specified; it is the CI of the pooled rate: on test / test_inj, with ports of 45/60/45/30 episodes, pooled != macro and
+the caption must say so; a warning is printed if the macro falls outside it). Secondary: macro_ci95_withinport (grasp
+clusters resampled within ports; test suites only; anti-conservative with 2-4 grasps per port), micro + Wilson.
+Guards: every evaluator setting, suite list, episode count, group set and ep_id list equal DreamIn's file for the
+condition; complete; n_exceptions = 0 (--allow-exceptions only for files inside DreamIn's results directory); dedupe
+on (method, seed, budget_k, condition, suite, snapshot_path), and (method, seed, budget_k, condition, suite) unique.
+ext_controller raises ExternalPolicyError on a non-finite / malformed action (aborts the evaluation; never clipped into
+the IK). Review: no blocker; 4 should-fix applied; re-review CLEAN. Smoke: rebuild 140 rows, rerun +0, refusals checked.
+### 11.3 Obsolete smoke dirs (35.3)
+Deleted bl_runs smoke2_{bc,rlpd,wsrl}, smoke31, smoke32, smoke34, smoke_{bc,dv3,dv3_8env,env,env2,rlpd,tdmpc2,wsrl}
+(+ logs), ~2.6 GB, after checking no process command line / cwd / open file used them; 117 small text files kept in
+bl_runs/audit/smoke_records/smoke_records_2026-12-12.tgz. (bi2_v34 staging root was already removed.)
+### 11.4 Monitoring (35.4 / 35.5)
+baselines/health_loop.sh runs on the container (setsid; no tmux there), nice 19 + ionice idle, hourly: health.py ->
+bl_runs/health.log (env steps, steps/s, Q, critic loss, temperature, entropy, grad norm, strict success of the last 50
+training episodes, NaN/inf in any value logged since the previous hour) and bl_runs/health_alert.log (NaN; Q > 133 for
+RLPD/WSRL; steps/s -30 %; disk > 85 %); at every k x 1x: q_depth_check.py (Q(s,pi), Q(s,a_data) on all pool states by
+start depth, > 133 fraction, Spearman vs MC) for RLPD / WSRL and z_check.py (|z| of online observations: RLPD / WSRL
+resume-state buffer, DreamerV3 replay) -> bl_runs/qcheck/. Review: no blocker; 8 should-fix applied (pipefail /
+header check so failed checks retry, empty bins, per-seed training log, atomic state file, Q alert not on DreamerV3,
+NaN scan over all new rows, WSRL online-step count, memory of the buffer read). No change to RLPD's data/observations.
+First measurements (before 1x): RLPD s0 @184,320: no state > 133 in any bin; Q(s,pi) p50 per bin -105 / -98 / -44 / 7 /
+23 / 7 vs MC p50 -56 / -55 / -52 / -43 / -40 / -37 (starts >= -28 mm already above the data's return). WSRL s0
+@92,160: no state > 133; Q(s,pi) p50 -22..-33 in all bins. DreamerV3 s0 replay (490,832 online rows; the 154,880 prefill
+rows removed exactly): |z| > 10 in 0.026 % of entries, max 20.4 (rotation dims f18[9:12]); pool itself max 9.7. RLPD /
+WSRL |z| from their 1x resume-state buffers (automatic at 1x). Report only; clipping needs the user's yes.
+### 11.5 BC early-checkpoint diagnostic (35.6)
+bl_runs/diag/bc_early_s0: identical BC config (run_bc.sh), 20,000 updates, checkpoints every 1,000 (no NaN). The fixed
+BC s0 main run finished 1M updates with no NaN (rc 0). Dev evaluation (dev + dev_inj, seed 20261208, default flags,
+deterministic) of early 1k..20k and main 10k / 50k / 100k / 500k / 1M on Trillium (alliance/eval_dev.sbatch, now also
+reads controllers from a list file; jobs 1549197 early, 1549198 main, queued) so the container runs are not slowed.
+The BC checkpoint rule for the table stays the user's decision.
