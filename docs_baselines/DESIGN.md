@@ -519,3 +519,12 @@ The BC checkpoint rule for the table stays the user's decision.
      friction, and since the next command starts from the sagged hand, the sag ratchets and is never undone.
    - Drift grows steadily over the trajectory: mean z -0.8 / -2.7 / -5.9 / -7.6 mm at t = 10 / 30 / 60 / 119.
    The pool is not changed (DreamIn's data; same pool for every method).
+
+## 14. HANDOFF 38 (2026-12-13, user decision "Finish evals, back up, stop"): container wind-down
+
+| Time (Toronto) | Decision / event | Who | Ref |
+|---|---|---|---|
+| 13-12 ~13:35 | Training stopped (SIGTERM to our process groups only: DV3 s0, RLPD s0, WSRL s0 + their env servers and wandb-core; hourly health loop stopped). Final steps: DV3 s0 2,326,176 counted (2,319,360 real, 5.59x), RLPD s0 835,200 (2.01x), WSRL s0 1,009,920 (2.44x). All evaluated snapshots existed before the stop (DV3 k1-k5 milestones = exactly k x 414,720 real steps by realsteps.pkl; RLPD/WSRL checkpoint_414720 / _829440) | agent | HANDOFF 38.1 |
+| 13-12 ~13:40 | evalq38's shell stopped (its running DV3 k3-k5 + WSRL k2 main eval continued to the end); RLPD k2 main started in parallel (evalq40, 4 workers); stress conditions for k3-k5 / k2 skipped (HANDOFF 38: main suite only). RLPD k2 Q-by-depth and |z| checks run once (health_once38.sh = health_loop.sh with one pass) | agent | HANDOFF 38.2 |
+| 13-12 ~15:45 | All main evals done (0 exceptions). results_long_v38.csv (112 rows) built with rebuild_rows38.sh. DreamerV3 deterministic rows labelled SUPPLEMENTARY (method dreamerv3_det) | agent | HANDOFF 38.2, 37.1 |
+| 13-12 ~13:44-16:00 | Backup to rs2 /mnt/storage3/qingxin/dreamin_v2_container_backup_2026-12-13 (pull over ssh, 3.3 MB/s): bl_runs without dv3_s0/replay (1.9 GB) and the RLPD/WSRL resume states (~0.36 GB); top-level JOBS.md + dreamin_reference*.csv; bi2_v31 code (no git on the container; the history is the git bundle of the rs2 repo); DreamIn v2 (/root/autodl-tmp/blind_insertion_v2, all weights). Every file verified by size + sha256 against the container (MANIFEST_*, VERIFY_*). Then the container is powered off with /usr/bin/shutdown (not released) | agent | HANDOFF 38.3-38.4 |
