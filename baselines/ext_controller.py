@@ -7,7 +7,8 @@ training env does (O23Tracker: cov5 of x+eps relative to its first value), and s
 last 8 o23 frames ('stack8', frames before t=0 repeat o23_0) to the policy process. ext["obs_norm"] is "raw" or the
 sha256 of the standardisation constants (HANDOFF 31 P1); standardised descriptors carry obs_mode "o23_std" /
 "stack8_std" (HANDOFF 34 A, so pre-P1 code refuses them) and their frames are standardised per frame. The returned normalized
-action is clipped to [-1, 1] (as the training env does) and scaled by ACT_SCALE to mm.
+action must be finite (else ExternalPolicyError, HANDOFF 35.2), is clipped to [-1, 1] (as the training env does) and
+scaled by ACT_SCALE to mm.
 """
 from __future__ import annotations
 
@@ -197,7 +198,10 @@ class ExternalController:
             from baselines.obs_norm import normalize_stack8
 
             x = normalize_stack8(x, self.obs_norm)
-        a = np.clip(np.asarray(self._call("act", x.tobytes())[1], dtype=np.float64), -1.0, 1.0)
+        a = np.asarray(self._call("act", x.tobytes())[1], dtype=np.float64)
+        if a.shape != (6,) or not np.all(np.isfinite(a)):  # HANDOFF 35.2: never clip NaN/inf into the IK
+            raise ExternalPolicyError(f"policy {self.module} returned a non-finite or malformed action {a!r} at t={self._t}")
+        a = np.clip(a, -1.0, 1.0)
         a_mm = torch.from_numpy((a * ACT_SCALE.astype(np.float64))[None, :])
         return a_mm, None
 

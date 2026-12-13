@@ -167,8 +167,10 @@ command-line arguments. The final evaluation of all methods (DreamIn included) r
 per-episode equivalence check between stacks must pass first.
 
 ## 6. Open items
-* The paper's "545,280 steps" = 414,720 + 130,560 offline; the pool really holds 153,600 offline transitions
-  (1280 x 120). Not yet resolved.
+* RESOLVED (HANDOFF 35.6): the paper and the true count are 568,320 real sim steps = 414,720 online + 153,600
+  offline pool transitions (1,280 x 120); the earlier "545,280" here was wrong. Note: RLPD's D4RL-style loader
+  (gym_blind_env.pool_d4rl_dict(drop_timeouts=True), ext/rlpd/rlpd/data/pool_dataset.py:16) drops the final
+  (time-limit) transition of each of the 1,280 pool trajectories, so RLPD trains on 152,320 of the 153,600.
 
 ## 7. Decision log (newest last; Toronto time)
 | when | decision | by | reason |
@@ -396,3 +398,14 @@ safeguard.
   logged - 1,280).
 * speed_tdmpc2.sbatch: its comment said 9000 steps; it runs steps=8639 (8,640 env steps, milestone every 2,880); comment corrected (the queued job keeps its submitted copy; no effect).
 | 12-12 ~19:30 Toronto | DreamerV3 s0 (container, 8 envs, HANDOFF 32 relaunch) reached 1x (milestone_416448 counted). Locked 1x eval started at once on the container (agent_work/evalk.sh: main + c025 + c015 + jitter, seed 20261208, 4 workers alongside training as before; code bi2_v31; descriptor obs_mode o23_std; out bl_runs/evals31/k1_dv3). This is the main-table checkpoint (last checkpoint of budget 1x, HANDOFF 33). RLPD / WSRL s0 1x evaluations follow when they reach 414,720 | agent | HANDOFF 26/33 |
+
+## 11. HANDOFF 35 (2026-12-12 ~20:00 Toronto, outside audit): fixes and measurements
+### 11.x Paper wording (record for the paper's baseline section)
+* "All methods receive the same observations at deployment (o23 per control step: f18 + cov5; standardised with the
+  same pool constants for every baseline)." At TRAINING time DreamIn additionally has a 32-D privileged critic input,
+  full-episode GRU memory and the failure-weighted episode curriculum; the baselines use their official
+  architectures/memory (stack8 frames for RLPD / WSRL / BC / TD-MPC2, the RSSM for DreamerV3). Say this explicitly.
+* DreamerV3: the container copy of seed 0 uses 8 parallel envs, the cluster copies 16 (same counted-step schedule;
+  final copy per seed by the HANDOFF 20 time rule, recorded in the table).
+* Budget accounting: 1x = 414,720 online real sim steps; with the 153,600-transition offline pool, 568,320 in total
+  for every method that uses the pool (RLPD's loader uses 152,320 of them, see section 6).
