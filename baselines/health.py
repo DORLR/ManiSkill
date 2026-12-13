@@ -7,7 +7,7 @@ training/critic/predicted_qs; DreamerV3 train/val, its own discount), critic/val
 norm (WSRL's logged value is the actor+temperature update's; RLPD logs none), strict success of the last 50 training
 episodes (sim server log of the run's training env), and NaN/inf in ANY numeric value logged since the previous summary.
 Alerts: NaN/inf; Q mean > 133 for RLPD / WSRL (the reward's ceiling at gamma 0.99; not applied to DreamerV3, whose
-discount differs); steps/s down > 30 % vs the previous summary; disk > 85 %.
+discount differs); steps/s down > 30 % vs the previous summary (not for a run within 10,000 steps of its final step); disk > 85 %.
 """
 import glob, json, math, os, shutil, sys, time
 
@@ -122,7 +122,8 @@ def main():
             alerts.append(f"{stamp} {name} NaN/inf in {nan}")
         if q and kind in ("rlpd", "wsrl") and isinstance(vals.get(q), float) and vals[q] > Q_CEIL:
             alerts.append(f"{stamp} {name} online Q mean {vals[q]:.1f} > {Q_CEIL}")
-        if sps is not None and prev and prev.get("sps") and sps < 0.7 * prev["sps"]:
+        final = {"bc": 1000000, "rlpd": 10 * 414720, "wsrl": 10 * 414720, "dv3": 10 * 416448}[kind]
+        if sps is not None and prev and prev.get("sps") and sps < 0.7 * prev["sps"] and not (step is not None and step >= final - 10000):  # last logged step can stop short of the end
             alerts.append(f"{stamp} {name} steps/s {sps:.2f} down > 30 % vs previous {prev['sps']:.2f}")
     lines.append(f"{stamp} disk {disk:.1f}%")
     if disk > 85:
