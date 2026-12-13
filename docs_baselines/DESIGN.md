@@ -459,3 +459,63 @@ The BC checkpoint rule for the table stays the user's decision.
 | 13-12 ~03:30 Toronto | WSRL s0 1x locked eval DONE (0 exceptions): stress macro c025 0.0 / 0.0 / 0.0; c015 0.0 / 0.0 / 0.0; jitter 1.4 / 0.4 %. Rows appended. RLPD s0 1x locked eval started automatically by evalq36 (descriptor written; evals31/k1_rlpd) | agent | HANDOFF 26 |
 | 13-12 ~04:00 Toronto | BC s0, s1, s2 (HANDOFF 34 fixed code) all finished 1M updates, rc 0, no NaN. Queued evalq37.sh: after evalq36 ends, one locked eval of the three final checkpoints (HANDOFF 33 last-checkpoint rule; the table's BC checkpoint stays the user's decision per 35.6, the dev curve from Trillium will inform it) | agent | HANDOFF 33/34/35 |
 | 13-12 ~05:00 Toronto | 1x locked evals of the container s0 runs DONE (DreamerV3, WSRL, RLPD; 0 exceptions; 36 rows in results_long.csv). RLPD s0 1x macro %: main 22.5 / 12.1 / 15.3 / 12.3; c025 10.0 / 5.8 / 5.6; c015 2.2 / 2.9 / 0.0; jitter 19.6 / 13.1. Queue continues: DreamerV3 s0 2x eval (evalq36), then BC s0-s2 final (evalq37). No WSRL s1 container copy exists under the HANDOFF 31/32 relaunch (s1/s2 of every method are in the cluster chains, still PENDING) | agent | HANDOFF 26 |
+| 13-12 ~06:00 Toronto | DreamerV3 s0 2x main suites (0 exceptions): macro 31.7 / 17.4 / 15.3 / 9.8 %, i.e. lower than at 1x (60.6 / 39.2 / 56.9 / 17.4). Training strict success of the last 50 episodes also fell (0.42 at ~505k counted, 0.22 at ~611k). Reported as measured; under HANDOFF 33 the main table uses the last checkpoint of each budget, so no checkpoint picking. Stress conditions running | agent | HANDOFF 33 |
+| 13-12 ~07:30 Toronto | DreamerV3 s0 2x locked eval DONE (0 exceptions): c025 9.2 / 4.9 / 0.0; c015 0.0 / 0.0 / 0.0; jitter 24.3 / 11.4 % (all below 1x). evalq36 finished; evalq37 (BC s0-s2 final, 3 controllers) started automatically, descriptors written | agent | HANDOFF 26/33 |
+| 13-12 ~08:35 Toronto | BC s0/s1/s2 final (1M updates) main suites (0 exceptions), macro %: s0 10.8 / 3.5 / 4.2 / 0.4; s1 16.8 / 3.2 / 0.0 / 2.5; s2 14.4 / 4.3 / 2.8 / 3.6; 3-seed mean 14.0 / 3.7 / 2.3 / 2.2. Rows: budget_k and real_sim_steps empty (offline, no env steps; same as straight_push). Stress conditions running. Trillium BC dev jobs still PENDING (no start estimate) | agent | HANDOFF 33/35 |
+| 13-12 ~10:40 Toronto | BC s0-s2 final locked eval DONE (0 exceptions); stress macro % s0/s1/s2: c025 test 3.9/9.3/8.2, test_inj 1.0/1.8/2.4, unseen_f 0/0/0; c015 test 1.7/6.0/2.2, test_inj 0.6/1.8/1.0, unseen_f 0/0/0; jitter test 13.3/18.5/16.4, test_inj 2.5/4.4/3.3. 84 rows in results_long.csv. HANDOFF 35.6 BC dev diagnostic moved to the container (bcdev35.sh: same 25 checkpoints, dev + dev_inj, seed 20261208, 4 workers nice 19, alongside training as every eval so far, training steps/s unchanged by earlier evals) because the Trillium jobs 1549197/8 stayed PENDING > 14 h with no start estimate; those two jobs cancelled (ours) to avoid duplicate output | agent | HANDOFF 35.6 |
+| 13-12 ~11:20 Toronto | BC dev diagnostic run 1 failed at start-up: 25 controllers x 4 workers = 100 JAX policy processes hit the container's thread limit (LLVM "pthread_create failed", rc=1, no output; log kept as diag/bc35_dev/dev_failed_run1.log). Relaunched in 5 batches of 5 controllers (dev_b1..b5.json; same checkpoints, suites, seed); descriptors reused. Batch 1 running: 20 policy processes, 0 errors | agent | HANDOFF 35.6 |
+
+## 12. HANDOFF 36 (2026-12-13): evaluation priority, force / fail-reason columns, traced failure diagnostic
+
+- Rows: eval_to_rows.py adds force_p50_n / force_p90_n / force_max_n (recomputed from the per-episode rolls and checked
+  against the evaluator's force_n) and fail_reasons (recounted exactly as the evaluator's summarize()). Rebuilt with
+  baselines/rebuild_rows36.sh into new files (results_long_v36.csv, dreamin_reference_v36.csv); old files untouched.
+- Eval queue (agent_work/evalq38.sh on the container): DV3 s0 k3/k4/k5 and WSRL s0 k2 main suite, then RLPD s0 k2 when its
+  checkpoint exists, then stress; after the BC dev diagnostic (bcdev35.sh).
+- Traced failure diagnostic (baselines/trace36.py + trace36_report.py; agent_work/trace36_run.sh): the locked evaluator
+  with _run_blind_rollout copied and a per-step trace added (x, action, executed command, force, depth left, lateral,
+  tilt). 20 evenly spaced test episodes per controller (--limit 20), seed 20261208, same flags as the locked main run.
+  Check: on all 160 traced records strict and fail reason equal the locked files except one DV3 k2 episode
+  (test_B_g15_e04: locked never_entered, traced ok); the other fields differ at the solver-noise level (repeat runs of the
+  simulator are not bit-identical: straight push differs in 15/20 max-force values by <= 7.5 N with 0 strict flips;
+  DV3 k1 one episode max force 2,154 N apart - the contact-force peak is a single-step spike). Output bl_runs/diag/trace36
+  (report.txt, report_episodes.csv, deep.txt).
+
+## 13. HANDOFF 37 (2026-12-13, third independent review): items that need no recipe change
+
+1. DreamerV3 deterministic row (SUPPLEMENTARY, labelled as such): the HANDOFF 31 `.pred()` mode (policy_dv3.py
+   args["deterministic"]=true, tanh(mean)) for DV3 s0 k1 and k2, main suite, out bl_runs/evals31/det_dv3_k12
+   (agent_work/evalq39.sh). The main-table DreamerV3 rows stay the official sampled-action evaluation.
+2. Primary CI is now macro_ci95_cluster (bootstrap of the MACRO: seed 20261208, 2000 draws, percentile, grasp clusters
+   resampled within each port, then the equal-weight mean; on unseen suites each shape is one cluster and the interval
+   equals the evaluator's, asserted). The evaluator's cluster CI of the pooled rate is kept as micro_ci95_cluster.
+   With 2-4 grasp clusters per port the test / test_inj macro CI is narrow; say so in the caption.
+3. New per-row diagnostic columns (report only): succ_err_lt1 ... succ_err_4_5 (camera lateral-error bins, checked
+   against the evaluator's by_err_bin), err_bin_n, tilt_end_med_all / tilt_end_med_succ, force p50/p90/max,
+   fail_reasons. Files: results_long_v37.csv, dreamin_reference_v37.csv (35/36 files untouched).
+4. DreamerV3 training success is reported per quarter-budget window of real steps (baselines/dv3_train_success.py over
+   the 8 env*/sim_server.log), not as "last 50 episodes". Output bl_runs/diag/dv3_train_success_quarters.txt.
+5. Paper notes (disclose):
+   a. DreamIn's world model is trained on simulator ground truth (19-D input: true pose x, face_rel, u_now, cond incl. the
+      port one-hot; cont_wm.py header) and its critic on the 32-D privileged state (pack_priv_32). The baselines learn
+      from the 23-D observation only. This is part of DreamIn's method (training-time privileged information in
+      simulation) and is stated as such.
+   b. DreamIn's reported ckpt_r17 learned from the pool + 391,680 online steps (round 17's data only reaches wm_r18) and
+      its online bank is capped at 220,000 transitions; it is charged the full 414,720. Both act against DreamIn.
+   c. The offline pool (DreamIn's scripted collector, data_v2/v2_train_states.npz, used by every offline-data baseline)
+      drifts to -z in the true port frame (+z = gravity-up projected, wm/sim/geometry.py port_axes): mean end lateral
+      (y, z) = (-1.68, -7.63) mm from starts (0.02, -0.08); 1,119 of 1,280 trajectories end with z < 0; 55 % of rows
+      have z < -3 mm. RLPD's failures park near the pool's end region. Cause: see item 6.
+   d. The "evaluate the last checkpoint of each budget k" rule is HANDOFF 33 (not DESIGN.md); DESIGN rows cite HANDOFF 33.
+6. Read-only pool drift diagnostic (baselines/pool_drift37.py, output bl_runs/diag/pool_drift37.txt). Finding: the
+   drift is gravity sag that the collector's command scheme never corrects, not a sign or frame bug. Evidence:
+   - The commanded lateral lead points UP the whole time (mean cmd - hand z = +0.53 mm per step) while the hand moves
+     DOWN (mean realised dz = -0.063 mm per step); every port drifts alike (end z -7.3 to -8.8 mm).
+   - 97 % of the total z drift happens in steps where the plug is blocked axially (commanded forward, moved < 0.15 mm):
+     67 % in blocked steps where the u_cap lead limit binds, 30 % in blocked steps below the cap. Moving steps: ~0.
+   - Mechanism in v2_collect_offline_wm.py: each step the command is rebuilt from the measured hand pose
+     (cmd_exec = x + lead, lead scaled to |lead| <= u_cap in 6-D). Under a sustained axial push the axial lead takes
+     ~half of the capped norm, the remaining lateral lead cannot hold the hand against gravity plus the contact
+     friction, and since the next command starts from the sagged hand, the sag ratchets and is never undone.
+   - Drift grows steadily over the trajectory: mean z -0.8 / -2.7 / -5.9 / -7.6 mm at t = 10 / 30 / 60 / 119.
+   The pool is not changed (DreamIn's data; same pool for every method).

@@ -2,7 +2,7 @@
 # HANDOFF 35.1: rebuild DreamIn's reference rows with the paper's primary metric (new file; the old one is kept).
 set -eu
 OUT=${1:-/root/autodl-tmp/dreamin_reference_v35.csv}
-R=/root/autodl-tmp/blind_insertion_v2/results_v2_cadfree; P=/root/miniconda3/envs/wmins/bin/python; E="$P /root/autodl-tmp/bi2_v31/baselines/eval_to_rows.py $OUT"
+R=/root/autodl-tmp/blind_insertion_v2/results_v2_cadfree; P=/root/miniconda3/envs/wmins/bin/python; E="$P ${ETR:-/root/autodl-tmp/bi2_v31/baselines/eval_to_rows.py} $OUT"
 ON=414720
 D=""; for s in 0 1 2; do D="$D --map cont_mse_s$s=dreamin_cont,$s,1,$ON,runs_v2_cadfree/cont_mse_s$s/ckpt_r17.pt --map cat_ar_s$s=dreamin_cat,$s,1,$ON,runs_v2_cadfree/cat_ar_mp03_s$s/ckpt_r17.pt"; done
 D="$D --map straight_push=straight_push,,,,straight_push"

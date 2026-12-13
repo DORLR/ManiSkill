@@ -1,10 +1,19 @@
-"""Turn locked-evaluator JSON files into rows of results_long.csv / dreamin_reference.csv (results_for_paper/README.md).
+"""HANDOFF 37 format (supersedes the 35/36 column set; older CSVs keep their own header and are never appended to):
+  PRIMARY CI = macro_ci95_cluster: percentile bootstrap of the MACRO (seed 20261208, 2000 draws, same procedure as the
+  evaluator's _cluster_bootstrap_ci) resampling grasp clusters within each port, then the equal-weight mean over ports;
+  on unseen suites every shape is one group and one cluster, so shapes are resampled (= the evaluator's cluster CI,
+  macro = pooled there, asserted). With 2-4 grasp clusters per port the test / test_inj interval is narrow.
+  micro_ci95_cluster = the evaluator's cluster CI of the pooled (micro) rate, kept and named as such.
+  Per-row diagnostics (report only): success rate by camera lateral-error bin (<1, 1-2, 2-3, 3-4, 4-5 mm; err_bin_n
+  holds n per bin incl. >=5 mm and no-estimate), median end tilt (all rolled episodes / successes), contact force
+  p50 / p90 / max, fail_reasons.
+Turn locked-evaluator JSON files into rows of results_long.csv / dreamin_reference.csv (results_for_paper/README.md).
 
   python eval_to_rows.py OUT.csv FILE.json --machine M --condition main|c025|c015|jitter \
       --map 'ctrl_name=method,seed,budget_k,real_sim_steps,snapshot_path' ... [--allow-exceptions]
 
-HANDOFF 35.2. Primary metric = the paper's: macro_success = the evaluator's macro_by_group (each port's rate first,
-equal weight; on unseen_f / unseen_g each shape is one group, equal weight). Primary CI (ci95_cluster_lo/hi) = the
+HANDOFF 35.2 (history; the CI columns were renamed and replaced by HANDOFF 37 above). Primary metric = the paper's: macro_success = the evaluator's macro_by_group (each port's rate first,
+equal weight; on unseen_f / unseen_g each shape is one group, equal weight). Primary CI in the 35/36 format (ci95_cluster_lo/hi; now micro_ci95_cluster_lo/hi) = the
 evaluator's clustered bootstrap CI (micro_ci95_cluster: grasp clusters on dev/test, shape clusters on unseen, resampled
 without regard to port), as the user specified. Note: it is computed for the pooled rate; on unseen suites (equal group
 sizes) pooled = macro, on test / test_inj (ports of 45/60/45/30 episodes) the two differ slightly.
@@ -33,15 +42,18 @@ SUITES = {"main": ["test", "test_inj", "unseen_f", "unseen_g"], "c025": ["test",
 SETTINGS = ["protocol", "seed", "steps", "u_cap_mm", "limit", "inject_radius_mm", "rot_lever_mm", "clearance_mm",
             "grasp_pitch_jitter_deg", "grasp_pos_jitter_mm", "hover", "act_scale", "box", "diag_only"]
 FIELDS = ["method", "seed", "budget_k", "real_sim_steps", "condition", "suite", "n_episodes",
-          "macro_success", "ci95_cluster_lo", "ci95_cluster_hi", "macro_ci95_withinport_lo", "macro_ci95_withinport_hi", "by_group",
-          "micro_success", "micro_ci95_wilson_lo", "micro_ci95_wilson_hi",
+          "macro_success", "macro_ci95_cluster_lo", "macro_ci95_cluster_hi", "by_group",
+          "micro_success", "micro_ci95_cluster_lo", "micro_ci95_cluster_hi", "micro_ci95_wilson_lo", "micro_ci95_wilson_hi",
+          "succ_err_lt1", "succ_err_1_2", "succ_err_2_3", "succ_err_3_4", "succ_err_4_5", "err_bin_n",
+          "tilt_end_med_all", "tilt_end_med_succ", "force_p50_n", "force_p90_n", "force_max_n", "fail_reasons",
           "n_exceptions", "eval_machine", "snapshot_path", "eval_file"]
+ERR_BINS = [("<1mm", 0.0, 1.0), ("1-2mm", 1.0, 2.0), ("2-3mm", 2.0, 3.0), ("3-4mm", 3.0, 4.0), ("4-5mm", 4.0, 5.0)]
 KEY = ["method", "seed", "budget_k", "condition", "suite", "snapshot_path"]
 UKEY = ["method", "seed", "budget_k", "condition", "suite"]
 
 
 def macro_cluster_ci(eps, ctrl, seed=20261208, n_boot=2000):
-    """Within-port clustered percentile bootstrap 95 % CI of the macro (secondary; see module docstring)."""
+    """PRIMARY CI (HANDOFF 37): clustered percentile bootstrap 95 % CI of the macro (see module docstring)."""
     by = {}
     for e in eps:
         g, c = str(e["group"]), str(e.get("cluster_id", e["group"]))
@@ -49,8 +61,10 @@ def macro_cluster_ci(eps, ctrl, seed=20261208, n_boot=2000):
         by[g][c] = (s + int(bool(e["roll"].get(ctrl, {}).get("strict", False))), n + 1)  # as the evaluator
     groups = sorted(by)
     rng = np.random.default_rng(int(seed))
-    if all(len(by[g]) == 1 for g in groups):  # unseen suites: each group (shape) is one cluster -> not defined here
-        return None
+    if all(len(by[g]) == 1 for g in groups):  # unseen suites: each group (shape) is one cluster -> resample shapes
+        rate = np.array([by[g][next(iter(by[g]))][0] / by[g][next(iter(by[g]))][1] for g in groups])
+        idx = rng.integers(0, len(groups), size=(n_boot, len(groups)))
+        boot = rate[idx].mean(1)
     else:
         boot = np.zeros(n_boot)
         for g in groups:
@@ -60,6 +74,50 @@ def macro_cluster_ci(eps, ctrl, seed=20261208, n_boot=2000):
             boot += s[idx].sum(1) / n[idx].sum(1)
         boot /= len(groups)
     return [round(float(np.percentile(boot, 2.5)), 4), round(float(np.percentile(boot, 97.5)), 4)]
+
+
+def err_bins_and_tilt(c, eps, ctrl):
+    """HANDOFF 37.3 (report only): success by camera lateral-error bin (as the evaluator's by_err_bin, checked against it)
+    and median end tilt over rolled episodes / successes."""
+    rates, ns = [], {}
+    for b, lo, hi in ERR_BINS + [(">=5mm(beyond_train)", 5.0, float("inf"))]:
+        sub = [bool(e["roll"].get(ctrl, {}).get("strict", False)) for e in eps if e["err"] is not None and lo <= e["err"]["lat_err_mm"] < hi]
+        ns[b] = len(sub)
+        r = round(float(np.mean(sub)), 4) if sub else None
+        ref = c.get("by_err_bin", {}).get(b)
+        if ref is not None:
+            assert ref["n"] == len(sub) and ref["rate"] == r, f"{ctrl}: err bin {b} {ref} != ({len(sub)}, {r})"
+        if hi <= 5.0:
+            rates.append(r)
+    ns["no_estimate"] = sum(1 for e in eps if e["err"] is None)
+    ang = [(e["roll"][ctrl]["ang_end_deg"], e["roll"][ctrl]["strict"]) for e in eps if ctrl in e["roll"]]
+    med = lambda v: round(float(np.median(v)), 3) if v else None
+    return rates, json.dumps(ns, separators=(",", ":")), med([x for x, _ in ang]), med([x for x, ok in ang if ok])
+
+
+def force_and_fails(c, eps, ctrl):
+    """HANDOFF 36.2 (report only): per-episode max contact force over the suite (p50 / p90 / max, N; episodes the
+    controller rolled out) and the failure-reason counts, recomputed exactly as the evaluator's summarize() does
+    (reason = the roll's reason, or the episode's own reason when it has no roll, e.g. an evaluator exception) and
+    required to equal the evaluator's force_n / fail_reasons when the file has them."""
+    r = [e["roll"][ctrl] for e in eps if ctrl in e["roll"]]
+    f = np.array([x["max_force_n"] for x in r], float)
+    calc = [round(float(np.percentile(f, q)), 2) for q in (50, 90)] + [round(float(f.max()), 2)] if len(f) else [None] * 3
+    fails = {}
+    for e in eps:
+        if not bool(e["roll"].get(ctrl, {}).get("strict", False)):
+            k = e["roll"][ctrl]["reason"] if ctrl in e["roll"] else e["reason"]
+            fails[k] = fails.get(k, 0) + 1
+    assert sum(fails.values()) == c["total"] - c["strict"], f"{ctrl}: fail counts {fails} vs total-strict"
+    fn = c.get("force_n")
+    if fn is not None:
+        assert fn.get("n", len(f)) == len(f), f"{ctrl}: force_n n {fn.get('n')} != {len(f)} rolled episodes"
+        got = [fn.get("p50"), fn.get("p90"), fn.get("max")]
+        assert all((g is None) == (v is None) and (g is None or abs(g - v) <= 0.02) for g, v in zip(got, calc)), \
+            f"{ctrl}: force summary {got} != episodes {calc}"
+    if c.get("fail_reasons") is not None:
+        assert {k: v for k, v in c["fail_reasons"].items() if v} == fails, f"{ctrl}: fail_reasons {c['fail_reasons']} != {fails}"
+    return calc, json.dumps(fails, sort_keys=True, separators=(",", ":"))
 
 
 def main():
@@ -100,16 +158,23 @@ def main():
             assert c["total"] == len(s["episodes"])
             mci = macro_cluster_ci(s["episodes"], name)
             ccl = c["micro_ci95_cluster"] or [None, None]
-            if ccl[0] is not None and not (ccl[0] <= c["macro_by_group"] <= ccl[1]):
-                print(f"WARNING {name} {suite}: macro {c['macro_by_group']} outside the cluster CI {ccl} of the pooled rate")
+            if suite.startswith("unseen"):  # one cluster per shape, equal shape sizes: macro CI == the evaluator's
+                assert max(abs(u - v) for u, v in zip(mci, ccl)) <= 1e-4 and abs(c["macro_by_group"] - c["micro"]) < 1e-3, f"{name} {suite}: {mci} vs {ccl}"
+            if not (mci[0] <= c["macro_by_group"] <= mci[1]):
+                print(f"WARNING {name} {suite}: macro {c['macro_by_group']} outside its cluster CI {mci}")
+            eb, ebn, t_all, t_ok = err_bins_and_tilt(c, s["episodes"], name)
+            fz, fr = force_and_fails(c, s["episodes"], name)
             rows.append(dict(method=method, seed=seed, budget_k=k, real_sim_steps=steps, condition=a.condition, suite=suite,
                              n_episodes=c["total"], macro_success=c["macro_by_group"],
-                             ci95_cluster_lo=ccl[0], ci95_cluster_hi=ccl[1],
-                             macro_ci95_withinport_lo=mci[0] if mci else None, macro_ci95_withinport_hi=mci[1] if mci else None,
+                             macro_ci95_cluster_lo=mci[0], macro_ci95_cluster_hi=mci[1],
+                             micro_ci95_cluster_lo=ccl[0], micro_ci95_cluster_hi=ccl[1],
+                             succ_err_lt1=eb[0], succ_err_1_2=eb[1], succ_err_2_3=eb[2], succ_err_3_4=eb[3], succ_err_4_5=eb[4],
+                             err_bin_n=ebn, tilt_end_med_all=t_all, tilt_end_med_succ=t_ok,
                              by_group=json.dumps(c["by_group"], sort_keys=True, separators=(",", ":")),
                              micro_success=round(c["strict"] / c["total"], 4),
                              micro_ci95_wilson_lo=c["micro_ci95_wilson"][0], micro_ci95_wilson_hi=c["micro_ci95_wilson"][1],
-                             n_exceptions=n_exc, eval_machine=a.machine, snapshot_path=snap, eval_file=os.path.basename(a.file)))
+                             n_exceptions=n_exc, force_p50_n=fz[0], force_p90_n=fz[1], force_max_n=fz[2], fail_reasons=fr,
+                             eval_machine=a.machine, snapshot_path=snap, eval_file=os.path.basename(a.file)))
 
     old = []
     if os.path.exists(a.out) and os.path.getsize(a.out) > 0:
