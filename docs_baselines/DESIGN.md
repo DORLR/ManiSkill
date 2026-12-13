@@ -395,3 +395,4 @@ safeguard.
 * TD-MPC2's logged episode counter includes the 1,280 pool episodes loaded into its buffer at start (online episodes =
   logged - 1,280).
 * speed_tdmpc2.sbatch: its comment said 9000 steps; it runs steps=8639 (8,640 env steps, milestone every 2,880); comment corrected (the queued job keeps its submitted copy; no effect).
+| 12-12 ~19:30 Toronto | DreamerV3 s0 (container, 8 envs, HANDOFF 32 relaunch) reached 1x (milestone_416448 counted). Locked 1x eval started at once on the container (agent_work/evalk.sh: main + c025 + c015 + jitter, seed 20261208, 4 workers alongside training as before; code bi2_v31; descriptor obs_mode o23_std; out bl_runs/evals31/k1_dv3). This is the main-table checkpoint (last checkpoint of budget 1x, HANDOFF 33). RLPD / WSRL s0 1x evaluations follow when they reach 414,720 | agent | HANDOFF 26/33 |
