@@ -528,3 +528,13 @@ The BC checkpoint rule for the table stays the user's decision.
 | 13-12 ~13:40 | evalq38's shell stopped (its running DV3 k3-k5 + WSRL k2 main eval continued to the end); RLPD k2 main started in parallel (evalq40, 4 workers); stress conditions for k3-k5 / k2 skipped (HANDOFF 38: main suite only). RLPD k2 Q-by-depth and |z| checks run once (health_once38.sh = health_loop.sh with one pass) | agent | HANDOFF 38.2 |
 | 13-12 ~15:45 | All main evals done (0 exceptions). results_long_v38.csv (112 rows) built with rebuild_rows38.sh. DreamerV3 deterministic rows labelled SUPPLEMENTARY (method dreamerv3_det) | agent | HANDOFF 38.2, 37.1 |
 | 13-12 ~13:44-16:00 | Backup to rs2 /mnt/storage3/qingxin/dreamin_v2_container_backup_2026-12-13 (pull over ssh, 3.3 MB/s): bl_runs without dv3_s0/replay (1.9 GB) and the RLPD/WSRL resume states (~0.36 GB); top-level JOBS.md + dreamin_reference*.csv; bi2_v31 code (no git on the container; the history is the git bundle of the rs2 repo); DreamIn v2 (/root/autodl-tmp/blind_insertion_v2, all weights). Every file verified by size + sha256 against the container (MANIFEST_*, VERIFY_*). Then the container is powered off with /usr/bin/shutdown (not released) | agent | HANDOFF 38.3-38.4 |
+
+## 15. HANDOFF 39 (2026-12-13 ~17:35 Toronto, user decision): cluster baseline jobs cancelled
+
+Using the existing logged-in connections only (no new Duo login). A job was cancelled only if (a) its name starts with
+bl_, (b) its batch script is /project/{def,rrg}-cglee/qingxin/bi2/baselines/alliance/*.sbatch (our submit scripts), and
+(c) its working directory is /scratch/qingxin/bl_runs/slurm. All were PENDING (none had started). Cancelled with scancel by
+explicit id: Trillium (rrg-cglee) 78 jobs, ids 1546217 1546344 (first/last; RLPD / WSRL / TD-MPC2 / DreamerV3 chains, s0-s2);
+Fir (def-cglee_gpu) 130 jobs, ids 10218852 10219016 (first/last; the same chains + the TD-MPC2 speed test bl_tdmpc2_speed). Full id lists
+and the before / after squeue output: docs_baselines/cancel39/. Kept untouched: Fir 10188136 and 10188137 (wm320v2,
+not ours for this task). After: Trillium queue empty; Fir queue holds only the two wm320v2 jobs. No cluster files deleted.
