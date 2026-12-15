@@ -1209,10 +1209,14 @@ class TransitionBank:
             w = torch.where(is_latest, w * float(recency_mult), w)
         self.prio_probs = w / w.sum().clamp(min=1e-12)
 
-    def sample(self, B: int, mode: str = "uniform"):
+    def round_indices(self, round_id: int) -> torch.Tensor:
+        """Indices of the active rows pushed with `round_id` (HANDOFF 15: the newest round's transitions)."""
+        return torch.nonzero(self.round_id[: self.size] == int(round_id), as_tuple=False).flatten()
+
+    def sample(self, B: int, mode: str = "uniform", newest_idx: torch.Tensor | None = None):
         if self.size <= 0 or B < 1:
             raise ValueError(f"TransitionBank.sample requires size>0 and B>=1, got size={self.size}, B={B}")
-        if mode not in ("uniform", "quad_balance", "face_strata", "epistemic"):
+        if mode not in ("uniform", "quad_balance", "face_strata", "epistemic", "newest_round"):
             raise ValueError(f"Unknown TransitionBank.sample mode: {mode!r}")
         if mode == "quad_balance" and len(self.quad_idx) == 4 and B >= 8:
             nq = B // 8  # 50% near-face balanced across 4 quadrants + 50% full uniform
@@ -1228,6 +1232,11 @@ class TransitionBank:
                 ci_r = self.face_strata_idx[int(torch.randint(0, nc, (), device=self.device).item())]
                 parts.append(ci_r[torch.randint(0, len(ci_r), (rem,), device=self.device)])
             idx = torch.cat(parts, dim=0)
+        elif mode == "newest_round":
+            # HANDOFF 15: uniform over the newest round's rows (`round_indices`); no fallback
+            if newest_idx is None or newest_idx.numel() == 0:
+                raise ValueError("TransitionBank.sample(mode='newest_round') needs a non-empty newest_idx")
+            idx = newest_idx[torch.randint(0, newest_idx.numel(), (B,), device=self.device)]
         elif mode == "epistemic" and self.prio_probs is not None:
             idx = torch.multinomial(self.prio_probs, num_samples=B, replacement=True)
         else:

@@ -130,6 +130,20 @@ class _StubWM(nn.Module):
             out.append(w)  # (B, 6) = W (HANDOFF 14.1: no peak output)
         return tuple(out)
 
+    def predict_force(self, hx, hxc, cmd, cond, pin):
+        """Ensemble-mean wrench (HANDOFF 15 residual log): the same W as `step` plus `mean_bias` on Fz (records nothing)."""
+        x = hx[:, -1]
+        xn = x.clone()
+        if self.mode == "hole":
+            aligned = (x[:, 1:3].abs() <= 0.5).all(dim=-1)
+            xn[:, 0] = torch.minimum(cmd[:, 0], torch.where(aligned, torch.zeros_like(pin), -pin))
+        w = torch.zeros((x.shape[0], 6))
+        w[:, 2] = -self.k * (cmd[:, 0] - xn[:, 0]).clamp(min=0.0)
+        if self.w_const is not None:
+            w = self.w_const.expand(x.shape[0], 6).clone()
+        w[:, 2] += float(getattr(self, "mean_bias", 0.0))
+        return w
+
 
 class _StubSampler:
     """Start x0_ax = -L + gap (gap per env, mm; negative = before the face), lateral y = lat; eps = 0."""
@@ -659,6 +673,35 @@ def test_force_telemetry_history_rmse_and_stop_agreement():
                                 CPU)
     assert np.allclose(out_b["wm_w_rmse_contact"], [0, 0, 0, 0.1, 0, 0], atol=1e-4)
     assert np.allclose(out_b["wm_w_bias_contact"], [0, 0, 0, 0.1, 0, 0], atol=1e-4)
+
+
+def test_force_telemetry_absf_residual_section15():
+    """HANDOFF 15 log: |F_true| - |F_hat| with the ensemble MEAN (`predict_force`) on contact steps (true |F| >= 1 N)
+    and on the step of a cell FORCE stop (last step, only for episodes with stop_force)."""
+    T = 12
+    x = np.zeros((T + 1, 6), np.float32)
+    x[:, 0] = -PIN
+    xc = x[:T].copy()
+    xc[:, 0] += np.linspace(0.0, 4.0, T, dtype=np.float32)
+    f = 4.0 * (xc[:, 0] - x[:T, 0])
+    w = np.zeros((T, 6), np.float32)
+    w[:, 2] = -f
+    base = {"x": x, "xc": xc, "w_true_next": w, "w_obs": np.zeros((T, 6), np.float32), "fail_force": True, "pin": PIN,
+            "bota_sigma": 0.0, "bota_offset": np.zeros(6, np.float32)}
+    tel = [{**base, "stop_force": True}, {**base, "stop_force": False}]   # the second: a torque stop, not counted
+    wm = _StubWM("stuck", k=4.0)
+    r0 = tcd.force_telemetry(wm, tel, 0.15, CPU)["wm_absf_resid_mean_member"]
+    c = f >= 1.0
+    assert r0["contact"]["n"] == 2 * int(c.sum()) and abs(r0["contact"]["mean"]) < 1e-5
+    assert r0["stop"]["n"] == 1 and abs(r0["stop"]["mean"]) < 1e-5
+    # mean-member Fz bias +0.5 N (Fz < 0 in contact -> |F_hat| = |F| - 0.5): residual +0.5 N on contact and stop
+    wm.mean_bias = 0.5
+    r1 = tcd.force_telemetry(wm, tel, 0.15, CPU)["wm_absf_resid_mean_member"]
+    assert abs(r1["stop"]["mean"] - 0.5) < 1e-4 and abs(r1["stop"]["median"] - 0.5) < 1e-4
+    assert abs(r1["contact"]["mean"] - 0.5) < 1e-4
+    # no force stop in the round: stop stats empty
+    r2 = tcd.force_telemetry(wm, [tel[1]], 0.15, CPU)["wm_absf_resid_mean_member"]
+    assert r2["stop"] == {"n": 0, "mean": None, "median": None}
 
 
 def test_stop_terminal_penalty_section14():

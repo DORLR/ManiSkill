@@ -28,6 +28,7 @@ for _p in (str(_R), str(_R / "dreamin")):
         sys.path.insert(0, _p)
 
 import numpy as np
+import pytest
 import torch
 
 from blindins.cat_wm import CatARWorldModelEnsemble, TransitionBank, build_symlog_bins, extract_1step_transitions
@@ -386,3 +387,60 @@ if __name__ == "__main__":
         fn()
         print(f"ok {fn.__name__}")
     print("ALL OK")
+
+
+def test_wm_online_batch_newest_round_section15():
+    """HANDOFF 15: online WM batch = 0.40 offline + 0.25 face_strata + 0.25 NEWEST-round uniform + rest online uniform;
+    `newest_round` sampling draws only rows of that round; a missing newest round is an error (no fallback)."""
+    import scripts.train_cam_dyna as tcd
+    n = 300
+    g = np.random.default_rng(0)
+    hx = g.normal(size=(n, 4, 6)).astype(np.float32); hxc = g.normal(size=(n, 3, 6)).astype(np.float32)
+    cmd = g.normal(size=(n, 6)).astype(np.float32); cond = g.normal(size=(n, WM_EXTRA_DIM)).astype(np.float32)
+    pin = np.full(n, 20.0, np.float32); dx = g.normal(size=(n, 6)).astype(np.float32)
+    f = g.normal(size=(n, WM_F_DIM)).astype(np.float32)
+    bank = TransitionBank(cap=1000, cond_dim=WM_EXTRA_DIM, device=DEV)
+    for r in (1, 2, 3):
+        sl = slice((r - 1) * 100, r * 100)
+        fr = f[sl].copy(); fr[:, 0] = float(r)          # tag rows by round in f[:, 0]
+        bank.push_np(hx[sl], hxc[sl], cmd[sl], cond[sl], pin[sl], dx[sl], fr, round_id=r)
+    idx = bank.round_indices(3)
+    assert idx.numel() == 100
+    out = bank.sample(512, mode="newest_round", newest_idx=idx)
+    assert torch.all(out[-1][:, 0] == 3.0)
+    with pytest.raises(ValueError):
+        bank.sample(8, mode="newest_round", newest_idx=bank.round_indices(9))
+
+    calls = []
+    orig = TransitionBank.sample
+
+    def spy(self, B, mode="uniform", newest_idx=None):
+        calls.append((self is bank, mode, int(B), None if newest_idx is None else int(newest_idx.numel())))
+        return orig(self, B, mode=mode, newest_idx=newest_idx)
+
+    class _WM(torch.nn.Module):
+        n_members = 2
+
+        def __init__(self):
+            super().__init__()
+            self.p = torch.nn.Parameter(torch.zeros(1))
+
+        def loss_member_batches(self, mb, **k):
+            assert len(mb) == 2 and all(b[0].shape[0] == 100 for b in mb)
+            return (self.p ** 2).sum(), {"ce": 0.0, "f_mse": 0.0}
+
+    base = TransitionBank(cap=200, cond_dim=WM_EXTRA_DIM, device=DEV)
+    base.push_np(hx[:100], hxc[:100], cmd[:100], cond[:100], pin[:100], dx[:100], f[:100], round_id=0)
+    TransitionBank.sample = spy
+    try:
+        info = tcd.train_wm_steps(_WM(), base, bank, n_steps=1, batch_size=100, lr=1e-3, weight_decay=0.0,
+                                  noise_pos=0.0, noise_rot=0.0, z_loss_coef=0.0, is_cat=False, newest_round=3)
+        with pytest.raises(ValueError):
+            tcd.train_wm_steps(_WM(), base, bank, n_steps=1, batch_size=100, lr=1e-3, weight_decay=0.0, noise_pos=0.0,
+                               noise_rot=0.0, z_loss_coef=0.0, is_cat=False, newest_round=None)
+    finally:
+        TransitionBank.sample = orig
+    assert [c[1] for c in calls[:8]] == ["quad_balance", "face_strata", "newest_round", "uniform"] * 2
+    assert [c[2] for c in calls[:4]] == [40, 25, 25, 10] and calls[2][3] == 100
+    assert not any(c[1] == "epistemic" for c in calls)
+    assert info["newest_rows"] == 100 and info["online_rows"] == 300 and info["newest_round"] == 3

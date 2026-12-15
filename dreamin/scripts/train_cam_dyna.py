@@ -128,7 +128,9 @@ _OBS_CONSTS = {"policy_obs_dim": int(POLICY_OBS_DIM), "w_dim": int(W_DIM),
                             "WM loss on W / w_scale, w_scale = max(std W_true, floor)",
                "w_scale_floor": [round(float(v), 6) for v in W_SCALE_FLOOR],
                "wm_force_target": "W_true (6), end of step (HANDOFF 14.1); imagined stop: any of 5 readings W_hat + b + n_k",
-               "wm_extra_input": "W_obs_t = noisy reading at the start of the step (imagination: own imagined reading)"}
+               "wm_extra_input": "W_obs_t = noisy reading at the start of the step (imagination: own imagined reading)",
+               "wm_online_batch": "0.40 offline quad_balance + 0.25 online face_strata + 0.25 newest-round uniform + "
+                                  "rest online uniform (HANDOFF 15)"}
 # PiPER: v2 pack_priv_32 minus pin(1) and cond(6) (port / grasp identity) = 25
 PRIV_DIM = 25  # Stationary infinite-horizon PEB critic (Pardo et al., ICML 2018; no t_frac)
 U_CAP_MIN = 1.25
@@ -824,6 +826,7 @@ def _real_rollout_worker(job: tuple) -> dict:
                     "bota_sigma": float(spec.params.bota_sigma),                      # this episode's sensor model
                     "bota_offset": np.asarray(spec.params.bota_offset, np.float32).copy(),  # (HANDOFF 13 stop agreement)
                     "fail_force": bool(ep.fail_force),  # any cell stop; if True, the stop is on the last step T_ep - 1
+                    "stop_force": bool(stop_ax or stop_lat),  # cell FORCE stop (HANDOFF 15 residual log)
                     "pin": L_mm,
                 },
             })
@@ -1102,6 +1105,11 @@ def force_telemetry(
                     min_p=min_p, return_force=True)[-1]
             for i in range(0, N, chunk)
         ]).float()
+        # HANDOFF 15 log: ensemble-MEAN wrench (no member sampling) for the |F| residual
+        w_mean_t = torch.cat([
+            wm.predict_force(hx[i:i + chunk], hxc[i:i + chunk], cmd[i:i + chunk], cond[i:i + chunk], pin[i:i + chunk])
+            for i in range(0, N, chunk)
+        ]).float()
     finally:
         if was_tr:
             wm.train()
@@ -1140,6 +1148,24 @@ def force_telemetry(
         stop_nf_l.append(stop_agreement(stop_true, stop_pred=sp_nf, tol=2))
         mcf_l.append(mean_contact_force(ft))
         slide_l.append(sliding_mm(np.asarray(e["x"], np.float64)[1:], ft))  # |F|_t+1 is the force at x[t+1]
+    # HANDOFF 15: |F_true| - |F_hat| (member mean) on this round's episodes, before the WM update; contact = true
+    # |F| >= 1 N; stop = the step of a cell FORCE stop (last step of the episode)
+    f_mean_hat = torch.linalg.norm(w_mean_t[:, :3], dim=-1).cpu().numpy().astype(np.float64)
+    res_ct, res_st, o2 = [], [], 0
+    for e in eps_l:
+        T = len(e["xc"])
+        ft = np.linalg.norm(np.asarray(e["w_true_next"], np.float64).reshape(T, W_DIM)[:, :3], axis=-1)
+        r = ft - f_mean_hat[o2:o2 + T]
+        o2 += T
+        res_ct.append(r[ft >= 1.0])
+        if bool(e.get("stop_force", False)):
+            res_st.append(r[-1:])
+
+    def _rs(parts):
+        v = np.concatenate(parts) if parts else np.zeros((0,))
+        return {"n": int(v.size), "mean": round(float(v.mean()), 4) if v.size else None,
+                "median": round(float(np.median(v)), 4) if v.size else None}
+    resid_absf = {"contact": _rs(res_ct), "stop": _rs(res_st)}
     wrm = merge_wrench_contact_rmse(w_rm_l)
     frm = merge_contact_rmse(f_rm_l)
     mcf = merge_mean_contact_force(mcf_l)
@@ -1149,6 +1175,7 @@ def force_telemetry(
         "wm_w_rmse_contact": wrm["rmse"],    # per channel (Fx, Fy, Fz N; Mx, My, Mz N m), contact steps
         "wm_w_bias_contact": wrm["bias"],
         "wm_f_rmse_contact_n": frm["rmse"],  # |F| = |W[:3]|
+        "wm_absf_resid_mean_member": resid_absf,  # HANDOFF 15: |F_true| - |F_hat_mean|, contact / force-stop steps
         "n_contact_steps": n_ct,
         "wm_stop": merge_stop_agreement(stop_l),              # HANDOFF 14.1 stop: imagined reading over the cell limits
         "wm_stop_noisefree": merge_stop_agreement(stop_nf_l),  # diagnostic: the same test on the noise-free W_hat
@@ -1173,8 +1200,12 @@ def train_wm_steps(
     noise_rot: float,
     z_loss_coef: float,
     is_cat: bool,
+    newest_round: int | None = None,
 ) -> dict[str, float]:
-    """Train `CatARWorldModelEnsemble` or `ContMSEWorldModelEnsemble` with independent per-member minibatches."""
+    """Train `CatARWorldModelEnsemble` or `ContMSEWorldModelEnsemble` with independent per-member minibatches.
+
+    Online rounds (HANDOFF 15), per member: 0.40 B offline (quad_balance) + 0.25 B online face_strata + 0.25 B
+    uniform over the NEWEST round's online rows (`newest_round` = the round_id just pushed) + rest online uniform."""
     if int(batch_size) < 1:
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
     if int(n_steps) == 0:
@@ -1185,6 +1216,13 @@ def train_wm_steps(
     opt = torch.optim.AdamW(wm.parameters(), lr=float(lr), weight_decay=float(weight_decay))
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, int(n_steps)), eta_min=float(lr) * 0.1)
     has_online = online_bank is not None and online_bank.size >= 64
+    newest_idx = None
+    if has_online:
+        if newest_round is None:
+            raise ValueError("train_wm_steps: online rounds need newest_round (HANDOFF 15)")
+        newest_idx = online_bank.round_indices(int(newest_round))
+        if newest_idx.numel() == 0:
+            raise ValueError(f"train_wm_steps: no online rows with round_id {newest_round} (HANDOFF 15)")
     bs = int(batch_size)
     losses, f_losses = [], []
 
@@ -1196,15 +1234,15 @@ def train_wm_steps(
             else:
                 b_base = int(0.40 * bs)
                 b_face = int(0.25 * bs)
-                b_epi = int(0.25 * bs)
-                b_uni = bs - b_base - b_face - b_epi
+                b_new = int(0.25 * bs)
+                b_uni = bs - b_base - b_face - b_new
                 slices = []
                 if b_base > 0:
                     slices.append(base_bank.sample(b_base, mode="quad_balance"))
                 if b_face > 0:
                     slices.append(online_bank.sample(b_face, mode="face_strata"))
-                if b_epi > 0:
-                    slices.append(online_bank.sample(b_epi, mode="epistemic"))
+                if b_new > 0:
+                    slices.append(online_bank.sample(b_new, mode="newest_round", newest_idx=newest_idx))
                 if b_uni > 0:
                     slices.append(online_bank.sample(b_uni, mode="uniform"))
                 member_batches.append(tuple(torch.cat(cols, dim=0) for cols in zip(*slices)))
@@ -1226,7 +1264,12 @@ def train_wm_steps(
     wm.eval()
     tail = losses[-min(200, len(losses)) :]
     f_tail = f_losses[-min(200, len(f_losses)) :]
-    return {"train_loss_tail": round(float(np.mean(tail)), 4), "train_f_mse_tail": round(float(np.mean(f_tail)), 5)}
+    out = {"train_loss_tail": round(float(np.mean(tail)), 4), "train_f_mse_tail": round(float(np.mean(f_tail)), 5)}
+    if newest_idx is not None:
+        out["newest_round"] = int(newest_round)
+        out["newest_rows"] = int(newest_idx.numel())
+        out["online_rows"] = int(online_bank.size)
+    return out
 
 
 def main() -> None:
@@ -1262,7 +1305,7 @@ def main() -> None:
         help="Actor-frozen critic warmup rounds (0 = off; >0 = freeze actor for that many full rounds)",
     )
     ap.add_argument("--ppo-batch", type=int, default=1024)
-    ap.add_argument("--ppo-iters", type=int, default=12)
+    ap.add_argument("--ppo-iters", type=int, default=48)   # HANDOFF 15: 12 -> 48 for every run
     ap.add_argument("--ppo-epochs", type=int, default=4)
     ap.add_argument("--ppo-minibatches", type=int, default=4)
     ap.add_argument("--target-kl", type=float, default=0.03)
@@ -1571,8 +1614,6 @@ def main() -> None:
             grasp_stats[int(gid_k)] = {"ok": float(st_v["ok"]), "strict": float(st_v["strict"])}
         start_round = int(ck["completed_round"]) + 1
         stats_initialized = True
-        if online_bank is not None and online_bank.size > 0:
-            online_bank.refresh_epistemic_priorities(wm, latest_round=start_round)
         _prune_metrics_jsonl(metrics_path, keep_before_round=start_round)
         print(f"[RESUME] Resumed {args.mode} (seed={args.seed}) from round {start_round}/{args.rounds}", flush=True)
         if start_round >= int(args.rounds):
@@ -1815,8 +1856,7 @@ def main() -> None:
                     if len(fit_dx) >= 200:
                         A_lin, B_lin = fit_free_space_anchor(fit_hx, fit_cmd, fit_dx, pin_mm=None)
                         wm.update_free_space_anchor(A_lin, B_lin)
-                if online_bank.size > 0:
-                    online_bank.refresh_epistemic_priorities(wm, latest_round=r_idx + 1)
+                # HANDOFF 15: no epistemic slice any more (no JS0 priorities); the newest round gets 0.25 B instead
                 wm.shrink_and_perturb(keep_frac=0.98, seed=int(args.seed) * 997 + r_idx + 1)
                 wm_up_info = train_wm_steps(
                     wm,
@@ -1830,6 +1870,7 @@ def main() -> None:
                     noise_rot=0.001,
                     z_loss_coef=1e-4,
                     is_cat=is_cat,
+                    newest_round=r_idx + 1,
                 )
             else:
                 real_res = {

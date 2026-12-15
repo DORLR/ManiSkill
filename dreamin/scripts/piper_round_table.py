@@ -24,6 +24,8 @@ def rows(path: Path):
             "rec2": (ft.get("wm_stop") or {}).get("recall_tol"), "pre2": (ft.get("wm_stop") or {}).get("precision_tol"),
             "F": ft.get("sim_f_contact_mean_n"), "slide": ft.get("sim_sliding_mm_per_ep"), "v_ev": p.get("v_ev"),
             "kl": p.get("kl"), "std": p.get("std_mean"), "ghost": p.get("img_ghost_15"),
+            "res_ct": (ft.get("wm_absf_resid_mean_member") or {}).get("contact", {}).get("mean"),
+            "res_st": (ft.get("wm_absf_resid_mean_member") or {}).get("stop", {}).get("mean"),
         }
 
 
@@ -38,12 +40,12 @@ def main():
         print(f"\n#### {n}\n")
         print("| round | success | force stop (ax/lat) | torque stop | img success | img force stop | img torque stop | "
               "stop recall/prec exact | stop recall/prec +-2 | mean contact F (N) | sliding mm/ep | critic EV | PPO KL | "
-              "policy std | img ghost 1.5 mm |")
-        print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+              "policy std | img ghost 1.5 mm | |F| resid contact | |F| resid stop |")
+        print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
         for r in rows(root / n / "metrics.jsonl"):
             print(f"| {r['round']} | {fmt(r['succ'])} | {fmt(r['ff'])} ({fmt(r['ff_ax'])}/{fmt(r['ff_lat'])}) | "
                   f"{fmt(r['tf'])} | {fmt(r['img_succ'])} | {fmt(r['img_ff'])} | {fmt(r['img_tf'])} | {fmt(r['rec'])}/{fmt(r['pre'])} | {fmt(r['rec2'])}/{fmt(r['pre2'])} | {fmt(r['F'], 1)} | "
-                  f"{fmt(r['slide'], 1)} | {fmt(r['v_ev'])} | {fmt(r['kl'], 4)} | {fmt(r['std'], 3)} | {fmt(r['ghost'])} |")
+                  f"{fmt(r['slide'], 1)} | {fmt(r['v_ev'])} | {fmt(r['kl'], 4)} | {fmt(r['std'], 3)} | {fmt(r['ghost'])} | {fmt(r['res_ct'])} | {fmt(r['res_st'])} |")
 
 
 if __name__ == "__main__":
