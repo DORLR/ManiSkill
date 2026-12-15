@@ -95,6 +95,8 @@ from blindins.contact_rules import (  # noqa: E402
     apply_rules_t,
     entered_t,
     f_hat_t,
+    f_stop_t,
+    hole_latch_t,
     init_rule_state_t,
     limit_action_t,
 )
@@ -351,6 +353,18 @@ class TrainStandoffSampler:
         self.port_id = torch.tensor([r["port_id"] for r in train_list], dtype=torch.int64, device=device)
         self.gid = torch.tensor([r["gid"] for r in train_list], dtype=torch.int64, device=device)
         self.pin = torch.tensor([float(pin_by_gid[r["gid"]]) for r in train_list], dtype=torch.float32, device=device)
+        # Pin layout per grasp (mm, plug frame), padded to 4 pins + mask: privileged, used only by the F_hat
+        # alignment latch (Handoff 7.4 / 7.6A)
+        pins_yz = np.zeros((n, 4, 2), dtype=np.float32)
+        pin_mask = np.zeros((n, 4), dtype=bool)
+        for i, r in enumerate(train_list):
+            lay = [[1000.0 * float(v) for v in p.center_yz_m] for p in port_spec(r["port"]).pins]
+            if not 1 <= len(lay) <= 4:
+                raise ValueError(f"port {r['port']} has {len(lay)} pins; the pin layout is padded to 4")
+            pins_yz[i, : len(lay)] = np.asarray(lay, dtype=np.float32)
+            pin_mask[i, : len(lay)] = True
+        self.pins_yz_mm = torch.as_tensor(pins_yz, device=device)
+        self.pin_mask = torch.as_tensor(pin_mask, device=device)
 
     @torch.no_grad()
     def sample(
@@ -397,6 +411,8 @@ class TrainStandoffSampler:
             "port_id": port_b,
             "u_cap": u_cap,
             "k_ep": k_ep,
+            "pins_yz_mm": self.pins_yz_mm[idx],
+            "pin_mask": self.pin_mask[idx],
         }
 
 
@@ -488,6 +504,8 @@ def collect_imagined_rollout(
         cond = st["cond"]
         u_cap = st["u_cap"]
         k_ep = st["k_ep"]
+        pins_yz_mm = st["pins_yz_mm"]
+        pin_mask = st["pin_mask"]
         box = torch.tensor(BOX, dtype=torch.float32, device=device)
         act_scale = policy.act_scale.to(device=device)
         std = torch.exp(log_std.clamp(LOG_STD_MIN, log_std_max)).to(device=device)
@@ -510,6 +528,10 @@ def collect_imagined_rollout(
         mi_prev = torch.zeros((B,), dtype=torch.float32, device=device)
         g_15 = torch.zeros((B,), dtype=torch.bool, device=device)
         rule_st = init_rule_state_t(B, device)
+        # Alignment latch (Handoff 7.6A): latch=False, past = x0_ax > -L, then one update per state
+        x0_ = hx[:, -1]
+        latch, past, al = hole_latch_t(torch.zeros((B,), dtype=torch.bool, device=device), x0_[:, 0] > -pin, x0_,
+                                       pins_yz_mm, pin_mask, pin)
         held = torch.zeros((B,), dtype=torch.int64, device=device)
         alive = torch.ones((B,), dtype=torch.bool, device=device)
         succ_any = torch.zeros((B,), dtype=torch.bool, device=device)
@@ -548,11 +570,13 @@ def collect_imagined_rollout(
                 lp = dist.log_prob(u_act).sum(dim=-1)
 
             # PiPER step (same order as PiperEpisode.step; the rule override is environment dynamics, PPO keeps u_act)
-            # Handoff 7: F_hat = k_ep * max(0, c_ax + L) * 1[not entered], entered from the rule state before this step
-            f_hat_now = f_hat_t(x_cur, cmd, pin, k_ep, entered_t(x_cur[:, 0], rule_st))
+            # Handoff 7.4-7.6: F_hat = k_ep * max(0, c_ax - z_block(aligned latch)) * 1[not entered], entered from the
+            # rule state before this step and the policy-visible xg_ax (near-seat)
+            xg_ax = x_cur[:, 0] + eps[:, 0]
+            f_hat_now = f_hat_t(x_cur, cmd, pin, k_ep, entered_t(x_cur[:, 0], rule_st, xg_ax), al)
             a = limit_action_t(u_act * act_scale)
             rule_prev = {k: v.clone() for k, v in rule_st.items()}
-            a_exec, rflags = apply_rules_t(a, f_hat_now, x_cur[:, 0], rule_st)
+            a_exec, rflags = apply_rules_t(a, f_hat_now, x_cur[:, 0], rule_st, xg_ax)
             for k in rule_st:  # frozen (finished) envs keep their rule state
                 rule_st[k] = torch.where(alive, rule_st[k], rule_prev[k])
             prev_cmd = cmd
@@ -560,7 +584,8 @@ def collect_imagined_rollout(
             xn_new, rp, mi = wm.step(hx[:, -4:], hxc[:, -3:], cmd_new, cond, pin, min_p=min_p, return_mi=True)
             held_new = (held + 1) * strict_pose(xn_new, pin).to(torch.int64)
             succ_t = held_new >= int(STRICT_HOLD_STEPS)
-            fail_t = f_hat_t(xn_new, cmd_new, pin, k_ep, entered_t(xn_new[:, 0], rule_st)) > float(F_STOP_N)
+            latch_n, past_n, al_n = hole_latch_t(latch, past, xn_new, pins_yz_mm, pin_mask, pin)
+            fail_t = f_stop_t(cmd_new, pin, k_ep, al_n) > float(F_STOP_N)  # 7.6B: no "entered" factor
             r_t = reward(xn_new, rp, pin, rew_cfg)
             if use_term_bonus:
                 r_t = r_t + succ_t.float() * float(rew_cfg.bonus) * float(H - 1 - t)
@@ -586,6 +611,9 @@ def collect_imagined_rollout(
             xn = torch.where(am, xn_new, x_cur)
             cmd = torch.where(am, cmd_new, prev_cmd)
             held = torch.where(alive, held_new, held)
+            latch = torch.where(alive, latch_n, latch)
+            past = torch.where(alive, past_n, past)
+            al = torch.where(alive, al_n, al)
             mi_prev = torch.where(alive, mi, mi_prev)
 
             fr = xn[:, 0] + pin

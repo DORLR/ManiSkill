@@ -68,7 +68,9 @@ def test_gae_with_done_matches_manual():
 
 class _StubWM:
     """'seat': perfect axial tracking xn[0] = min(cmd[0], 0), lateral / rotation 0 (reaches and holds the seat);
-    'stuck': x never moves (force test)."""
+    'stuck': x never moves (force test);
+    'track': axial follows cmd but is blocked at the face (x_ax <= -L) unless the pins are aligned (|y|, |z| <= 0.5 mm,
+    rotation 0), then at the bottom (x_ax <= 0); lateral / rotation stay at their start values."""
 
     def __init__(self, mode):
         self.mode = mode
@@ -78,6 +80,11 @@ class _StubWM:
         if self.mode == "seat":
             xn = torch.zeros_like(x)
             xn[:, 0] = cmd[:, 0].clamp(max=0.0)
+        elif self.mode == "track":
+            xn = x.clone()
+            aligned = (x[:, 1:3].abs() <= 0.5).all(dim=-1)
+            block = torch.where(aligned, torch.zeros_like(pin), -pin)
+            xn[:, 0] = torch.minimum(cmd[:, 0], block)
         else:
             xn = x.clone()
         z = torch.zeros_like(x)
@@ -85,23 +92,37 @@ class _StubWM:
 
 
 class _StubSampler:
-    def __init__(self, x0_ax_rel_face, k_ep):
-        self.x0r, self.k = x0_ax_rel_face, k_ep
+    def __init__(self, x0_ax_rel_face, k_ep, lat_mm=0.0):
+        self.x0r, self.k, self.lat = x0_ax_rel_face, k_ep, lat_mm
 
     def sample(self, B, randomize_u_cap=True, fixed_u_cap=2.0, grasp_probs=None):
         pin = torch.full((B,), 16.0)
         x0 = torch.zeros((B, 6))
         x0[:, 0] = -pin + self.x0r
+        x0[:, 1] = self.lat
+        pins = torch.zeros((B, 4, 2))
+        pins[:, 1, 0] = 2.5  # two-pin layout (mm), padded to 4
+        mask = torch.zeros((B, 4), dtype=torch.bool)
+        mask[:, :2] = True
         h = x0[:, None, :].expand(B, HIST + 1, 6).contiguous()
         return {"hist_x": h, "hist_xc": h.clone(), "eps": torch.zeros((B, 6)), "pin": pin,
                 "cond": torch.zeros((B, 0)), "gid": torch.zeros(B, dtype=torch.int64), "port_id": torch.zeros(B, dtype=torch.int64),
-                "u_cap": torch.full((B,), 2.0), "k_ep": torch.full((B,), float(self.k))}
+                "u_cap": torch.full((B,), 2.0), "k_ep": torch.full((B,), float(self.k)),
+                "pins_yz_mm": pins, "pin_mask": mask}
 
 
-def _rollout(mode, sampler, H=40, cfg=None, explore=False):
+def _rollout(mode, sampler, H=40, cfg=None, explore=False, push_policy=False):
     torch.manual_seed(0)
     pol, cri = BlindGRUPolicy(hidden_dim=32), AsymGRUValue(priv_dim=tcd.PRIV_DIM, gru_dim=32, hidden=32)
-    return tcd.collect_imagined_rollout(_StubWM(mode), pol, cri, torch.full((6,), -1.5), "gru", sampler, B=32, H=H,
+    log_std = torch.full((6,), -1.5)
+    if push_policy:  # deterministic-ish straight axial push: tanh(pre) = [0.9, 0, ...], std 0.04
+        last = pol.act_head[-1]
+        with torch.no_grad():
+            last.weight.zero_()
+            last.bias.zero_()
+            last.bias[0] = float(np.arctanh(0.9))
+        log_std = torch.full((6,), -10.0)
+    return tcd.collect_imagined_rollout(_StubWM(mode), pol, cri, log_std, "gru", sampler, B=32, H=H,
                                         rew_cfg=cfg or RewardCfg(), min_p=0.15, device=torch.device("cpu"),
                                         explore_random=explore)
 
@@ -161,3 +182,14 @@ def test_pack_priv_has_no_identity():
     x = torch.randn(B, 6)
     p1 = tcd.pack_priv(x, torch.zeros(B, 6), x, torch.full((B,), 16.0), torch.full((B,), 2.0), torch.zeros(B))
     assert p1.shape == (B, 25)
+
+
+def test_aligned_straight_push_seats_misaligned_gets_rule2():
+    # aligned (0.2 mm lateral): tips pass the face, block = bottom, near-seat entered -> no rule 2, success
+    ib = _rollout("track", _StubSampler(-10.0, 4.0, lat_mm=0.2), H=80, push_policy=True)
+    _check_masks(ib)
+    assert float(ib["rule2_rate"]) == 0.0 and float(ib["strict_rate"]) == 1.0 and float(ib["fail_force_rate"]) == 0.0
+    # misaligned (1.0 mm lateral): blocked at the face, F_hat = k (c_ax + L) >= 3 N -> rule 2 retreats, no success
+    ib2 = _rollout("track", _StubSampler(-10.0, 4.0, lat_mm=1.0), H=80, push_policy=True)
+    _check_masks(ib2)
+    assert float(ib2["rule2_rate"]) > 0.0 and float(ib2["strict_rate"]) == 0.0

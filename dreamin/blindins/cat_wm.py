@@ -1245,7 +1245,7 @@ def _run_gate0_impl(
     angles = torch.linspace(0.0, 2.0 * math.pi, 9, device=dev)[:-1]  # 8 directions around rim
     G, A = len(nt_gids), len(angles)
     pn_w = pin_g_t[:, None].expand(G, A).reshape(-1)
-    cd_w = cond_g_t[:, None, :].expand(G, A, cond.shape[1]).reshape(-1, cond.shape[1])
+    cd_w = cond_g_t[:, None, :].expand(G, A, cond.shape[1]).reshape(G * A, cond.shape[1])
     ang_w = angles[None, :].expand(G, A).reshape(-1)
     B_w = G * A
 

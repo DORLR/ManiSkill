@@ -117,7 +117,9 @@ class Script:
         self.pin = float(ep.pin_mm)
         self.g = -np.asarray(ep.eps, np.float64)
         self.reseats = 0
-        self.n_guard = 0
+        self.n_guard_face = 0
+        self.prev_f = 0.0
+        self.n_guard_hole = 0
         self.push_x: list[float] = []
         tr = ep.env.truth()
         self.depth = float(tr["depth_left_mm"])
@@ -231,18 +233,20 @@ class Script:
         if self.phase == "approach" and not retreating and f >= 1.0 and not inside and self.backoff_this_touch:
             self.phase = "backoff"
             self.bo_v = float(rng.uniform(0.4, 0.9))
-        # script guard (privileged): pressing the face with F >= 3 N while the rules do not retreat happens when a
-        # noise spike set z_touch earlier in free air and the approach then counts as "entered" (rule 1-2 off)
-        if self.phase in ("approach", "shift") and not retreating and f >= 3.0 and not inside:
+        # script guards (privileged; counted in the meta). (a) face: F >= 3 N outside the hole while the rules do not
+        # retreat (should not happen under the 01:30 rules; kept as a safety net). (b) in the hole: near the seat
+        # (x_g,ax >= -6 mm) rules 1-2 do not act, so the push / hold withdraws itself at F >= 9 N.
+        if self.phase in ("approach", "shift") and not retreating and f >= 3.0 and self.prev_f >= 3.0 and not inside:
             self.phase = "backoff"
             self.bo_v = float(rng.uniform(0.6, 0.9))
-            self.n_guard += 1
+            self.n_guard_face += 1
         if self.phase in ("push", "hold") and f >= 9.0 and inside:
             self._start_withdraw(partial_ok=True)
-            self.n_guard += 1
+            self.n_guard_hole += 1
         if self.phase == "backoff" and f < 1.0 and (not touched or self.depth > self.pin + 1.0):
             self._start_shift()
 
+        self.prev_f = f
         a = np.zeros(6)
         if self.phase == "retreat":
             a[0] = -act[0]                                    # overridden by rule 2 anyway
@@ -338,8 +342,9 @@ class Script:
 
 
 # ------------------------------------------------------------------------------------------------ one job
-ROW_KEYS_F32 = ("pin_mm", "k_ep", "u_cap", "f_ax", "f_hat", "f_ax_next", "f_true_ax_next", "fmax_ax", "fmax_lat")
-ROW_KEYS_BOOL = ("rule1", "rule2", "touch_set", "entered", "strict_true")
+ROW_KEYS_F32 = ("pin_mm", "k_ep", "u_cap", "f_ax", "f_hat", "f_ax_next", "f_true_ax_next", "fmax_ax", "fmax_lat",
+                "f_stop_hat")
+ROW_KEYS_BOOL = ("rule1", "rule2", "touch_set", "entered", "strict_true", "aligned")
 
 
 def _run_traj(env, grasp_rec: dict, mode: str, q_id: int, steps: int, rng, sampler) -> dict:
@@ -396,7 +401,7 @@ def _run_traj(env, grasp_rec: dict, mode: str, q_id: int, steps: int, rng, sampl
         "eps": [round(float(v), 4) for v in eps], "xg0": [round(float(v), 4) for v in spec.xg0],
         "u_cap": u_cap, "k_ep": float(ep.k_ep), "gap0_mm": round(float(sc.gap0), 3),
         "strict_any": bool(out["strict_true"].any()), "max_held": int(max(r["held"] for r in recs)),
-        "sec": time.time() - t0, "end_phase": sc.phase, "script_guard": int(sc.n_guard),
+        "sec": time.time() - t0, "end_phase": sc.phase, "guard_face": int(sc.n_guard_face), "guard_hole": int(sc.n_guard_hole),
         "fail_t": n - 1 if ep.fail_force else -1,
     }
     return out
@@ -700,11 +705,21 @@ def main() -> None:
         "rule_rates_by_mode": {m: {k: rate(arr[k][arr["mode"] == MODE_ID[m]]) for k in ROW_KEYS_BOOL}
                                for m in MODES if mode_rows[m]},
         "trajs_with_strict": sum(1 for i in infos if i["strict_any"]),
-        "script_guard_events": int(sum(i["script_guard"] for i in infos)),
+        "script_guard_face_events": int(sum(i["guard_face"] for i in infos)),
+        "script_guard_hole_9n_events": int(sum(i["guard_hole"] for i in infos)),
         "touch_set_spurious_true_f_lt_0p5": int((arr["touch_set"] & (np.abs(f_true_t) < 0.5)).sum()),
         "entered_rows_tip_outside_hole": int((arr["entered"] & ~inside_rows).sum()),
         "entered_rows_tip_inside_hole": int((arr["entered"] & inside_rows).sum()),
         "rows_tip_inside_hole": int(inside_rows.sum()),
+        "f_stop_hat": {
+            "note": "imagination stop force k*max(0, c_ax - z_block) (record, pre-step) vs the sim force stop",
+            "rows_gt_14p7": int((arr["f_stop_hat"] > 14.7).sum()),
+            "rows_sim_fmax_gt_14p7": int((arr["fmax_ax"] > 14.7).sum()),
+            "per_row_contact_true_f_ge_1": _pct(arr["f_stop_hat"][np.abs(f_true_t) >= 1.0]),
+            "aligned_rows": int(arr["aligned"].sum()),
+            "aligned_rows_tip_inside_hole": int((arr["aligned"] & inside_rows).sum()),
+            "inside_rows_not_aligned": int((~arr["aligned"] & inside_rows).sum()),
+        },
         "trajs_with_entered": int(len(np.unique(arr["traj"][arr["entered"]]))),
         "acceptance_s7": {
             "note": "Handoff Section 7.2; entered = the record's flag; pass if recall and precision >= 0.8 for both rules",
@@ -712,6 +727,13 @@ def main() -> None:
             "vs_true_force": rule_acceptance(f_true_t, f_hat, arr["entered"], arr["traj"]),
             "vs_true_force_tip_outside_hole": rule_acceptance(f_true_t[~inside_rows], f_hat[~inside_rows],
                                                               arr["entered"][~inside_rows], arr["traj"][~inside_rows]),
+            "vs_true_force_tip_inside_hole": rule_acceptance(f_true_t[inside_rows], f_hat[inside_rows],
+                                                             arr["entered"][inside_rows], arr["traj"][inside_rows]),
+            "vs_bota_tip_outside_hole": rule_acceptance(f_meas[~inside_rows], f_hat[~inside_rows],
+                                                        arr["entered"][~inside_rows], arr["traj"][~inside_rows]),
+            "vs_bota_tip_inside_hole": rule_acceptance(f_meas[inside_rows], f_hat[inside_rows],
+                                                       arr["entered"][inside_rows], arr["traj"][inside_rows]),
+            "split_note": "inside/outside subsets drop rows, so +-2 matching there uses neighbours within the subset",
         },
         "force_agreement": {
             "note": "F_hat_t (record, Handoff Section 7: k_ep*max(0, c_ax + L)*1[not entered]) vs F_t (Bota reading used by the rules at t) "

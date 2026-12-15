@@ -25,7 +25,9 @@ grasp's own hole for all its episodes instead).
 Handoff Section 7 acceptance (per controller, all eval steps): rule 2 (F >= 3 & not entered) and rule 1 (F >= 1 & not
 entered) decided from the sim force (noisy Bota f_ax, and noise-free = previous step's f_true_ax_next) vs from the
 logged F_hat; recall / precision exact-step and within +-2 steps (`rule_agreement_counts`, `merge_agreement`,
-`agreement_rates`, reusable).
+`agreement_rates`, reusable). Stop block: sim force-stop steps vs F_stop_hat > 14.7 (`stop_agreement_counts`), with
+F_stop_hat in imagination order (`stop_img`: f_stop(cmd_exec_t, latch after x_t+1)) and as logged on the same record
+(`stop_rec`: f_stop(cmd_t, latch at x_t)); also episode-level recall / precision.
 
 Output JSON keeps v2's shape (`suites.<s>.error_summary.total`, `episodes[i].group`, `episodes[i].roll[ctrl].strict`)
 so `v2_select_dev.py` works; `roll[ctrl].strict` is the PiPER success (strict pose held 10 steps, Handoff 1.2).
@@ -206,16 +208,31 @@ def rule_agreement_counts(f_sim, f_hat, entered, tol: int = F7_TOL) -> dict:
         s = (f_sim >= thr) & ~ent
         h = (f_hat >= thr) & ~ent
 
-        def dil(b):
-            d = b.copy()
-            for k in range(1, int(tol) + 1):
-                d[k:] |= b[:-k]
-                d[:-k] |= b[k:]
-            return d
-        out[name] = {"n_sim": int(s.sum()), "n_hat": int(h.sum()),
-                     "sim_hit_exact": int((s & h).sum()), "sim_hit_tol": int((s & dil(h)).sum()),
-                     "hat_hit_exact": int((h & s).sum()), "hat_hit_tol": int((h & dil(s)).sum())}
+        out[name] = _fire_counts(s, h, tol)
     return out
+
+
+def _dilate(b: np.ndarray, tol: int) -> np.ndarray:
+    d = b.copy()
+    for k in range(1, int(tol) + 1):
+        d[k:] |= b[:-k]
+        d[:-k] |= b[k:]
+    return d
+
+
+def _fire_counts(s: np.ndarray, h: np.ndarray, tol: int) -> dict:
+    return {"n_sim": int(s.sum()), "n_hat": int(h.sum()),
+            "sim_hit_exact": int((s & h).sum()), "sim_hit_tol": int((s & _dilate(h, tol)).sum()),
+            "hat_hit_exact": int((h & s).sum()), "hat_hit_tol": int((h & _dilate(s, tol)).sum()),
+            "ep_sim": int(s.any()), "ep_hat": int(h.any()), "ep_both": int(s.any() and h.any()), "ep": 1}
+
+
+def stop_agreement_counts(stop_sim, f_stop_hat, tol: int = F7_TOL, thr: float = 14.7) -> dict:
+    """ONE episode: sim force-stop steps (record `fail_force`; at most the last step) vs F_stop_hat > thr on the same
+    steps. Same count layout as rule_agreement_counts (key "stop"), plus episode-level ep_sim / ep_hat / ep_both."""
+    s = np.asarray(stop_sim, bool)
+    h = np.asarray(f_stop_hat, np.float64) > float(thr)
+    return {"stop": _fire_counts(s, h, tol)}
 
 
 def merge_agreement(counts: list[dict]) -> dict:
@@ -232,7 +249,9 @@ def agreement_rates(tot: dict) -> dict:
     """recall = matched sim fires / sim fires; precision = matched F_hat fires / F_hat fires (None if no fires)."""
     r = lambda a, b: round(a / b, 4) if b else None  # noqa: E731
     return {rule: {**d, "recall_exact": r(d["sim_hit_exact"], d["n_sim"]), "recall_tol": r(d["sim_hit_tol"], d["n_sim"]),
-                   "precision_exact": r(d["hat_hit_exact"], d["n_hat"]), "precision_tol": r(d["hat_hit_tol"], d["n_hat"])}
+                   "precision_exact": r(d["hat_hit_exact"], d["n_hat"]), "precision_tol": r(d["hat_hit_tol"], d["n_hat"]),
+                   "recall_episode": r(d.get("ep_both", 0), d.get("ep_sim", 0)),
+                   "precision_episode": r(d.get("ep_both", 0), d.get("ep_hat", 0))}
             for rule, d in tot.items()}
 
 
@@ -256,7 +275,7 @@ def run_episode(env, spec, ctrl, kind: str, steps: int, ep_rng_seed: int) -> dic
     prev_r2 = False
     rec = None
     f_true_prev = float(env.force_port(noisy=False)[0])     # noise-free axial force before step 0
-    f7 = {"f_noisy": [], "f_true": [], "f_hat": [], "entered": []}
+    f7 = {"f_noisy": [], "f_true": [], "f_hat": [], "entered": [], "stop": [], "f_stop_rec": []}
     for _t in range(int(steps)):
         frames = [np.concatenate([hist_x[-HIST + k] + eps, hist_xc[-HIST + k] - hist_x[-HIST + k],
                                   hist_xc[-HIST + k] - hist_xc[-HIST + k - 1]]) for k in range(HIST)]
@@ -268,7 +287,9 @@ def run_episode(env, spec, ctrl, kind: str, steps: int, ep_rng_seed: int) -> dic
         f7["f_noisy"].append(rec["f_ax"])
         f7["f_true"].append(f_true_prev)
         f7["f_hat"].append(rec["f_hat"])
-        f7["entered"].append(rec["entered"])
+        f7["entered"].append(rec["entered"])      # post-update rule state of the step (incl. near-seat entered)
+        f7["stop"].append(bool(rec["fail_force"]))
+        f7["f_stop_rec"].append(float(rec["f_stop_hat"]))
         f_true_prev = float(rec["f_true_ax_next"])
         hist_x.append(ep.x.copy())
         hist_xc.append(ep.cmd.copy())
@@ -284,6 +305,11 @@ def run_episode(env, spec, ctrl, kind: str, steps: int, ep_rng_seed: int) -> dic
                 first_touch = int(rec["t"])
         if ep.done:
             break
+    # imagination order (INTERFACES 01:30): the stop of step t is f_stop(cmd_exec_t, aligned(latch updated with x_t+1))
+    # = the NEXT record's f_stop_hat; for the last step compute it from the episode's final state.
+    from blindins.contact_rules import f_stop_np, hole_latch_np
+    _, _, al_end = hole_latch_np(ep.latch, ep.past, ep.x, ep.pins_yz_mm, ep.pin_mm)
+    f_stop_img = f7["f_stop_rec"][1:] + [f_stop_np(ep.cmd, ep.pin_mm, ep.k_ep, al_end)]
     tr = env.truth()
     depth, lat, ang = float(tr["depth_left_mm"]), float(tr["lateral_mm"]), float(tr["angle_deg"])
     L = float(ep.pin_mm)
@@ -317,7 +343,9 @@ def run_episode(env, spec, ctrl, kind: str, steps: int, ep_rng_seed: int) -> dic
         "pin_mm": round(L, 3), "k_ep": round(float(ep.k_ep), 4),
         "xg_start": np.round(xg_start, 3).tolist(),
         "f7": {"noisy": rule_agreement_counts(f7["f_noisy"], f7["f_hat"], f7["entered"]),
-               "true": rule_agreement_counts(f7["f_true"], f7["f_hat"], f7["entered"])},
+               "true": rule_agreement_counts(f7["f_true"], f7["f_hat"], f7["entered"]),
+               "stop_img": stop_agreement_counts(f7["stop"], f_stop_img),
+               "stop_rec": stop_agreement_counts(f7["stop"], f7["f_stop_rec"])},
     }
 
 
@@ -464,7 +492,7 @@ def summarize(recs: list[dict], ctrl_names: list[str]) -> dict:
             "force_n": _pct([x["max_force_n"] for x in done]),
             "ik_fails_mean": round(float(np.mean([x["ik_fails"] for x in done])), 3) if done else None,
             "f7_acceptance": {src: agreement_rates(merge_agreement([x["f7"][src] for x in done]))
-                              for src in ("noisy", "true")},
+                              for src in ("noisy", "true", "stop_img", "stop_rec")},
             "strict_end_rate": round(float(np.mean([x["strict_end"] for x in done])), 4) if done else None,
         }
     return {"error_summary": err_summary, "controllers": ctrls}
@@ -568,7 +596,9 @@ def main() -> None:
             for src, rr in cs["f7_acceptance"].items():
                 print(f"    F_hat vs {src:5s} force: " + "  ".join(
                     f"{rule}: n_sim={v['n_sim']} n_hat={v['n_hat']} recall={v['recall_exact']}/{v['recall_tol']} "
-                    f"precision={v['precision_exact']}/{v['precision_tol']}" for rule, v in rr.items()), flush=True)
+                    f"precision={v['precision_exact']}/{v['precision_tol']} "
+                    f"ep_recall={v['recall_episode']} ep_precision={v['precision_episode']}" for rule, v in rr.items()),
+                    flush=True)
         _atomic_write_json(all_out, partial_p)
     all_out["complete"] = True
     all_out["total_elapsed_s"] = round(time.time() - t_all, 1)
