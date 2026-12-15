@@ -42,7 +42,8 @@ run_step() {  # run_step <name> <done-file> <cmd...>
     if is_done "$done_f"; then echo -e "$(date +%F_%T)\t$name\tSKIP(done)" >> "$STATUS"; return 0; fi
     echo -e "$(date +%F_%T)\t$name\tSTART" >> "$STATUS"
     local t0=$SECONDS
-    if "$@" > "$LOGS/$name.log" 2>&1 9>&-; then
+    echo "=== attempt $(date +%F_%T)" >> "$LOGS/$name.log"
+    if "$@" >> "$LOGS/$name.log" 2>&1 9>&-; then
         echo -e "$(date +%F_%T)\t$name\tOK\t$((SECONDS - t0))s" >> "$STATUS"
     else
         local rc=$?

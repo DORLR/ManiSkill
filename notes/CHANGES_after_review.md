@@ -141,3 +141,37 @@ Round 3: `notes/review_r3.md` -> CLEAN (0 blocker, 0 major).
 | S9-05 + notes | dead v2 code, no-op flags, init-policy path, reset_state branch | deleted |
 | P4 | imagination stops only on end-of-step axial force; sim on any tick, axial or lateral | per 9.2; DECISIONS #16; lateral / axial split reported |
 | R2-2 | noise stream changed by S9-01: pools from before cc9f52e differ | all smoke and production pools collected after the fix |
+
+## 10. Section 10 (no hand-written rules) — final, supersedes the rule parts above (2026-12-15 Toronto)
+
+**What changed**
+- Rules removed everywhere (sim, imagination, collector, eval, robot path). Executed action = policy action after the
+  0.9 mm per-step translation limit, then the v2 command box / lead cap (`blindins/action_limits.py`).
+- Reward: r_t = r_t(v2) - 0.02 * |F|_t (|F| = noise-free contact force magnitude at the end of step t; imagination: WM
+  prediction clamped at 0, DECISIONS #17). Terminal r_T/(1-gamma) incl. the force term; force-stop r_T without the strict
+  +1; truncation at 240 bootstraps.
+- Stops: sim = the cell's own (any 100 Hz tick |F_ax| or |F_lat| > 14.7 N); imagination = predicted |F| > 14.7 N.
+  Both -> failure; strict true pose at the end of a step -> success (9.2, 9.8.1).
+- WM: force output target is |F| (`f_mag_next`), noise-free; everything else as 9.3/9.7.
+- Collector: scripted press / back-off / shift without rules (DECISIONS #18); npz drops rule1/rule2/r2_fire and f_ax,
+  adds f_mag_next; meta `rules: none`, contact block (mean |F| per contact step, sliding).
+- Metrics: `blindins/force_metrics.py` (stop agreement exact / +-2, contact RMSE and bias, mean contact |F|, sliding mm
+  while |F| >= 1 N) used by the online telemetry, `piper_wm_force_check.py` and `piper_eval.py`.
+- Pipeline: refuses rule-era pools; step logs are appended per attempt (review S10 pipeline minor 1).
+
+**Deleted**: `blindins/contact_rules.py`, `blindins/force_agreement.py`, `tests/test_contact_rules.py`, the rule state
+and rule telemetry in the trainer (`wm_force_rule_check`, R1/R2 rates, `_RULE_CONSTS`, `BOTA_SIGMA_RANGE` and the
+imagination Bota noise), the collector's rule-driven retreat, the eval rule counts.
+
+**Review** (3 reviewers: `notes/review_s10_spec.md`, `_parity.md`, `_pipeline.md`; all CLEAN, no blocker / major)
+
+| id | finding | resolution |
+|---|---|---|
+| spec M1 | gate-0 diagnostic rollout skipped the 0.9 mm limit and has no force cost, logged as comparable to img return | limit added; key renamed `gate0_actor_noforce` |
+| spec nits | stale comments (piper_episode, closed_loop_spiral); DECISIONS 1-16 not marked superseded | fixed |
+| parity minor-1 | offline pool never reaches 14.7 N (max ~11 N): imagination learns the stop from online data only | reported with the 10.5 gate numbers (10.4 as written) |
+| parity minor-2 | sim stops on any-tick noisy components, imagination on end-of-step |F| | as specified (10.1); stop agreement reported |
+| parity nit-1 | WM free-air dx override does not zero the predicted force | left (no extra design change; residual small, reported) |
+| pipeline minor 1 | retried step overwrote its log | append per attempt |
+| pipeline minor 2/3 | smoke outputs in runs_piper/ would skip training; a failed run stops the pipeline | smoke stays in scratchpad; watcher checks FAIL in pipeline_status.tsv |
+| pipeline nits | workers start together; min-p label; stop precision counts every step above 14.7; sliding on encoder pose | noted; reported where relevant |
