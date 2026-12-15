@@ -1,16 +1,20 @@
-"""Force metrics for the Section 10 smoke report (HANDOFF 10.5; replaces force_agreement.py). No rules.
+"""Force metrics for the Section 10 / 12.1 smoke report (HANDOFF 10.5, 12.1; replaces force_agreement.py). No rules.
 
-  stop_agreement(stop_true, f_pred)   the cell's force stop (sim: any tick |F_ax| or |F_lat| > 14.7 N, i.e. the
-                                      episode's `fail_force` step) vs a predicted stop (predicted |F| > thr), per step:
+  stop_agreement(stop_true, f_pred)   a true cell stop (sim: the episode's `fail_force` step = any stop; or only the
+                                      force / torque stop) vs a predicted stop, per step: either predicted value >
+                                      thr (`f_pred`, e.g. |F_hat| vs 14.7 N or |M_hat| vs 1.91 N m) or a boolean
+                                      predicted stop (`stop_pred=`, e.g. the imagination's force-or-torque stop).
                                       recall = share of true stops the prediction also flags (exact step / within
                                       +-tol steps of the same sequence), precision = share of predicted stops that
                                       match a true stop (same matching). Counts merge with `merge_stop_agreement`.
   contact_rmse(f_true, f_pred)        RMSE and bias of a |F| prediction on contact steps (f_true >= min_f).
+  wrench_contact_rmse(w_true, w_pred) per-channel (Fx, Fy, Fz, Mx, My, Mz) RMSE and bias of a wrench prediction on
+                                      contact steps (|w_true[:3]| >= min_f), HANDOFF 12.1.
   mean_contact_force(f_mag)           mean |F| over contact steps (|F| >= min_f).
   sliding_mm(x, f_mag)                lateral (y, z) travel of x between consecutive poses that are both in contact.
 
 The count-based results carry their sums so that per-sequence results merge exactly (`merge_contact_rmse`,
-`merge_mean_contact_force`). Rates / means are None when their denominator is 0.
+`merge_wrench_contact_rmse`, `merge_mean_contact_force`). Rates / means are None when their denominator is 0.
 """
 from __future__ import annotations
 
@@ -38,27 +42,36 @@ def _dilate(b: np.ndarray, valid: np.ndarray, w: int) -> np.ndarray:
 
 
 # ------------------------------------------------------------------------------------------------ stop agreement
-def stop_agreement(stop_true, f_pred, thr: float = F_STOP_N, tol: int = 2, valid=None) -> dict:
-    """stop_true: (T,) / (B, T) bool, the true force-stop step(s); f_pred: same shape, predicted |F| in N (stop where
-    f_pred > thr). valid: optional bool mask for padded steps. Returns counts and recall / precision (exact, +-tol)."""
+def stop_agreement(stop_true, f_pred=None, thr: float = F_STOP_N, tol: int = 2, valid=None, stop_pred=None) -> dict:
+    """stop_true: (T,) / (B, T) bool, the true stop step(s) (any cell stop or one kind); prediction: EITHER f_pred
+    (same shape, predicted value, stop where f_pred > thr) OR stop_pred (same shape, bool predicted stop; recorded
+    with thr = None). valid: optional bool mask for padded steps. Returns counts and recall / precision (exact,
+    +-tol)."""
+    if (f_pred is None) == (stop_pred is None):
+        raise ValueError("stop_agreement: give exactly one of f_pred / stop_pred")
     st = np.atleast_2d(np.asarray(stop_true, bool))
-    fp = np.atleast_2d(np.asarray(f_pred, np.float64))
+    if stop_pred is None:
+        fp = np.atleast_2d(np.asarray(f_pred, np.float64))
+        thr_out = float(thr)
+    else:
+        fp = np.atleast_2d(np.asarray(stop_pred, bool))
+        thr_out = None
     if st.shape != fp.shape:
-        raise ValueError(f"shape mismatch: stop_true {st.shape} vs f_pred {fp.shape}")
+        raise ValueError(f"shape mismatch: stop_true {st.shape} vs prediction {fp.shape}")
     v = np.ones(st.shape, bool) if valid is None else np.atleast_2d(np.asarray(valid, bool))
     if v.shape != st.shape:
         raise ValueError(f"valid mask shape {v.shape} != {st.shape}")
     a = st & v
-    b = (fp > float(thr)) & v
+    b = (fp if thr_out is None else fp > thr_out) & v
     ad, bd = _dilate(a, v, int(tol)), _dilate(b, v, int(tol))
-    c = {"thr": float(thr), "tol": int(tol), "n_true": int(a.sum()), "n_pred": int(b.sum()),
+    c = {"thr": thr_out, "tol": int(tol), "n_true": int(a.sum()), "n_pred": int(b.sum()),
          "hit_true_exact": int((a & b).sum()), "hit_pred_exact": int((a & b).sum()),
          "hit_true_tol": int((a & bd).sum()), "hit_pred_tol": int((b & ad).sum())}
     return _stop_rates(c)
 
 
 def _stop_rates(c: dict) -> dict:
-    out = {"thr": float(c["thr"]), "tol": int(c["tol"]), **{k: int(c[k]) for k in _STOP_COUNTS}}
+    out = {"thr": None if c["thr"] is None else float(c["thr"]), "tol": int(c["tol"]), **{k: int(c[k]) for k in _STOP_COUNTS}}
     out["recall_exact"] = _rate(out["hit_true_exact"], out["n_true"])
     out["precision_exact"] = _rate(out["hit_pred_exact"], out["n_pred"])
     out["recall_tol"] = _rate(out["hit_true_tol"], out["n_true"])
@@ -70,7 +83,7 @@ def merge_stop_agreement(items: list[dict]) -> dict:
     """Sum the counts of several stop_agreement results (same thr / tol) and recompute the rates."""
     if not items:
         raise ValueError("merge_stop_agreement: empty list")
-    keys = {(float(d["thr"]), int(d["tol"])) for d in items}
+    keys = {(None if d["thr"] is None else float(d["thr"]), int(d["tol"])) for d in items}
     if len(keys) != 1:
         raise ValueError(f"merge_stop_agreement: mixed (thr, tol) {keys}")
     thr, tol = keys.pop()
@@ -102,6 +115,42 @@ def merge_contact_rmse(items: list[dict]) -> dict:
         raise ValueError(f"merge_contact_rmse: mixed min_f {mins}")
     return _rmse_out(mins.pop(), sum(int(d["n"]) for d in items), sum(float(d["sse"]) for d in items),
                      sum(float(d["sum_err"]) for d in items))
+
+
+# ------------------------------------------------------------------------------------------------ wrench error
+W_CHANNELS = ("Fx", "Fy", "Fz", "Mx", "My", "Mz")
+
+
+def wrench_contact_rmse(w_true, w_pred, min_f: float = CONTACT_F_N) -> dict:
+    """w_true / w_pred: (..., 6) noise-free wrench (Fx, Fy, Fz in N, Mx, My, Mz in N m) and its prediction. Per-channel
+    RMSE / bias (pred - true) on contact steps |w_true[:3]| >= min_f (min_f <= 0: all steps)."""
+    wt = np.asarray(w_true, np.float64)
+    wp = np.asarray(w_pred, np.float64)
+    if wt.shape != wp.shape or wt.ndim < 1 or wt.shape[-1] != 6:
+        raise ValueError(f"wrench_contact_rmse: w_true {wt.shape} vs w_pred {wp.shape} (need (..., 6))")
+    wt, wp = wt.reshape(-1, 6), wp.reshape(-1, 6)
+    sel = np.linalg.norm(wt[:, :3], axis=1) >= float(min_f) if min_f > 0 else np.ones(len(wt), bool)
+    e = wp[sel] - wt[sel]
+    return _wrench_out(float(min_f), int(sel.sum()), (e * e).sum(0).tolist(), e.sum(0).tolist())
+
+
+def _wrench_out(min_f: float, n: int, sse: list, sum_err: list) -> dict:
+    sse = [float(v) for v in sse]
+    sum_err = [float(v) for v in sum_err]
+    return {"min_f": min_f, "n": n, "channels": list(W_CHANNELS), "sse": sse, "sum_err": sum_err,
+            "rmse": [round(math.sqrt(v / n), 5) for v in sse] if n else None,
+            "bias": [round(v / n, 5) for v in sum_err] if n else None}
+
+
+def merge_wrench_contact_rmse(items: list[dict]) -> dict:
+    if not items:
+        raise ValueError("merge_wrench_contact_rmse: empty list")
+    mins = {float(d["min_f"]) for d in items}
+    if len(mins) != 1:
+        raise ValueError(f"merge_wrench_contact_rmse: mixed min_f {mins}")
+    return _wrench_out(mins.pop(), sum(int(d["n"]) for d in items),
+                       np.sum([d["sse"] for d in items], axis=0).tolist(),
+                       np.sum([d["sum_err"] for d in items], axis=0).tolist())
 
 
 # ------------------------------------------------------------------------------------------------ contact force

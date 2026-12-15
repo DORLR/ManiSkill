@@ -8,9 +8,10 @@ Differences to v2 (Handoff 1.2: no look/hover phase, no camera):
     k_ep, noise seed, eps), rebuilt from the plan's seeds for each controller.
   * Rollout: deterministic policy (noise=False) through `PiperEpisode.step` (0.9 mm limit -> BOX/u_cap -> IK
     -> 5 ticks) for at most --steps (240); early termination on success (strict true pose at the end of a step)
-    or force stop (any tick |F_ax| or |F_lat| > 14.7 N; both on one step = failure). Observation per step (HANDOFF
-    12): [x_g, F_obs] = [x + eps (6), ep.f_obs (|noisy Bota vector| at the end of the previous step; reset reading at
-    t = 0)], the same as the training worker; the GRU carries the history. F_obs is a sensor input only.
+    or a cell stop (any tick on the noisy reading: |F_ax| or |F_lat| > 14.7 N, or |M| > 1.91 N m; a stop and strict
+    on one step = failure). Observation per step (HANDOFF 12.1): [x_g, W_obs] = [x + eps (6), ep.w_obs (noisy Bota
+    wrench Fx, Fy, Fz, Mx, My, Mz in the tool frame at the end of the previous step; reset reading at t = 0)], the
+    same as the training worker; the GRU carries the history. W_obs is a sensor input only.
   * `*_inj` suites (integrator's interpretation of v2 semantics on top of the error): as v2, INDEPENDENT scenes with
     the base suite's grasp groups (ep_seed / cam_seed from rng [seed, SUITE_CODE[suite], i, 1 / 2], hole offset
     redrawn from that ep_seed, spec / eps seeds [seed, SUITE_CODE[suite], i, 5 / 6]) plus a deterministic
@@ -27,7 +28,9 @@ grasp's own hole for all its episodes instead).
 
 Output JSON keeps v2's shape (`suites.<s>.error_summary.total`, `episodes[i].group`, `episodes[i].roll[ctrl].strict`)
 so `v2_select_dev.py` works; `roll[ctrl].strict` is the PiPER success (PiperEpisode.success, HANDOFF 9.2 / 10.1).
-Force stops are split by the force that tripped them on the stopping step (`fmax_ax` / `fmax_lat` > 14.7 N; both can).
+`fail_force` = any cell stop. Force stops are split by the force that tripped them on the stopping step (`fmax_ax` /
+`fmax_lat` > 14.7 N; both can); torque stops (|M| > 1.91 N m, `fail_torque`) are counted separately (a step can trip
+both a force and the torque stop).
 HANDOFF 10.5 report per suite: mean noise-free |F| per contact step (|F| >= 1 N, `f_mag_next`) and the lateral travel
 per episode while in contact (sliding mm, blindins.force_metrics on the encoder pose x).
 """
@@ -92,13 +95,13 @@ def _atomic_write_json(obj: dict, path: Path) -> None:
 # ---------------------------------------------------------------------------------------------------------------
 def load_controller(spec: str, root: Path) -> tuple[str, object]:
     """`name=straight_push` or `name=<ckpt.pt>` (train_cam_dyna `ckpt_r{r}.pt`: GRU actor state incl. act_scale and
-    f_scale)."""
+    the per-channel wrench scale w_scale (6,))."""
     name, target = (s.strip() for s in spec.split("=", 1))
     if target == "straight_push":
         from blindins.closed_loop_spiral import StraightPushController
         ctrl = StraightPushController()
     else:
-        from blindins.gru_policy import POLICY_OBS_DIM, BlindGRUPolicy
+        from blindins.gru_policy import POLICY_OBS_DIM, W_DIM, BlindGRUPolicy
         p = Path(target) if Path(target).is_absolute() else root / target
         ck = torch.load(p.resolve(), map_location="cpu", weights_only=True)
         if ck.get("protocol") != PROTOCOL:
@@ -111,10 +114,11 @@ def load_controller(spec: str, root: Path) -> tuple[str, object]:
             raise ValueError(f"CKPT GUARD: {name} ({p}) is not a BlindGRUPolicy state_dict")
         if int(w_in.shape[1]) != POLICY_OBS_DIM:
             raise ValueError(f"CKPT GUARD: {name} ({p}) policy input dim {int(w_in.shape[1])} != {POLICY_OBS_DIM} "
-                             "([x_g, F_obs], HANDOFF 12): checkpoint from an old observation design")
-        f_scale = sd.get("f_scale")
-        if f_scale is None or f_scale.numel() != 1 or not (math.isfinite(float(f_scale)) and float(f_scale) > 0.0):
-            raise ValueError(f"CKPT GUARD: {name} ({p}) missing or invalid policy f_scale ({f_scale!r}, HANDOFF 12)")
+                             "([x_g, W_obs], HANDOFF 12.1): checkpoint from an old observation design")
+        w_scale = sd.get("w_scale")
+        if (w_scale is None or tuple(w_scale.shape) != (W_DIM,) or not bool(torch.isfinite(w_scale).all())
+                or not bool((w_scale > 0).all())):
+            raise ValueError(f"CKPT GUARD: {name} ({p}) missing or invalid policy w_scale ({w_scale!r}, HANDOFF 12.1)")
         ctrl = BlindGRUPolicy(obs_dim=POLICY_OBS_DIM, hidden_dim=int(sd["gru.weight_hh"].shape[1]))
         ctrl.load_state_dict(sd, strict=True)
         ctrl.eval()
@@ -208,17 +212,18 @@ def run_episode(env, spec, ctrl, steps: int, ep_rng_seed: int) -> dict:
     xg_start = ep.x + eps
     ctrl.reset(1)
     torch.manual_seed(int(ep_rng_seed))
-    fmax_ax = fmax_lat = f_true_max = 0.0
+    fmax_ax = fmax_lat = f_true_max = tmax = 0.0
     poses, f_mag = [ep.x.copy()], [0.0]          # pose x_0 in free air (start box)
     rec = None
     for _t in range(int(steps)):
-        obs_t = torch.from_numpy(np.r_[ep.x + eps, ep.f_obs].astype(np.float32)[None, :])
+        obs_t = torch.from_numpy(np.r_[ep.x + eps, ep.w_obs].astype(np.float32)[None, :])
         with torch.no_grad():
             a_t, _ = ctrl.act(obs_t, noise=False)
         a = a_t.detach().cpu().numpy()[0].astype(np.float64)
         rec = ep.step(a)
         fmax_ax, fmax_lat = max(fmax_ax, rec["fmax_ax"]), max(fmax_lat, rec["fmax_lat"])
         f_true_max = max(f_true_max, rec["f_true_max"])
+        tmax = max(tmax, rec["tmax"])
         poses.append(rec["x_next"])
         f_mag.append(float(rec["f_mag_next"]))
         if ep.done:
@@ -229,7 +234,7 @@ def run_episode(env, spec, ctrl, steps: int, ep_rng_seed: int) -> dict:
     if ep.success:
         reason = "ok"
     elif ep.fail_force:
-        reason = "force_stop"
+        reason = "torque_stop" if (rec["fail_torque"] and not rec["fail_force_only"]) else "force_stop"
     elif depth >= L - 1.5:
         reason = "never_entered"
     elif abs(depth) < STRICT_DEPTH_MM:
@@ -237,14 +242,16 @@ def run_episode(env, spec, ctrl, steps: int, ep_rng_seed: int) -> dict:
     else:
         reason = "jam_or_shallow"
     n = int(ep.t)
-    stop_ax = bool(ep.fail_force and rec["fmax_ax"] > F_STOP_N)
-    stop_lat = bool(ep.fail_force and rec["fmax_lat"] > F_STOP_N)
+    stop_ax = bool(ep.fail_force and rec["fail_force_only"] and rec["fmax_ax"] > F_STOP_N)
+    stop_lat = bool(ep.fail_force and rec["fail_force_only"] and rec["fmax_lat"] > F_STOP_N)
+    stop_torque = bool(ep.fail_force and rec["fail_torque"])
     return {
         "strict": bool(ep.success),           # PiPER success (PiperEpisode.success: strict true pose at end of step)
         "success": bool(ep.success),
         "fail_force": bool(ep.fail_force),
         "fail_force_ax": stop_ax,
         "fail_force_lat": stop_lat,
+        "fail_torque": stop_torque,
         "timeout": bool(not ep.success and not ep.fail_force),
         "reason": reason,
         "steps": n,
@@ -252,7 +259,7 @@ def run_episode(env, spec, ctrl, steps: int, ep_rng_seed: int) -> dict:
         "strict_end": bool(tr["strict"]),
         "depth_end_mm": round(depth, 3), "lat_end_mm": round(lat, 3), "ang_end_deg": round(ang, 3),
         "max_f_ax_n": round(fmax_ax, 3), "max_f_lat_n": round(fmax_lat, 3), "max_f_true_n": round(f_true_max, 3),
-        "max_force_n": round(max(fmax_ax, fmax_lat), 3),
+        "max_force_n": round(max(fmax_ax, fmax_lat), 3), "max_torque_nm": round(tmax, 4),
         "contact_f": mean_contact_force(f_mag[1:]),
         "sliding_mm": round(sliding_mm(np.stack(poses), np.asarray(f_mag)), 4),
         "ik_fails": int(ep.ik_fails),
@@ -371,6 +378,7 @@ def summarize(recs: list[dict], ctrl_names: list[str]) -> dict:
         ff = [bool(x and x["fail_force"]) for x in rolls]
         ff_ax = [bool(x and x["fail_force_ax"]) for x in rolls]
         ff_lat = [bool(x and x["fail_force_lat"]) for x in rolls]
+        ff_tq = [bool(x and x["fail_torque"]) for x in rolls]
         to = [bool(x and x["timeout"]) for x in rolls]
         done = [x for x in rolls if x]
         n, k = len(recs), int(sum(ok))
@@ -394,6 +402,7 @@ def summarize(recs: list[dict], ctrl_names: list[str]) -> dict:
             "force_fail_ci95_cluster": _cluster_bootstrap_ci(ff, clusters),
             "force_fail_ax_rate": round(sum(ff_ax) / n, 4) if n else 0.0,
             "force_fail_lat_rate": round(sum(ff_lat) / n, 4) if n else 0.0,
+            "torque_fail_rate": round(sum(ff_tq) / n, 4) if n else 0.0,
             "timeout_rate": round(sum(to) / n, 4) if n else 0.0,
             "fail_reasons": dict(Counter((x["reason"] if x else r["stage"]) for x, r, o in zip(rolls, recs, ok) if not o)),
             "steps_to_success": _pct([x["steps_to_success"] for x in done if x["success"]]),
@@ -406,6 +415,7 @@ def summarize(recs: list[dict], ctrl_names: list[str]) -> dict:
             "max_f_ax_n": _pct([x["max_f_ax_n"] for x in done]),
             "max_f_lat_n": _pct([x["max_f_lat_n"] for x in done]),
             "force_n": _pct([x["max_force_n"] for x in done]),
+            "max_torque_nm": _pct([x["max_torque_nm"] for x in done]),
             "ik_fails_mean": round(float(np.mean([x["ik_fails"] for x in done])), 3) if done else None,
             "strict_end_rate": round(float(np.mean([x["strict_end"] for x in done])), 4) if done else None,
             # steps where strict on the true pose != strict on the encoder x_next (success stays on the true pose)
@@ -452,7 +462,7 @@ def main() -> None:
         "protocol": PROTOCOL, "complete": False,
         "seed": int(args.seed), "steps": int(args.steps), "u_cap_mm": float(args.u_cap), "limit": int(args.limit),
         "inject_radius_mm": float(args.inject_radius_mm), "inject_semantics": "independent_scenes_v2_plus_lateral_injection_on_eps",
-        "hole_from": args.hole_from, "rot_lever_mm": float(ROT_LEVER_MM), "obs": "x_g+f_obs",
+        "hole_from": args.hole_from, "rot_lever_mm": float(ROT_LEVER_MM), "obs": "x_g+w_obs",
         "act_scale": ACT_SCALE.tolist(), "box": BOX.tolist(), "controllers": args.ctrl, "diag_only": False,
         "suites": {},
     }
@@ -507,7 +517,7 @@ def main() -> None:
             cs = summ["controllers"][c]
             print(f"  {c:28s} succ={cs['micro'] * 100:5.1f}% clCI={cs['micro_ci95_cluster']} "
                   f"force_fail={cs['force_fail_rate']:.3f} (ax {cs['force_fail_ax_rate']:.3f} "
-                  f"lat {cs['force_fail_lat_rate']:.3f}) timeout={cs['timeout_rate']:.3f} "
+                  f"lat {cs['force_fail_lat_rate']:.3f}) torque_fail={cs['torque_fail_rate']:.3f} timeout={cs['timeout_rate']:.3f} "
                   f"t_succ50={cs['steps_to_success_median']} |F|contact={cs['mean_f_mag_per_contact_step']} "
                   f"slide={cs['sliding_mm_mean']} fax50={cs['max_f_ax_n'].get('p50')} ik={cs['ik_fails_mean']} "
                   f"reasons={cs['fail_reasons']}", flush=True)

@@ -13,9 +13,11 @@ Frames and privilege:
        eps = pose of H* relative to g (6D mm), so g sits at -eps in the H* frame.
   x_g  the pose part of what the policy sees: x_g = x + eps (100% blind to H*). HIST is the world-model history length
        (not a policy frame stack).
-  obs  policy observation per step (HANDOFF 12): [x_g (6), F_obs (1)], F_obs = |noisy Bota force vector| at the end of
-       the previous step (sim / robot: |F_true + n|; imagination: |F_hat e_ax + n|, `imagined_f_obs`), n ~ N(0,
-       sigma_ep^2 I3), sigma_ep ~ U[0.1, 0.4] N per episode. The critic's observation part stays x_g (OBS_DIM).
+  obs  policy observation per step (HANDOFF 12.1): [x_g (6), W_obs (6)], W_obs = noisy Bota wrench (Fx, Fy, Fz, Mx,
+       My, Mz) in the tool frame at the end of the previous step: W_obs = W + b_ep + n_t (sim / robot: W = W_true;
+       imagination: W = the WM's noise-free W_hat, `imagined_w_obs`), n_t ~ N(0, diag(sigma_F^2 I3, sigma_M^2 I3)),
+       sigma_F ~ U[0.1, 0.4] N and the offset b_ep drawn per episode (`sample_wrench_sensor`, constants of
+       piper_sim.cell). The critic's observation part stays x_g (OBS_DIM).
 """
 from __future__ import annotations
 
@@ -28,6 +30,8 @@ import threading
 import numpy as np
 import torch
 
+from piper_sim.cell import BOTA_OFFSET_F_N, BOTA_OFFSET_M_NM, BOTA_SIGMA_M_PER_F
+
 HIST = 8                      # world-model history buffer length (hist_x / hist_xc hold HIST + 1 poses)
 ACT_SCALE = np.array([0.9, 0.9, 0.9, 0.08, 0.08, 0.08], np.float32)  # mm per step (PiPER: 0.9 mm, Handoff 1.2;
 # the 3-D translation norm <= 0.9 mm is applied by action_limits.limit_action_* in the environment step)
@@ -35,7 +39,8 @@ BOX = np.array([55.0, 14.0, 14.0, 3.0, 3.0, 3.0], np.float32)       # mm box aro
 U_CAP = 2.0
 NOISE_STD = 0.1
 OBS_DIM = 6                   # x_g = x + eps: pose part of the policy observation and the critic's observation
-F_OBS_SIGMA_RANGE = (0.1, 0.4)  # N, per-episode Bota noise std sigma_ep ~ U[0.1, 0.4] (cell: spec.params.bota_sigma)
+W_DIM = 6                     # Bota wrench (Fx, Fy, Fz, Mx, My, Mz), tool frame (HANDOFF 12.1)
+BOTA_SIGMA_F_RANGE = (0.1, 0.4)  # N, per-episode force noise std sigma_F ~ U[0.1, 0.4] (cell.sample_params bota_sigma)
 TILT_RAD_4DEG = math.radians(4.0)  # 4 deg tilt limit in radians (times ROT_LEVER_MM -> mm)
 TILT_MM_PER_PIN = TILT_RAD_4DEG    # Back-compat alias
 
@@ -121,20 +126,47 @@ def reward(x: torch.Tensor, r_pred: torch.Tensor, pin_mm: torch.Tensor, cfg: Rew
     )
 
 
-def sample_f_obs_sigma(B: int, device) -> torch.Tensor:
-    """Per-episode Bota noise std sigma_ep ~ U[0.1, 0.4] N, (B,)."""
-    lo, hi = F_OBS_SIGMA_RANGE
-    u = torch.rand((int(B),), dtype=torch.float32, device=device)
-    return lo + (hi - lo) * u
+def sample_wrench_sensor(B: int, device) -> tuple[torch.Tensor, torch.Tensor]:
+    """Per-episode Bota sensor model of the cell (HANDOFF 12.1): returns (sigma (B, 6), b_ep (B, 6)).
+
+    sigma = (sigma_F x3, sigma_M x3) with sigma_F ~ U[0.1, 0.4] N and sigma_M = BOTA_SIGMA_M_PER_F * sigma_F; b_ep =
+    constant offset, force U[-BOTA_OFFSET_F_N, BOTA_OFFSET_F_N] N and torque U[-BOTA_OFFSET_M_NM, BOTA_OFFSET_M_NM] N m
+    per axis (same law as piper_sim.cell.sample_params / PiperCell.wrench)."""
+    lo, hi = BOTA_SIGMA_F_RANGE
+    B = int(B)
+    sf = lo + (hi - lo) * torch.rand((B, 1), dtype=torch.float32, device=device)
+    sigma = torch.cat([sf.expand(B, 3), (float(BOTA_SIGMA_M_PER_F) * sf).expand(B, 3)], dim=-1)
+    half = torch.tensor([BOTA_OFFSET_F_N] * 3 + [BOTA_OFFSET_M_NM] * 3, dtype=torch.float32, device=device)
+    b_ep = (2.0 * torch.rand((B, W_DIM), dtype=torch.float32, device=device) - 1.0) * half
+    return sigma, b_ep
 
 
-def imagined_f_obs(f_hat: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
-    """Imagined force reading F_obs = |F_hat e_ax + n|, n ~ N(0, sigma^2 I3) (HANDOFF 12), (B,).
+# WM wrench loss / target scale floor (DECISIONS 25): mean sigma_F of U[0.1, 0.4] = 0.25 N for the force channels and
+# 0.25 N x BOTA_SIGMA_M_PER_F for the torque channels, so channels far below the sensor noise are not blown up.
+W_SCALE_FLOOR = np.array([0.25] * 3 + [0.25 * BOTA_SIGMA_M_PER_F] * 3, np.float32)
+W_SCALE_FLOOR.setflags(write=False)
 
-    `f_hat` (B,) is the WM's noise-free |F| (clamped at 0 here; F_hat = 0 gives the free-air reading |n|), `sigma` (B,)
-    the episode's noise std. Same definition as the sim / robot reading |F_true + n| with the force on the axis."""
-    n = torch.randn((f_hat.shape[0], 3), dtype=f_hat.dtype, device=f_hat.device) * sigma.to(f_hat.dtype)[:, None]
-    return torch.sqrt((f_hat.clamp(min=0.0) + n[:, 0]) ** 2 + n[:, 1] ** 2 + n[:, 2] ** 2)
+
+def wrench_scales(w_true: np.ndarray, w_obs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per-channel wrench scales of the offline pool (HANDOFF 12.1, DECISIONS 25), both (6,) float32:
+    w_scale = max(std(W_true), W_SCALE_FLOOR) (WM loss / target scale), w_obs_scale = std(W_obs) (policy obs scale)."""
+    wt = np.asarray(w_true, np.float64).reshape(-1, W_DIM)
+    wo = np.asarray(w_obs, np.float64).reshape(-1, W_DIM)
+    if len(wt) < 2 or len(wo) < 2:
+        raise ValueError(f"wrench_scales needs >= 2 rows, got {len(wt)} / {len(wo)}")
+    w_scale = np.maximum(wt.std(axis=0), W_SCALE_FLOOR).astype(np.float32)
+    w_obs_scale = wo.std(axis=0).astype(np.float32)
+    if not (np.isfinite(w_obs_scale).all() and (w_obs_scale > 0).all()):
+        raise ValueError(f"W_obs std must be finite > 0 per channel, got {w_obs_scale}")
+    return w_scale, w_obs_scale
+
+
+def imagined_w_obs(w_hat: torch.Tensor, sigma: torch.Tensor, b_ep: torch.Tensor) -> torch.Tensor:
+    """Imagined wrench reading W_obs = W_hat + b_ep + n, n ~ N(0, diag(sigma^2)) (HANDOFF 12.1), (B, 6).
+
+    `w_hat` (B, 6) is the WM's noise-free wrench (zeros = free air: W_obs_0 = b_ep + n); `sigma`, `b_ep` from
+    `sample_wrench_sensor`. Same law as the sim / robot reading W_true + b_ep + n_t."""
+    return w_hat + b_ep.to(w_hat.dtype) + torch.randn_like(w_hat) * sigma.to(w_hat.dtype)
 
 
 def assert_test_split_integrity(

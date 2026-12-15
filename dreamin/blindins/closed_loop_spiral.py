@@ -1,8 +1,8 @@
-"""Scripted blind baseline on the policy observation [x_g, F_obs] (HANDOFF 12).
+"""Scripted blind baseline on the policy observation [x_g, W_obs] (HANDOFF 12.1).
 
-Same interface as `blindins.gru_policy.BlindGRUPolicy`: `reset(B)`, `act(obs (B, 7), noise) -> (a (B, 6), None)`,
-`act_scale`. Uses x_g = obs[..., :6] only (ignores F_obs); no access to the true pose, eps or the port (no contact
-rules, HANDOFF Section 10).
+Same interface as `blindins.gru_policy.BlindGRUPolicy`: `reset(B)`, `act(obs (B, 12), noise) -> (a (B, 6), None)`,
+`act_scale`. Uses x_g = obs[..., :6] only (ignores the wrench W_obs = obs[..., 6:]); no access to the true pose, eps
+or the port (no contact rules, HANDOFF Section 10).
 """
 from __future__ import annotations
 

@@ -26,11 +26,14 @@ Primitives (mode id in the npz `mode` column; mix as before Section 10):
 Any primitive that finds the hole pushes to seat / withdraws as hole_entry does.
 
 Row count: per train grasp exactly trajs_per_grasp x steps_per_traj rows. A trajectory that ends early (force stop
-14.7 N, or success = strict pose at the end of a step) is kept, and further trajectories are collected for that grasp-block
+14.7 N or torque stop 1.91 N m, or success = strict pose at the end of a step) is kept, and further trajectories are collected for that grasp-block
 until its row quota is met (the last one is cut at the quota). The counts are reported in the meta json.
 
-Output: `<out>.npz` per notes/INTERFACES_step3.md (Section 10 contract: no rule columns, `f_mag_next` = noise-free |F|
-at the end of the step = WM force target) and `<out>_meta.json` (`complete: true` only when finished, `rules: "none"`).
+Output: `<out>.npz` per notes/INTERFACES_step3.md (Section 10 contract: no rule columns; Section 12.1 contract:
+`w_true_next` (6) = noise-free tool-point wrench at the end of the step = WM force target, `w_obs_next` (6) = noisy
+reading, `tmax` = max tick |M| of the noisy reading, `fail_torque` = the cell's torque stop on that step; `f_mag_next` =
+|w_true_next[:3]|) and `<out>_meta.json` (`complete: true` only when finished, `rules: "none"`,
+`wrench: "tool_point_6axis"`).
 """
 from __future__ import annotations
 
@@ -329,8 +332,9 @@ class Script:
 
 # ------------------------------------------------------------------------------------------------ one job
 ROW_KEYS_EP = ("pin_mm", "k_ep", "u_cap", "bota_sigma")          # per episode, repeated per row
-ROW_KEYS_F32 = ("f_ax_next", "f_true_ax_next", "f_mag_next", "f_obs_next", "fmax_ax", "fmax_lat")
-ROW_KEYS_BOOL = ("strict_true",)
+ROW_KEYS_F32 = ("f_ax_next", "f_true_ax_next", "f_mag_next", "fmax_ax", "fmax_lat", "tmax")
+ROW_KEYS_W = ("w_obs_next", "w_true_next")                       # (n, 6) wrench Fx, Fy, Fz, Mx, My, Mz (HANDOFF 12.1)
+ROW_KEYS_BOOL = ("strict_true", "fail_torque")
 
 
 def _run_traj(env, grasp_rec: dict, mode: str, q_id: int, steps: int, rng, sampler) -> dict:
@@ -377,6 +381,8 @@ def _run_traj(env, grasp_rec: dict, mode: str, q_id: int, steps: int, rng, sampl
     }
     for k in ROW_KEYS_F32:
         out[k] = np.array([r[k] for r in recs], np.float32)
+    for k in ROW_KEYS_W:
+        out[k] = np.stack([np.asarray(r[k], np.float64).reshape(6) for r in recs]).astype(np.float32)
     for k in ROW_KEYS_BOOL:
         out[k] = np.array([bool(r[k]) for r in recs], bool)
     # statistics only (privileged, not written to the npz): true depth left BEFORE step t (row t's state)
@@ -395,6 +401,8 @@ def _run_traj(env, grasp_rec: dict, mode: str, q_id: int, steps: int, rng, sampl
         "sec": time.time() - t0, "end_phase": sc.phase, "fail_t": n - 1 if ep.fail_force else -1,
         "stop_axial": bool(ep.fail_force and recs[-1]["fmax_ax"] > F_STOP_N),
         "stop_lateral": bool(ep.fail_force and recs[-1]["fmax_lat"] > F_STOP_N),
+        "stop_torque": bool(ep.fail_force and recs[-1]["fail_torque"]),
+        "tmax": round(float(out["tmax"].max()), 5),
         "sliding_mm": round(sliding_mm(poses, f_at), 4),
         "contact_steps": int(out["_contact"]["n"]), "contact_f_sum": float(out["_contact"]["sum"]),
         "f_mag_max": round(float(out["f_mag_next"].max()), 4),
@@ -542,7 +550,8 @@ def main() -> None:
             infos = [tr["info"] for tr in res["trajs"]]
             print(f"[COLLECT] {res['grasp']:6s} b{res['block']} trajs={len(infos)} rows={sum(i['n'] for i in infos)} "
                   f"topup={res['n_topup']} force_stop={sum(i['fail_force'] for i in infos)} "
-                  f"(ax {sum(i['stop_axial'] for i in infos)} lat {sum(i['stop_lateral'] for i in infos)}) "
+                  f"(ax {sum(i['stop_axial'] for i in infos)} lat {sum(i['stop_lateral'] for i in infos)} "
+                  f"torque {sum(i['stop_torque'] for i in infos)}) "
                   f"success_end={sum(i['success'] for i in infos)} ({time.time() - t0:.1f}s)", flush=True)
         pool_ok = True
     finally:
@@ -557,7 +566,7 @@ def main() -> None:
     # ---- assemble, deterministic order (grasp, block, local_idx)
     results.sort(key=lambda r: (r["gid"], r["block"]))
     cols: dict[str, list] = {k: [] for k in ("x", "xc", "dx", "t", *ROW_KEYS_EP, "mode", "traj", "grasp",
-                                             "port", *ROW_KEYS_F32, *ROW_KEYS_BOOL,
+                                             "port", *ROW_KEYS_F32, *ROW_KEYS_W, *ROW_KEYS_BOOL,
                                              "_depth_left")}
     infos = []
     traj_id = 0
@@ -607,12 +616,17 @@ def main() -> None:
     sec_traj = [i["sec"] for i in infos]
     elapsed = time.time() - t0
     rate = lambda b: round(float(np.mean(b)), 5)  # noqa: E731
+    from piper_sim.cell import TORQUE_STOP_NM
+
     n_contact = int(sum(i["contact_steps"] for i in infos))
+    w_true = arr["w_true_next"].astype(np.float64)
+    contact = arr["f_mag_next"] >= CONTACT_F_N
     f_contact_sum = float(sum(i["contact_f_sum"] for i in infos))
     meta = {
         "protocol": PROTOCOL,
         "complete": True,
         "rules": "none",                      # HANDOFF 10: no contact rules (pipeline refuses rule-era pools)
+        "wrench": "tool_point_6axis",         # HANDOFF 12.1: w_true_next / w_obs_next (pipeline refuses older pools)
         "smoke_limit_grasps": int(args.limit_grasps) if smoke else 0,
         "rot_lever_mm": float(ROT_LEVER_MM),
         "act_scale": ACT_SCALE.tolist(),
@@ -647,9 +661,11 @@ def main() -> None:
             "trajs": sum(1 for i in infos if i["fail_force"]),
             "axial_gt_14p7": sum(1 for i in infos if i["stop_axial"]),
             "lateral_gt_14p7": sum(1 for i in infos if i["stop_lateral"]),
+            "torque_gt_1p91": sum(1 for i in infos if i["stop_torque"]),
             "by_mode": {m: sum(1 for i in infos if i["fail_force"] and i["mode"] == m) for m in MODES},
             "axial_by_mode": {m: sum(1 for i in infos if i["stop_axial"] and i["mode"] == m) for m in MODES},
             "lateral_by_mode": {m: sum(1 for i in infos if i["stop_lateral"] and i["mode"] == m) for m in MODES},
+            "torque_by_mode": {m: sum(1 for i in infos if i["stop_torque"] and i["mode"] == m) for m in MODES},
         },
         "contact": {
             "contact_f_n": CONTACT_F_N,
@@ -677,6 +693,15 @@ def main() -> None:
             "fmax_lat_per_row_contact": _pct(arr["fmax_lat"][arr["f_mag_next"] >= CONTACT_F_N]),
             "trajs_fmax_gt_10n": int((traj_fmax > 10.0).sum()),
             "force_stop_n": F_STOP_N,
+            "torque_stop_nm": TORQUE_STOP_NM,
+        },
+        "wrench_stats": {                     # noise-free tool-point wrench on contact rows (|F| >= 1 N)
+            "channels": ["Fx", "Fy", "Fz", "Mx", "My", "Mz"],
+            "w_true_std_contact": [round(float(v), 5) for v in w_true[contact].std(0)] if contact.any() else None,
+            "w_true_std_all": [round(float(v), 5) for v in w_true.std(0)],
+            "w_true_mean_contact": [round(float(v), 5) for v in w_true[contact].mean(0)] if contact.any() else None,
+            "torque_mag_contact": _pct(np.linalg.norm(w_true[contact, 3:], axis=1)),
+            "tmax_per_traj": _pct([i["tmax"] for i in infos]),
         },
         "motion": {
             "free_rows": int(free.sum()),

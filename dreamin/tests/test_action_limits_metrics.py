@@ -6,7 +6,8 @@
    behaviour (3-D translation norm <= 0.9 mm, direction kept, rotation untouched, small actions unchanged);
    `apply_cmd_limits_np` vs `core.apply_cmd_limits` (box clip, 6-D lead cap); constants.
 2. `force_metrics`: stop agreement (exact / +-tol matching, sequence boundaries, mask, threshold strictly >, merge,
-   empty denominators), contact RMSE / bias and merge, mean contact force and merge, sliding.
+   empty denominators; boolean predicted stops for any cell stop, HANDOFF 12.1), contact RMSE / bias and merge,
+   per-channel wrench RMSE on contact steps and merge (12.1), mean contact force and merge, sliding.
 """
 from __future__ import annotations
 
@@ -172,6 +173,59 @@ def test_contact_rmse_and_merge():
     assert m["n"] == r["n"] and np.isclose(m["rmse"], r["rmse"]) and np.isclose(m["bias"], r["bias"])
     assert _raises(lambda: fm.merge_contact_rmse([r, a]))
     assert _raises(lambda: fm.contact_rmse(ft, fp[:3]))
+
+
+def test_stop_agreement_bool_prediction():
+    """Any cell stop (force or torque): a boolean predicted stop gives the same matching as a thresholded value."""
+    T = 12
+    stop = np.zeros(T, bool)
+    stop[[3, 9]] = True
+    tq = np.zeros(T)
+    tq[[4, 9]] = 2.5                                                   # e.g. predicted |M| vs 1.91 N m
+    r_val = fm.stop_agreement(stop, tq, thr=1.91)
+    r_bool = fm.stop_agreement(stop, stop_pred=tq > 1.91)
+    for k in ("n_true", "n_pred", "hit_true_exact", "hit_true_tol", "hit_pred_tol", "recall_tol", "precision_exact"):
+        assert r_val[k] == r_bool[k], k
+    assert r_bool["thr"] is None and r_bool["recall_exact"] == 0.5 and r_bool["recall_tol"] == 1.0
+    # union of a force and a torque prediction vs the any-stop truth
+    f_hat = np.zeros(T)
+    f_hat[3] = 20.0
+    any_pred = (f_hat > 14.7) | (tq > 1.91)
+    r = fm.stop_agreement(stop, stop_pred=any_pred, tol=0)
+    assert r["n_pred"] == 3 and r["hit_true_exact"] == 2 and r["recall_exact"] == 1.0 and r["precision_exact"] == 0.6667
+    m = fm.merge_stop_agreement([fm.stop_agreement(stop[:6], stop_pred=any_pred[:6]),
+                                 fm.stop_agreement(stop[6:], stop_pred=any_pred[6:])])
+    assert m["thr"] is None and m["n_true"] == 2 and m["n_pred"] == 3
+    assert _raises(lambda: fm.merge_stop_agreement([r_bool, r_val]))  # bool and thresholded results do not mix
+    assert _raises(lambda: fm.stop_agreement(stop))                    # neither prediction
+    assert _raises(lambda: fm.stop_agreement(stop, tq, stop_pred=any_pred))   # both
+    assert _raises(lambda: fm.stop_agreement(stop, stop_pred=any_pred[:5]))
+
+
+def test_wrench_contact_rmse_and_merge():
+    rng = np.random.default_rng(0)
+    wt = np.zeros((6, 6))
+    wt[:, 2] = [0.0, -0.5, -2.0, -5.0, -1.0, 0.0]                      # |F| >= 1 N on rows 2, 3, 4
+    wt[:, 3:] = rng.normal(0, 0.1, (6, 3))
+    e = np.zeros((6, 6))
+    e[:, 0] = 1.0                                                      # Fx error 1 N everywhere
+    e[:, 4] = [9, 9, 0.1, -0.1, 0.1, 9]                                # My error 0.1 N m on contact rows only
+    wp = wt + e
+    r = fm.wrench_contact_rmse(wt, wp)
+    assert r["n"] == 3 and r["channels"] == ["Fx", "Fy", "Fz", "Mx", "My", "Mz"]
+    assert np.allclose(r["rmse"], [1, 0, 0, 0, 0.1, 0]) and np.allclose(r["bias"], [1, 0, 0, 0, 0.1 / 3, 0], atol=1e-5)
+    a = fm.wrench_contact_rmse(wt, wp, min_f=0.0)
+    assert a["n"] == 6 and a["rmse"][4] > 5
+    assert fm.wrench_contact_rmse(np.zeros((3, 6)), np.ones((3, 6)))["rmse"] is None
+    # (T, B, 6) input and exact merge
+    m = fm.merge_wrench_contact_rmse([fm.wrench_contact_rmse(wt[:3], wp[:3]), fm.wrench_contact_rmse(wt[3:], wp[3:])])
+    assert m["n"] == 3 and np.allclose(m["rmse"], r["rmse"]) and np.allclose(m["bias"], r["bias"])
+    r3 = fm.wrench_contact_rmse(wt.reshape(3, 2, 6), wp.reshape(3, 2, 6))
+    assert r3["rmse"] == r["rmse"]
+    assert _raises(lambda: fm.merge_wrench_contact_rmse([r, a]))
+    assert _raises(lambda: fm.merge_wrench_contact_rmse([]))
+    assert _raises(lambda: fm.wrench_contact_rmse(wt, wp[:, :3]))
+    assert _raises(lambda: fm.wrench_contact_rmse(wt[:, :3], wp[:, :3]))
 
 
 def test_mean_contact_force_and_merge():

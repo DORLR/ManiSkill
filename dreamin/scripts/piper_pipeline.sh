@@ -30,11 +30,13 @@ is_done() {
     [[ -s "$f" ]] || return 1
     if [[ "$f" == *.json ]]; then "$PY" -c 'import json,sys; assert json.load(open(sys.argv[1])).get("complete") is True' "$f" 2>/dev/null || return 1; fi
 }
-pool_done() {  # the full offline pool without rules (HANDOFF 10) only: a smoke collection or a rule-era pool
-               # (no "rules": "none" / "contact" block, or rule counts in its meta) at the same path must not count
+pool_done() {  # the full offline pool without rules (HANDOFF 10) with the 6-axis wrench (HANDOFF 12.1) only: a smoke
+               # collection, a rule-era pool (no "rules": "none" / "contact" block, or rule counts in its meta) or a
+               # pre-12.1 pool without w_true_next ("wrench": "tool_point_6axis") at the same path must not count
     "$PY" -c 'import json,sys; m=json.load(open(sys.argv[1]))
 assert m.get("complete") is True and m.get("total_rows") == 153600 and m.get("smoke_limit_grasps") == 0
 assert m.get("rules") == "none" and "force_stop" in m and "contact" in m and "rule_counts" not in m and "r2_fires_per_traj" not in m
+assert m.get("wrench") == "tool_point_6axis" and "torque_gt_1p91" in m["force_stop"]
 assert m.get("trajs_per_grasp") == 40 and m.get("steps_per_traj") == 120 and m.get("n_train_grasps") == 32 and m.get("seed") == 20261214' "$1" 2>/dev/null
 }
 run_step() {  # run_step <name> <done-file> <cmd...>
@@ -54,7 +56,7 @@ run_step() {  # run_step <name> <done-file> <cmd...>
 
 # 1. offline pool: 32 train grasps x 40 trajectories x 120 steps = 153,600 rows (HANDOFF 1.4/1.5)
 if [[ -e "${STATES%.npz}_meta.json" ]] && ! pool_done "${STATES%.npz}_meta.json"; then
-    echo "[PIPE] $STATES exists but is not the full 153,600-row pool; move it away first"; exit 1
+    echo "[PIPE] $STATES exists but is not the full 153,600-row 12.1 (6-axis wrench) pool; move it away first"; exit 1
 fi
 run_step collect "${STATES%.npz}_meta.json" \
     "$PY" scripts/piper_collect_offline.py --out "$STATES" --trajs-per-grasp 40 --steps-per-traj 120 \

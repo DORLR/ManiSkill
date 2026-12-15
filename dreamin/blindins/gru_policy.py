@@ -1,12 +1,13 @@
 """Recurrent blind GRU policy and history-state asymmetric critic.
 
-Policy observation per step (HANDOFF 12): obs_t = [x_g (6), F_obs (1)] with x_g = x + eps (goal frame) and F_obs =
-|noisy Bota force vector| at the end of the previous step (t = 0: the reset reading). Normalisation: dims 0..5 with
-fixed mean / std set once from data (`set_stats`, as v2); dim 6 = F_obs / f_scale (the WM bundle's force scale), stored
-as a buffer so it travels with the state_dict. F_obs is a sensor input only (no thresholds, no overrides). The policy
-keeps a 192-D GRU belief over the episode; its action head sees the GRU state and the normalised observation.
+Policy observation per step (HANDOFF 12.1): obs_t = [x_g (6), W_obs (6)] with x_g = x + eps (goal frame) and W_obs =
+noisy Bota wrench (Fx, Fy, Fz, Mx, My, Mz) in the tool frame at the end of the previous step (t = 0: the reset reading).
+Normalisation: dims 0..5 with fixed mean / std set once from data (`set_stats`, as v2); dims 6..11 = W_obs / w_scale
+(per channel, the WM bundle's wrench scale), stored as a buffer so it travels with the state_dict. W_obs is a sensor
+input only (no thresholds, no overrides). The policy keeps a 192-D GRU belief over the episode; its action head sees
+the GRU state and the normalised observation.
 The critic `V(o_{0:t}, s_priv_t)` (Baisero & Amato, AAMAS 2022) runs its own GRU over the 6-D x_g plus the privileged
-state (training only; unchanged by HANDOFF 12).
+state (training only; unchanged by HANDOFF 12 / 12.1).
 """
 from __future__ import annotations
 
@@ -18,7 +19,8 @@ import torch.nn as nn
 from blindins.core import NOISE_STD, _as_cloned_act_scale
 
 XG_DIM = 6                       # x_g = x + eps (critic observation; policy obs dims 0..5)
-POLICY_OBS_DIM = XG_DIM + 1      # [x_g, F_obs] (HANDOFF 12)
+W_DIM = 6                        # Bota wrench (Fx, Fy, Fz, Mx, My, Mz), tool frame
+POLICY_OBS_DIM = XG_DIM + W_DIM  # [x_g, W_obs] (HANDOFF 12.1)
 
 
 def _stats(X: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -28,20 +30,20 @@ def _stats(X: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 class BlindGRUPolicy(nn.Module):
-    """Stateful blind GRU actor on [x_g, F_obs] with a skip connection from the normalised observation to the head."""
+    """Stateful blind GRU actor on [x_g, W_obs] with a skip connection from the normalised observation to the head."""
 
     def __init__(self, obs_dim: int = POLICY_OBS_DIM, hidden_dim: int = 192, act_scale=None,
                  noise_std: float = NOISE_STD):
         super().__init__()
         if int(obs_dim) != POLICY_OBS_DIM:
-            raise ValueError(f"obs_dim must be {POLICY_OBS_DIM} ([x_g, F_obs], HANDOFF 12), got {obs_dim}")
+            raise ValueError(f"obs_dim must be {POLICY_OBS_DIM} ([x_g, W_obs], HANDOFF 12.1), got {obs_dim}")
         if hidden_dim < 32:
             raise ValueError(f"hidden_dim must be >= 32, got {hidden_dim}")
         self.obs_dim = POLICY_OBS_DIM
         self.hidden_dim = int(hidden_dim)
         self.register_buffer("mu", torch.zeros(XG_DIM))
         self.register_buffer("sd", torch.ones(XG_DIM))
-        self.register_buffer("f_scale", torch.ones(()))
+        self.register_buffer("w_scale", torch.ones(W_DIM))
         self.register_buffer("act_scale", _as_cloned_act_scale(act_scale))
         self.noise_std = float(noise_std)
 
@@ -74,22 +76,23 @@ class BlindGRUPolicy(nn.Module):
         nn.init.orthogonal_(linears[-1].weight, gain=0.01)
         nn.init.constant_(linears[-1].bias, 0.0)
 
-    def set_stats(self, X: torch.Tensor, f_scale: float):
-        """X: (N >= 16, 6) x_g samples (dims 0..5 mean / std, v2); f_scale: WM force scale (N) for dim 6."""
+    def set_stats(self, X: torch.Tensor, w_scale):
+        """X: (N >= 16, 6) x_g samples (dims 0..5 mean / std, v2); w_scale: (6,) WM wrench scale per channel (N, N m)
+        for dims 6..11."""
         if X.ndim != 2 or X.shape[0] < 16 or X.shape[1] != XG_DIM:
             raise ValueError(f"Expected (N>=16, {XG_DIM}) x_g tensor, got {tuple(X.shape)}")
         if not bool(torch.isfinite(X).all().item()):
             raise ValueError("Non-finite values in BlindGRUPolicy.set_stats")
-        fs = float(f_scale)
-        if not (math.isfinite(fs) and fs > 0.0):
-            raise ValueError(f"f_scale must be finite > 0, got {f_scale!r}")
+        ws = torch.as_tensor(w_scale, dtype=self.w_scale.dtype).detach().to(self.w_scale.device)
+        if ws.shape != (W_DIM,) or not bool(torch.isfinite(ws).all().item()) or not bool((ws > 0).all().item()):
+            raise ValueError(f"w_scale must be ({W_DIM},) finite > 0, got {w_scale!r}")
         mu, sd = _stats(X)
         self.mu.copy_(mu)
         self.sd.copy_(sd)
-        self.f_scale.fill_(fs)
+        self.w_scale.copy_(ws)
 
     def _norm(self, obs: torch.Tensor) -> torch.Tensor:
-        return torch.cat([(obs[..., :XG_DIM] - self.mu) / self.sd, obs[..., XG_DIM:] / self.f_scale], dim=-1)
+        return torch.cat([(obs[..., :XG_DIM] - self.mu) / self.sd, obs[..., XG_DIM:] / self.w_scale], dim=-1)
 
     def reset(self, batch_size: int = 1):
         _ = batch_size
@@ -97,7 +100,7 @@ class BlindGRUPolicy(nn.Module):
         self.last_pre = None
 
     def step_blind(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """One step on obs (B, 7); advances the GRU state. Returns (pre-tanh action (B, 6), new state (B, hidden))."""
+        """One step on obs (B, 12); advances the GRU state. Returns (pre-tanh action (B, 6), new state (B, hidden))."""
         if obs.ndim != 2 or obs.shape[1] != self.obs_dim:
             raise ValueError(f"Expected (B, {self.obs_dim}) tensor, got {tuple(obs.shape)}")
         B = obs.shape[0]
@@ -116,7 +119,7 @@ class BlindGRUPolicy(nn.Module):
         return a, h
 
     def forward_seq(self, obs_seq: torch.Tensor, h0: torch.Tensor | None = None) -> torch.Tensor:
-        """Pre-tanh actions (H, B, 6) for an observation sequence (H, B, 7) from state h0 (zeros if None)."""
+        """Pre-tanh actions (H, B, 6) for an observation sequence (H, B, 12) from state h0 (zeros if None)."""
         if obs_seq.ndim != 3 or obs_seq.shape[-1] != self.obs_dim:
             raise ValueError(f"Expected (H, B, {self.obs_dim}), got {tuple(obs_seq.shape)}")
         H, B, _ = obs_seq.shape

@@ -1,17 +1,18 @@
-"""WM force output |F| (Handoff 9.3, 10.3: noise-free contact force magnitude, npz key `f_mag_next`).
-Plain asserts; run as a script or with pytest:
+"""WM wrench output (HANDOFF 12.1: noise-free 6-axis Bota wrench W at the end of the step, npz key `w_true_next`;
+per-channel scales w_scale / w_obs_scale in the bundle, DECISIONS 25). Plain asserts; run as a script or with pytest:
 
     PYTHONPATH=R:R/dreamin python dreamin/tests/test_wm_force.py
 
-Synthetic trajectories with dx = 0.5 * (cmd - x) and the force target f = 3 * max(0, x_ax + 16) N.
-1. `extract_1step_transitions` returns f = f_mag_next[t] on the same rows as dx.
-2. Small Cont and Cat ensembles learn the force (RMSE well below the target std) and dx at the same time.
-3. TransitionBank carries f through push / sample / state_dict_cpu round trip.
-4. Bundle round trip keeps the force scale and output; a bundle without force scale is rejected.
-5. step(..., return_force=True): shape (B,), last element, same member choice as dx (Cont TS1 member / mean;
+Synthetic trajectories with dx = 0.5 * (cmd - x) and the wrench target W = c * (0.2 y, 0.2 z, -1, 0.01 z, -0.01 y, 0),
+c = 3 * max(0, x_ax + 16) N (Mz identically 0: its scale comes from the noise floor).
+1. `extract_1step_transitions` returns f = w_true_next[t] (N, 6) on the same rows as dx.
+2. `wrench_scales`: w_scale = max(std W_true, floor), w_obs_scale = std W_obs.
+3. Small Cont and Cat ensembles learn the wrench (per-channel RMSE well below the scale) and dx at the same time.
+4. TransitionBank carries f (N, 6) through push / sample / state_dict_cpu round trip.
+5. Bundle round trip keeps both scales and the output; a bundle without / with an invalid scale is rejected.
+6. step(..., return_force=True): shape (B, 6), last element, same member choice as dx (Cont TS1 member / mean;
    Cat member mean = predict_force).
-6. Gate-0 diagnostics (cat_wm.run_gate0_diagnostics) still run on the force-aware models with a [x_g, F_obs] policy;
-   the policy gets F_obs = |F_hat e_ax + n| from the WM force (HANDOFF 12).
+7. Gate-0 diagnostics (cat_wm.run_gate0_diagnostics) run with a 12-D [x_g, W_obs] policy; W_obs = W_hat + b_ep + n.
 """
 from __future__ import annotations
 
@@ -28,17 +29,21 @@ import torch
 
 from blindins.cat_wm import CatARWorldModelEnsemble, TransitionBank, build_symlog_bins, extract_1step_transitions
 from blindins.cont_wm import ContMSEWorldModelEnsemble
+from blindins.core import W_SCALE_FLOOR, wrench_scales
 
 DEV = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 PIN = 15.0
 
 
-def _force(x_ax: np.ndarray) -> np.ndarray:
-    return 3.0 * np.maximum(0.0, x_ax + 16.0)
+def _force(x: np.ndarray) -> np.ndarray:
+    """(N, 6) synthetic noise-free wrench of poses x (N, 6)."""
+    c = 3.0 * np.maximum(0.0, x[:, 0] + 16.0)
+    y, z = x[:, 1], x[:, 2]
+    return np.stack([0.2 * y * c, 0.2 * z * c, -c, 0.01 * z * c, -0.01 * y * c, 0.0 * c], axis=-1)
 
 
 def _make_data(n_traj: int = 300, T: int = 24, seed: int = 0):
-    """Flat offline-npz-like rows; x[t+1] = x[t] + 0.5 * (xc[t] - x[t]); f_mag_next[t] = 3 max(0, x_ax[t] + 16)."""
+    """Flat offline-npz-like rows; x[t+1] = x[t] + 0.5 * (xc[t] - x[t]); w_true_next[t] = _force(x[t])."""
     rng = np.random.default_rng(seed)
     lead_sd = np.array([0.8, 0.5, 0.5, 0.05, 0.05, 0.05])
     xs, xcs, dxs = [], [], []
@@ -64,21 +69,22 @@ def _make_data(n_traj: int = 300, T: int = 24, seed: int = 0):
     return {
         "x": x, "xc": xc, "dx": np.concatenate(dxs).astype(np.float32), "traj": traj, "t": t_arr,
         "pin_mm": np.full(len(x), PIN, np.float32),
-        "f_mag_next": _force(x[:, 0]).astype(np.float32),
+        "w_true_next": _force(x).astype(np.float32),
+        "w_obs_next": (_force(x) + rng.normal(0.0, 1.0, (len(x), 6)) * np.r_[[0.25] * 3, [0.0095] * 3]).astype(np.float32),
     }
 
 
 def _extract(z):
     cond = np.zeros((len(z["x"]), 0), np.float32)
     mask = np.ones(len(z["x"]), bool)
-    return extract_1step_transitions(z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], mask, z["f_mag_next"])
+    return extract_1step_transitions(z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], mask, z["w_true_next"])
 
 
 def _tensors(tr):
     return [torch.as_tensor(a, device=DEV) for a in tr]
 
 
-def _build(kind: str, tr, seed: int = 0):
+def _build(kind: str, tr, seed: int = 0, w_obs=None):
     hx, hxc, cmd, cond, pin, dx, f = tr
     kw = dict(A_lin=np.zeros((6, 6)), B_lin=np.zeros((6, 6)), n_members=3, width=96, depth=2, head_hidden=64, seed=seed)
     if kind == "cont":
@@ -89,7 +95,7 @@ def _build(kind: str, tr, seed: int = 0):
     wm = wm.to(DEV)
     t = _tensors(tr)
     wm.set_input_stats(t[0], t[1], t[2], t[3], t[4])
-    wm.set_force_stats(float(f.std()))
+    wm.set_force_stats(*wrench_scales(f, f + np.random.default_rng(seed).normal(0.0, 0.3, f.shape) if w_obs is None else w_obs))
     return wm
 
 
@@ -118,24 +124,48 @@ def test_extract_returns_force_rows():
     tr = _extract(z)
     assert len(tr) == 7
     hx, _hxc, _cmd, _cond, _pin, dx, f = tr
-    assert f.shape == (len(hx),) and f.dtype == np.float32
-    np.testing.assert_allclose(f, _force(hx[:, -1, 0]), atol=1e-5)
+    assert f.shape == (len(hx), 6) and f.dtype == np.float32
+    np.testing.assert_allclose(f, _force(hx[:, -1]), atol=1e-4)
     np.testing.assert_allclose(dx, 0.5 * (_cmd - hx[:, -1]), atol=1e-5)
     # every row t >= 3 is a transition, including the last row of each trajectory
     assert len(hx) == 20 * (10 - 3)
     # empty extraction keeps the 7-tuple
     short = {k: v[:3] for k, v in z.items()}  # 3 rows < history of 4
-    assert len(_extract(short)) == 7 and _extract(short)[6].shape == (0,)
+    assert len(_extract(short)) == 7 and _extract(short)[6].shape == (0, 6)
+    # a (N,) |F| target (Section 10) is rejected
+    cond = np.zeros((len(z["x"]), 0), np.float32)
+    try:
+        extract_1step_transitions(z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"],
+                                  np.ones(len(z["x"]), bool), np.linalg.norm(z["w_true_next"][:, :3], axis=-1))
+        raise AssertionError("(N,) force target accepted")
+    except ValueError:
+        pass
+
+
+def test_wrench_scales():
+    z = _make_data(n_traj=40, T=12, seed=9)
+    w_scale, w_obs_scale = wrench_scales(z["w_true_next"], z["w_obs_next"])
+    assert w_scale.shape == w_obs_scale.shape == (6,) and w_scale.dtype == np.float32
+    np.testing.assert_allclose(w_scale, np.maximum(z["w_true_next"].std(axis=0), W_SCALE_FLOOR), rtol=1e-5)
+    np.testing.assert_allclose(w_obs_scale, z["w_obs_next"].std(axis=0), rtol=1e-4)
+    np.testing.assert_allclose(W_SCALE_FLOOR, [0.25] * 3 + [0.0095] * 3, rtol=1e-6)
+    assert w_scale[5] == W_SCALE_FLOOR[5]  # Mz = 0 everywhere: the floor
+    try:
+        wrench_scales(z["w_true_next"], np.zeros_like(z["w_obs_next"]))
+        raise AssertionError("zero W_obs std accepted")
+    except ValueError:
+        pass
 
 
 def test_bank_round_trip():
     tr = _extract(_make_data(n_traj=30, T=10, seed=1))
     bank = _bank(tr)
     hx, *_rest, f = bank.sample(512)
-    assert f.shape == (512,)
-    torch.testing.assert_close(f, torch.as_tensor(_force(hx[:, -1, 0].cpu().numpy()), device=DEV), atol=1e-4, rtol=0)
+    assert f.shape == (512, 6)
+    torch.testing.assert_close(f, torch.as_tensor(_force(hx[:, -1].cpu().numpy()), device=DEV, dtype=torch.float32),
+                               atol=1e-3, rtol=0)
     sd = bank.state_dict_cpu()
-    assert "f" in sd and sd["f"].shape == (bank.size,)
+    assert "f" in sd and sd["f"].shape == (bank.size, 6)
     bank2 = TransitionBank(cap=bank.cap, cond_dim=0, device=DEV)
     bank2.load_state_dict_cpu(sd)
     assert bank2.size == bank.size and bank2.ptr == bank.ptr
@@ -151,7 +181,13 @@ def test_bank_round_trip():
     # ring overflow keeps hx/f aligned
     small = TransitionBank(cap=50, cond_dim=0, device=DEV)
     small.push_np(*tr, round_id=0)
-    torch.testing.assert_close(small.f, torch.as_tensor(_force(small.hx[:, -1, 0].cpu().numpy()), device=DEV), atol=1e-4, rtol=0)
+    torch.testing.assert_close(small.f, torch.as_tensor(_force(small.hx[:, -1].cpu().numpy()), device=DEV,
+                                                        dtype=torch.float32), atol=1e-3, rtol=0)
+    try:
+        small.push_np(*tr[:6], tr[6][:, 0], round_id=1)
+        raise AssertionError("(N,) f accepted by the bank")
+    except ValueError:
+        pass
 
 
 def _check_learning(kind: str):
@@ -167,16 +203,17 @@ def _check_learning(kind: str):
     info = _train(wm, _bank(tr))
     assert "f_mse" in info
     hx, hxc, cmd, cond, pin, dx, f = va
-    f_sd = float(f.std())
     f_pred = wm.predict_force(hx, hxc, cmd, cond, pin)
-    rmse_f = float((f_pred - f).pow(2).mean().sqrt())
+    assert f_pred.shape == f.shape == (len(hx), 6)
+    rmse_w = (f_pred - f).pow(2).mean(dim=0).sqrt()
     x_next, _r = wm.step(hx, hxc, cmd, cond, pin, min_p=1.0)
     dx_pred = x_next - hx[:, -1]
     rmse_dx = (dx_pred - dx)[:, :3].pow(2).mean(dim=0).sqrt()
     sd_dx = dx[:, :3].std(dim=0)
-    print(f"[{kind}] f_mse(train)={info['f_mse']:.4f}  force RMSE={rmse_f:.3f} N (target std {f_sd:.3f} N)  "
-          f"dx RMSE/std={[round(float(v), 3) for v in rmse_dx / sd_dx]}")
-    assert rmse_f < 0.15 * f_sd, (rmse_f, f_sd)
+    print(f"[{kind}] f_mse(train)={info['f_mse']:.4f}  wrench RMSE / w_scale="
+          f"{[round(float(v), 3) for v in rmse_w / wm.w_scale]}  dx RMSE/std={[round(float(v), 3) for v in rmse_dx / sd_dx]}")
+    assert bool((rmse_w < 0.15 * wm.w_scale).all()), (rmse_w, wm.w_scale)
+    assert float(rmse_w[2]) < 0.15 * float(f[:, 2].std())  # Fz (the large channel) against its own spread
     assert bool((rmse_dx < 0.25 * sd_dx).all()), (rmse_dx, sd_dx)
     return wm, va
 
@@ -186,13 +223,13 @@ def _check_step_and_bundle(kind: str, wm, va):
     B = 64
     hx, hxc, cmd, cond, pin = hx[:B], hxc[:B], cmd[:B], cond[:B], pin[:B]
     f_mean = wm.predict_force(hx, hxc, cmd, cond, pin)
-    assert f_mean.shape == (B,)
+    assert f_mean.shape == (B, 6)
     out = wm.step(hx, hxc, cmd, cond, pin, min_p=1.0, return_mi=True, return_force=True)
-    assert len(out) == 4 and out[3].shape == (B,) and out[2].shape == (B,)
+    assert len(out) == 4 and out[3].shape == (B, 6) and out[2].shape == (B,)
     torch.testing.assert_close(out[3], f_mean, atol=1e-4, rtol=1e-5)
     assert len(wm.step(hx, hxc, cmd, cond, pin, min_p=1.0)) == 2
     out0 = wm.step(hx[:0], hxc[:0], cmd[:0], cond[:0], pin[:0], return_mi=True, return_force=True)
-    assert len(out0) == 4 and out0[3].shape == (0,)
+    assert len(out0) == 4 and out0[3].shape == (0, 6)
 
     torch.manual_seed(5)
     x_next, _r, f_next = wm.step(hx, hxc, cmd, cond, pin, min_p=0.15, return_force=True)
@@ -200,9 +237,9 @@ def _check_step_and_bundle(kind: str, wm, va):
         # TS1: dx and force come from the same member
         feat = wm._norm_feat(hx, hxc, cmd, cond, pin)
         with torch.no_grad():
-            per = torch.stack([m.forward_norm(feat) for m in wm.members], dim=0)  # (E, B, 7)
+            per = torch.stack([m.forward_norm(feat) for m in wm.members], dim=0)  # (E, B, 12)
         dx_m = per[..., :6] * wm.dx_sd
-        f_m = per[..., 6] * wm.f_scale
+        f_m = per[..., 6:] * wm.w_scale
         m_dx = (dx_m - (x_next - hx[:, -1])[None]).abs().amax(dim=-1).argmin(dim=0)
         ar = torch.arange(B, device=DEV)
         assert float((dx_m[m_dx, ar] - (x_next - hx[:, -1])).abs().max()) < 1e-4
@@ -212,26 +249,33 @@ def _check_step_and_bundle(kind: str, wm, va):
         torch.testing.assert_close(f_next, f_mean, atol=1e-4, rtol=1e-5)
 
     bundle = wm.state_dict_bundle()
-    assert float(bundle["state_dict"]["f_scale"]) > 0.0
+    sd = bundle["state_dict"]
+    assert sd["w_scale"].shape == sd["w_obs_scale"].shape == (6,)
+    assert bool((sd["w_scale"] > 0).all()) and bool((sd["w_obs_scale"] > 0).all())
     cls = type(wm)
     wm2 = cls.from_bundle(bundle, device=DEV)
     torch.testing.assert_close(wm2.predict_force(hx, hxc, cmd, cond, pin), f_mean)
-    bad = {**bundle, "state_dict": {**bundle["state_dict"], "f_scale": torch.zeros(())}}
-    try:
-        cls.from_bundle(bad, device=DEV)
-        raise AssertionError("bundle without force scale accepted")
-    except ValueError:
-        pass
-    bad2 = {**bundle, "state_dict": {k: v for k, v in bundle["state_dict"].items() if k != "f_scale"}}
-    try:
-        cls.from_bundle(bad2, device=DEV)
-        raise AssertionError("bundle missing f_scale accepted")
-    except ValueError:
-        pass
+    torch.testing.assert_close(wm2.w_obs_scale.cpu(), sd["w_obs_scale"])
+    for key in ("w_scale", "w_obs_scale"):
+        bad_vals = (torch.zeros(6), torch.full((6,), float("nan")), torch.ones(()), torch.ones(7))
+        for bv in bad_vals:
+            bad = {**bundle, "state_dict": {**sd, key: bv}}
+            try:
+                cls.from_bundle(bad, device=DEV)
+                raise AssertionError(f"bundle with invalid {key}={bv} accepted")
+            except ValueError:
+                pass
+        bad2 = {**bundle, "state_dict": {k: v for k, v in sd.items() if k != key}}
+        try:
+            cls.from_bundle(bad2, device=DEV)
+            raise AssertionError(f"bundle missing {key} accepted")
+        except ValueError:
+            pass
+    assert "f_scale" not in sd
 
 
 def _check_gate0(wm, kind: str):
-    """The Gate-0 diagnostics still run with the 7-tuple extraction and a [x_g, F_obs] policy (HANDOFF 12)."""
+    """The Gate-0 diagnostics run with the 7-tuple extraction and a [x_g, W_obs] policy (HANDOFF 12.1)."""
     import torch.nn as nn
 
     from blindins.cat_wm import run_gate0_diagnostics
@@ -267,32 +311,39 @@ def _check_gate0(wm, kind: str):
         "grasp": torch.as_tensor(z["grasp"][i0], device=DEV),
     }
     actor = BlindGRUPolicy(obs_dim=POLICY_OBS_DIM, hidden_dim=192).to(DEV)
-    actor.set_stats(torch.randn(64, 6, device=DEV), f_scale=float(wm.f_scale))
+    actor.set_stats(torch.randn(64, 6, device=DEV), w_scale=wm.w_obs_scale.cpu())
     rec = _Rec()
     rep = run_gate0_diagnostics(wm, z, is_test, cond, val_mask, eval_start, {"actor": actor, "rec": rec},
                                 DEV, roll_horizon=6)
     assert rep["open_loop"] and "actor" in rep["policies"] and "n_drop" in rep["val_dropin_canary"], (kind, rep.keys())
-    obs = torch.stack(rec.obs)  # (6, B, 7)
-    assert obs.shape == (6, B, POLICY_OBS_DIM) and bool(torch.isfinite(obs).all()) and bool((obs[..., 6] > 0).all())
+    obs = torch.stack(rec.obs)  # (6, B, 12)
+    assert POLICY_OBS_DIM == 12 and obs.shape == (6, B, 12) and bool(torch.isfinite(obs).all())
     assert torch.allclose(obs[0, :, :6], hx0[:, -1])  # x_g = x + eps (eps = 0)
-    assert float(obs[0, :, 6].max()) < 6 * 0.4  # F_obs_0: free-air reading |n|
+    # W_obs_0 = b_ep + n (free air): force channels within offset 0.41 + 6 sigma, torque within 0.026 + 6 * 0.038 * 0.4
+    w0 = obs[0, :, 6:]
+    assert float(w0[:, :3].abs().max()) < 0.41 + 6 * 0.4 and float(w0[:, 3:].abs().max()) < 0.026 + 6 * 0.0152
+    assert float(w0.abs().min()) > 0.0
 
 
 def test_unset_force_scale_rejected():
     tr = _extract(_make_data(n_traj=30, T=10, seed=4))
     for kind in ("cont", "cat"):
         wm = _build(kind, tr)
-        wm.f_scale.zero_()
-        try:
-            wm.loss_member_batches([_bank(tr).sample(8)] * wm.n_members)
-            raise AssertionError("loss without force scale accepted")
-        except RuntimeError:
-            pass
-        try:
-            wm.set_force_stats(0.0)
-            raise AssertionError("zero force std accepted")
-        except ValueError:
-            pass
+        for key in ("w_scale", "w_obs_scale"):
+            wm = _build(kind, tr)
+            getattr(wm, key).zero_()
+            try:
+                wm.loss_member_batches([_bank(tr).sample(8)] * wm.n_members)
+                raise AssertionError(f"loss without {key} accepted")
+            except RuntimeError:
+                pass
+        for bad in ((np.zeros(6), np.ones(6)), (np.ones(6), np.zeros(6)), (np.ones(5), np.ones(6)), (1.0, np.ones(6)),
+                    (np.ones(6), np.full(6, np.inf))):
+            try:
+                wm.set_force_stats(*bad)
+                raise AssertionError(f"invalid wrench scales accepted: {bad}")
+            except ValueError:
+                pass
 
 
 def test_cont_force():
@@ -308,7 +359,7 @@ def test_cat_force():
 
 
 if __name__ == "__main__":
-    for fn in (test_extract_returns_force_rows, test_bank_round_trip, test_unset_force_scale_rejected,
+    for fn in (test_extract_returns_force_rows, test_wrench_scales, test_bank_round_trip, test_unset_force_scale_rejected,
                test_cont_force, test_cat_force):
         fn()
         print(f"ok {fn.__name__}")
