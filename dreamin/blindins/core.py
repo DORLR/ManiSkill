@@ -46,10 +46,6 @@ for _const_arr in (ACT_SCALE, BOX, U_PHYS, V_PHYS):
 # ---------------------------------------------------------------------------
 V2_STEPS = 240                    # Blind control horizon (training == evaluation)
 ROT_LEVER_MM = 17.0               # Fixed port-agnostic rotation lever (rotvec x 17 mm), ZERO per-port CAD
-L_HOVER_NOM_MM = 20.0             # Constant pin-length envelope used for 0-CAD hover (>= longest pin)
-HOVER_GAP_MM = 15.0               # Hover gap beyond L_HOVER_NOM_MM -> true tip gap = 35 - L + eps0 in [13.5, 22.5] mm
-APPROACH_GAP_MM = 25.0            # Pre-hover approach waypoint gap (must exceed HOVER_GAP_MM)
-XG0_AXIAL_MM = -(L_HOVER_NOM_MM + HOVER_GAP_MM)  # Policy-frame start axial coordinate (-35 mm)
 EPS_LAT_RADIUS_MM = 5.0           # Training lateral offset disk radius (area-uniform, 4-quadrant balanced)
 EPS_AX_MM = 1.5                   # Training axial offset half-range (covers +-1 mm grasp jitter + camera plane noise)
 EPS_ROT_MM = 0.75                 # Training rotation offset 3D-norm max at ROT_LEVER (~2.53 deg; covers real max ~2.3 deg)
@@ -57,24 +53,6 @@ EPS_ROT_MM = 0.75                 # Training rotation offset 3D-norm max at ROT_
 XG0_AX_RANGE_MM = (-35.0, -25.0)
 XG0_LAT_HALF_MM = 2.0
 FREE_SPACE_GATE_MM = 4.0          # face_rel < -gate => contact-free; WM uses linear free-space kinematics
-# Fixed, repeatable grasp (environment's narrow-pitch band center + fixed grasp position) + small jitter
-FIXED_GRASP_PITCH_DEG = -35.0
-FIXED_GRASP_POS_M = -0.020
-GRASP_PITCH_JITTER_DEG = 2.0
-GRASP_POS_JITTER_M = 0.001
-
-
-def convert_rot_to_lever(arr: np.ndarray, pin_mm: np.ndarray) -> np.ndarray:
-    """Rescale rotation dims of `(N, 6)` rows stored as rotvec x true pin length into rotvec x ROT_LEVER_MM."""
-    a = np.asarray(arr, dtype=np.float32)
-    p = np.asarray(pin_mm, dtype=np.float32)
-    if a.ndim != 2 or a.shape[1] != 6 or p.shape != (a.shape[0],):
-        raise ValueError(f"convert_rot_to_lever expects arr=(N, 6), pin=(N,), got {a.shape}, {p.shape}")
-    if not (np.all(np.isfinite(p)) and np.all(p > 1.0)):
-        raise ValueError("convert_rot_to_lever requires finite pin_mm > 1 mm")
-    out = a.copy()
-    out[:, 3:] = out[:, 3:] * (float(ROT_LEVER_MM) / p)[:, None]
-    return out
 
 
 def _as_cloned_act_scale(act_scale) -> torch.Tensor:
@@ -198,21 +176,6 @@ def apply_cmd_limits(
             raise ValueError(f"u_cap must be finite and >= 0, got {u_cap}")
         scale = (u_cap_f / lead.norm(dim=-1, keepdim=True).clamp(min=1e-6)).clamp(max=1.0)
     return x + lead * scale
-
-
-def clone_state_dict(obj):
-    """Deep-clone nested ManiSkill `get_state_dict()` payloads (tensors, ndarrays, dicts, lists)."""
-    if isinstance(obj, dict):
-        return {k: clone_state_dict(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [clone_state_dict(v) for v in obj]
-    if isinstance(obj, tuple):
-        return tuple(clone_state_dict(v) for v in obj)
-    if isinstance(obj, torch.Tensor):
-        return obj.detach().clone()
-    if isinstance(obj, np.ndarray):
-        return obj.copy()
-    return obj
 
 
 class GPUMonitor:

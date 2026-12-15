@@ -14,8 +14,8 @@ as v2); critic = the same 6-D observation + 25-D privileged state (`pack_priv`).
 outputs dx and the noise-free axial force F_t+1. Each imagined step mirrors `blindins.piper_episode.PiperEpisode.step`:
 0.9 mm limit -> rules R1 / R2 on F_t -> cmd limits -> WM step; F_t+1 = WM force + N(0, sigma_ep^2) (sigma_ep ~
 U[0.1, 0.4] N per env, F_0 = free-air noise); force stop if F_t+1 > 14.7 N (failure), else success if the strict pose
-holds at the end of the step. The terminating step pays r_T / (1 - gamma) (r_T = v2 per-step reward of that step);
-time-limit truncation at H bootstraps as v2.
+holds at the end of the step. The terminating step pays r_T / (1 - gamma) (r_T = v2 per-step reward of that step,
+without the strict +1 term on a force stop); time-limit truncation at H bootstraps as v2.
 """
 from __future__ import annotations
 
@@ -53,6 +53,7 @@ from blindins.cat_wm import (  # noqa: E402
     TransitionBank,
     build_symlog_bins,
     extract_1step_transitions,
+    padded_wm_history,
     fit_free_space_anchor,
     run_gate0_diagnostics,
     workspace_mask_np,
@@ -356,7 +357,8 @@ def collect_imagined_rollout(
     Each step mirrors `blindins.piper_episode.PiperEpisode.step`: observation x_g = x + eps; 0.9 mm limit -> R1 / R2
     on the reading F_t -> cmd limits -> WM step (dx and the noise-free force, same member choice); reading
     F_t+1 = WM force + N(0, sigma_ep^2); force stop if F_t+1 > 14.7 N (failure; wins over success), else success if the
-    strict pose holds at the end of the step. The terminating step pays r_T / (1 - gamma). Finished envs are frozen;
+    strict pose holds at the end of the step. The terminating step pays r_T / (1 - gamma) (force stop: r_T without the
+    strict +1 term). Finished envs are frozen;
     `alive[t]` marks real steps and `done[t]` the terminating step.
     """
     was_pi_tr = policy.training
@@ -431,9 +433,12 @@ def collect_imagined_rollout(
                                            return_mi=True, return_force=True)
             f_next = f_wm + sigma * torch.randn_like(f_wm)
             fail_t = f_next > float(F_STOP_N)
-            succ_t = strict_pose(xn_new, pin) & ~fail_t  # HANDOFF 9.2: both on one step -> failure
+            strict_t = strict_pose(xn_new, pin)
+            succ_t = strict_t & ~fail_t  # HANDOFF 9.2: both on one step -> failure
             done_t = alive & (succ_t | fail_t)
             r_t = reward(xn_new, rp, pin, rew_cfg)
+            # force-stop terminal: r_T without the strict +1 term (Qingxin 2026-12-15)
+            r_t = torch.where(fail_t, r_t - float(rew_cfg.bonus) * strict_t.float(), r_t)
             r_t = torch.where(done_t, r_t * term_scale, r_t)  # absorbing end: r_T / (1 - gamma)
             alive_f = alive.float()
 
@@ -747,6 +752,7 @@ def _real_rollout_worker(job: tuple) -> dict:
                 "r2_fire": int(n_r2_fire),
                 "f_max": round(float(f_max), 3),
                 "ik_fails": int(ep.ik_fails),
+                "strict_true_vs_enc": dict(ep.strict_true_vs_enc),
                 "stochastic": bool(stochastic),
                 # HANDOFF 9.5 check (main process, current WM): true trajectory, readings, per-episode noise sd
                 "tel": {
@@ -867,6 +873,7 @@ def collect_online_real_round(
     outcomes = {"success": 0, "fail_force": 0, "timeout": 0}
     n_stop_ax = n_stop_lat = 0
     tot_steps = tot_rule1 = tot_rule2 = tot_r2_fire = tot_ik_fails = 0
+    strict_tve = {"n_true_only": 0, "n_enc_only": 0, "n_both": 0}
     f_max_list: list[float] = []
 
     if float(grasp_stats_decay) < 1.0:
@@ -893,6 +900,8 @@ def collect_online_real_round(
             tot_rule2 += int(ep["rule2"])
             tot_r2_fire += int(ep["r2_fire"])
             tot_ik_fails += int(ep["ik_fails"])
+            for k in strict_tve:
+                strict_tve[k] += int(ep["strict_true_vs_enc"][k])
             f_max_list.append(float(ep["f_max"]))
             tel_eps.append(ep["tel"])
             by_port[port]["ok"] += 1
@@ -978,6 +987,8 @@ def collect_online_real_round(
         "rule2_rate": _rate(tot_rule2, tot_steps),
         "r2_fire_per_ep": round(float(tot_r2_fire) / float(total_ok), 3),
         "ik_fails": int(tot_ik_fails),
+        # steps where strict on the true pose != strict on the encoder x_next (success stays on the true pose)
+        "strict_true_vs_enc": strict_tve,
         "f_max_n": {
             "p50": round(float(np.percentile(f_max_list, 50)), 3),
             "p90": round(float(np.percentile(f_max_list, 90)), 3),
@@ -1007,11 +1018,9 @@ def wm_force_rule_check(
         T = len(xc)
         if T == 0:
             continue
-        xp = np.concatenate([np.repeat(x[:1], 3, axis=0), x], axis=0)     # xp[t + 3] = x[t]
-        cp = np.concatenate([np.repeat(x[:1], 3, axis=0), xc], axis=0)    # cp[t + 3] = cmd_exec[t], cmd_0 = x_0
-        idx = np.arange(T)
-        hx_l.append(np.stack([xp[idx + k] for k in range(4)], axis=1))
-        hxc_l.append(np.stack([cp[idx + k] for k in range(3)], axis=1))
+        hx_e, hxc_e = padded_wm_history(x, xc)
+        hx_l.append(hx_e)
+        hxc_l.append(hxc_e)
         cmd_l.append(xc)
         pin_l.append(np.full((T,), float(e["pin"]), np.float32))
         seg.append(T)
@@ -1122,7 +1131,6 @@ def main() -> None:
     ap.add_argument("--mode", choices=MODES, required=True)
     ap.add_argument("--states", default=str(REPO_ROOT / "data/piper_train_states.npz"))
     ap.add_argument("--split", default="data_meta/split.json")
-    ap.add_argument("--grasps-dir", default="", help="Unused in the PiPER port (grasps come from piper_grasps.load_split_grasps)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--rounds", type=int, default=10)
@@ -1137,32 +1145,18 @@ def main() -> None:
     ap.add_argument("--wm-members", type=int, default=5)
     ap.add_argument("--wm-bins", type=int, default=101)
     ap.add_argument("--min-p", type=float, default=0.15)
-    ap.add_argument(
-        "--no-free-gate",
-        action="store_true",
-        help="No-op in the PiPER port: the free-space gate is always off (Handoff 1.4); kept for CLI compatibility",
-    )
     ap.add_argument("--init-wm", default="", help="Optional WM bundle .pt (e.g. wm_r0.pt or converged wm_r18.pt for frozen-WM transfer)")
-    ap.add_argument(
-        "--init-policy",
-        default="",
-        help="Optional warm-start blind policy checkpoint .pt (e.g. BC -> Online PPO fairness control; preserves policy mu/sd)",
-    )
     ap.add_argument(
         "--init-log-std",
         type=float,
         default=None,
-        help="Optional initial Gaussian policy log_std (defaults to log(0.11) when --init-policy is set, else log(0.22))",
+        help="Optional initial Gaussian policy log_std (default log(0.22))",
     )
     ap.add_argument(
         "--critic-warmup-rounds",
         type=int,
-        default=-1,
-        help=(
-            "Actor-frozen critic warmup rounds on fresh warm-start "
-            "(-1 = auto: up to 4 Round-0 imagined iters with --init-policy; "
-            "0 = disable everywhere; >0 = freeze actor for that many full rounds)"
-        ),
+        default=0,
+        help="Actor-frozen critic warmup rounds (0 = off; >0 = freeze actor for that many full rounds)",
     )
     ap.add_argument("--ppo-batch", type=int, default=1024)
     ap.add_argument("--ppo-iters", type=int, default=12)
@@ -1189,8 +1183,8 @@ def main() -> None:
         raise ValueError("wm-batch >= 1, wm-steps >= 0, workers >= 1 required")
     if not (math.isfinite(float(args.min_p)) and float(args.min_p) > 0.0):
         raise ValueError(f"--min-p must be finite > 0, got {args.min_p}")
-    if int(args.critic_warmup_rounds) < -1:
-        raise ValueError(f"--critic-warmup-rounds must be >= -1, got {args.critic_warmup_rounds}")
+    if int(args.critic_warmup_rounds) < 0:
+        raise ValueError(f"--critic-warmup-rounds must be >= 0, got {args.critic_warmup_rounds}")
     if not (math.isfinite(float(args.target_kl)) and float(args.target_kl) > 0.0):
         raise ValueError(f"--target-kl must be finite > 0, got {args.target_kl}")
     if not (math.isfinite(float(args.max_std)) and 0.10 <= float(args.max_std) <= 1.50):
@@ -1336,7 +1330,7 @@ def main() -> None:
     init_ls = (
         float(args.init_log_std)
         if args.init_log_std is not None
-        else min(math.log(0.11) if args.init_policy else LOG_STD_INIT, log_std_max)
+        else min(LOG_STD_INIT, log_std_max)
     )
     log_std = nn.Parameter(torch.full((6,), init_ls, dtype=torch.float32, device=device))
 
@@ -1465,45 +1459,7 @@ def main() -> None:
     else:
         metrics_path.unlink(missing_ok=True)
 
-    # Validate & load optional warm-start policy BEFORE Round-0 WM pretraining (fail-fast; skipped on --resume)
-    loaded_init_policy = False
-    if args.init_policy and start_round == 0:
-        init_pi_p = _resolve(args.init_policy)
-        if not init_pi_p.is_file():
-            raise FileNotFoundError(f"--init-policy checkpoint not found: {init_pi_p}")
-        ck_pi = torch.load(init_pi_p, map_location="cpu", weights_only=True)
-        if not isinstance(ck_pi, dict) or not isinstance(ck_pi.get("policy"), dict):
-            raise ValueError(f"--init-policy checkpoint missing valid 'policy' state_dict: {init_pi_p}")
-        if "policy_type" not in ck_pi:
-            raise ValueError(f"--init-policy checkpoint missing required 'policy_type' metadata: {init_pi_p}")
-        ck_pt = str(ck_pi["policy_type"]).lower()
-        if ck_pt != "gru":
-            raise ValueError(f"--init-policy policy_type={ck_pt!r} != expected 'gru'")
-        raw_h = ck_pi.get("gru_hidden")
-        if isinstance(raw_h, bool) or not isinstance(raw_h, int) or raw_h != int(args.gru_hidden):
-            raise ValueError(f"--init-policy gru_hidden={raw_h!r} != expected {int(args.gru_hidden)}")
-        policy.load_state_dict(ck_pi["policy"], strict=True)
-        if not all(bool(torch.isfinite(p).all().item()) for p in policy.parameters()):
-            raise ValueError(f"--init-policy contains non-finite parameters: {init_pi_p}")
-        if (
-            not bool(torch.isfinite(policy.act_scale).all().item())
-            or not bool((policy.act_scale > 0.0).all().item())
-            or not torch.allclose(policy.act_scale.detach().cpu(), torch.tensor(ACT_SCALE, dtype=torch.float32))
-        ):
-            raise ValueError(f"--init-policy has invalid or mismatched act_scale: {init_pi_p}")
-        mu_chk, sd_chk = policy.mu, policy.sd
-        if (not bool(torch.isfinite(mu_chk).all().item())) or (not bool(torch.isfinite(sd_chk).all().item())) or (
-            not bool((sd_chk > 0.0).all().item())
-        ):
-            raise ValueError(f"--init-policy has non-finite or non-positive normalization stats: {init_pi_p}")
-        loaded_init_policy = True
-        print(
-            f"[INIT POLICY] Loaded warm-start policy from {init_pi_p} "
-            f"(preserving policy mu/sd, init_std={math.exp(init_ls):.3f})",
-            flush=True,
-        )
-
-    critic_warmup_rounds = max(0, int(args.critic_warmup_rounds))
+    critic_warmup_rounds = int(args.critic_warmup_rounds)
 
     need_pool = not freeze_wm
     pool = mp.get_context("spawn").Pool(int(args.workers)) if need_pool else None
@@ -1583,14 +1539,13 @@ def main() -> None:
                 rew_cfg=rew_cfg,
                 min_p=float(args.min_p),
                 device=device,
-                explore_random=(not loaded_init_policy),
+                explore_random=True,
                 log_std_max=log_std_max,
             )
             _alive_m = exp_batch["alive"].reshape(-1) > 0.5  # PiPER: stats over real (pre-termination) steps only
             obs_flat = exp_batch["obs"].reshape(-1, OBS_DIM)[_alive_m]
             priv_flat = exp_batch["priv"].reshape(-1, PRIV_DIM)[_alive_m]
-            if not loaded_init_policy:
-                policy.set_stats(obs_flat)
+            policy.set_stats(obs_flat)
             critic.set_stats(obs_flat, priv_flat)
             stats_initialized = True
 
@@ -1603,7 +1558,7 @@ def main() -> None:
         cfg_meta["xg0_box_mm"] = {"axial": [float(v) for v in XG0_AX_RANGE_MM], "lat_half": float(XG0_LAT_HALF_MM)}
         cfg_meta["rule_consts"] = dict(_RULE_CONSTS)
         cfg_meta["bota_sigma_range_n"] = list(BOTA_SIGMA_RANGE)
-        cfg_meta["terminal_reward"] = "r_T / (1 - gamma) on the success / force-stop step; truncation at H bootstraps"
+        cfg_meta["terminal_reward"] = "r_T / (1 - gamma) on the success / force-stop step (force stop: no strict +1); truncation at H bootstraps"
         cfg_meta["obs_dim"] = OBS_DIM
         cfg_meta["wm_force_scale_n"] = round(float(np.std(f_f)), 5)
         cfg_meta["use_free_space_gate"] = bool(use_free_space_gate)
@@ -1627,18 +1582,7 @@ def main() -> None:
             t_rd = time.time()
             ppo_logs = []
 
-            if int(args.critic_warmup_rounds) > 0:
-                n_warmup_iters = int(args.ppo_iters) if (r_idx < critic_warmup_rounds) else 0
-            elif int(args.critic_warmup_rounds) == 0:
-                n_warmup_iters = 0
-            else:
-                # Auto (-1): up to 4 Round-0 critic-only imagined iters when --init-policy loaded,
-                # always leaving at least 1 actor update when ppo_iters >= 1.
-                n_warmup_iters = (
-                    min(4, max(0, min(int(args.ppo_iters) - 1, max(2, int(args.ppo_iters) // 3))))
-                    if (r_idx == 0 and loaded_init_policy)
-                    else 0
-                )
+            n_warmup_iters = int(args.ppo_iters) if (r_idx < critic_warmup_rounds) else 0
             for it_idx in range(int(args.ppo_iters)):
                 ib = collect_imagined_rollout(
                     wm,
@@ -1823,7 +1767,7 @@ def main() -> None:
                     **{k: real_res.get(k) for k in (
                         "success_rate", "fail_force_rate", "force_stop_ax_rate", "force_stop_lat_rate",
                         "timeout_rate", "mean_steps", "rule1_rate", "rule2_rate", "r2_fire_per_ep", "ik_fails",
-                        "f_max_n", "wm_force_rules",
+                        "strict_true_vs_enc", "f_max_n", "wm_force_rules",
                     )},
                     "n_errors": len(real_res["errors"]),
                     "errors": real_res["errors"][:10],

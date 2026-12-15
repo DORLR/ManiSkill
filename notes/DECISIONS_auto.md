@@ -21,3 +21,4 @@ Decisions Qingxin made herself are in STATUS_dreamin_piper.md and HANDOFF 7/7.4/
 | 14 | 12-15 | straight_push baseline steers on x_g only (axial 0.9, lateral -0.5*xg capped 0.3 mm, rot capped 0.025); the v2 one used cmd-x, no longer observed | 9.7 | closed_loop_spiral.py |
 | 15 | 12-15 | WM force loss weight 1 (Cont: force MSE + mean dx MSE; Cat: CE + force MSE), force normalised by its std | reviewer ablation on the S9 pool: held-out dx not worse (Cont val NLL 0.397 -> 0.364, Cat 5.27 -> 4.35) | cat_wm.py, cont_wm.py |
 | 16 | 12-15 | imagined force stop on the signed predicted axial force F > 14.7 N (sim: any tick |F_ax| or |F_lat|) | 9.2 wording; lateral stops cannot occur in imagination (reported in smoke) | train_cam_dyna.py |
+| -- | 12-15 | (process) HANDOFF 9.8.3: design-conformance and reporting questions are decided here from now on | Qingxin 12-15 | — |

@@ -1,7 +1,8 @@
 """HANDOFF 9.5 acceptance, collector part: one-step WM force vs the true Bota reading on fresh collector data.
 
-For every row t >= 3 of every trajectory of a collector npz (history x[t-3..t], xc[t-3..t-1], command xc[t], i.e. the
-true state history), the WM bundle predicts the axial force at the end of step t with
+For every row of every trajectory of a collector npz (history x[t-3..t], xc[t-3..t-1], command xc[t], i.e. the
+true state history, padded before t = 0 with the start pose exactly as imagination: cat_wm.padded_wm_history), the WM
+bundle predicts the axial force at the end of step t with
 `step(..., min_p, return_force=True)` (the same member choice as imagination: Cont TS1 member, Cat member mean),
 then Bota noise N(0, bota_sigma_row^2) is added (fixed seed). R1 (>= 1 N) and R2 (>= 3 N) firing from this noisy
 prediction is compared with firing from the true reading `f_ax_next` (blindins.force_agreement: recall / precision,
@@ -26,12 +27,11 @@ for _p in (str(CODE_ROOT.parent), str(CODE_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from blindins.cat_wm import CatARWorldModelEnsemble  # noqa: E402
+from blindins.cat_wm import CatARWorldModelEnsemble, padded_wm_history  # noqa: E402
 from blindins.contact_rules import F_R1_N  # noqa: E402
 from blindins.cont_wm import ContMSEWorldModelEnsemble  # noqa: E402
 from blindins.force_agreement import rule_fire_agreement  # noqa: E402
 
-HIST = 3
 WM_CLASSES = {"cat_ar_resmlp_ens": CatARWorldModelEnsemble, "cont_mse_resmlp_ens": ContMSEWorldModelEnsemble}
 
 
@@ -45,23 +45,26 @@ def load_wm(path: str, device: torch.device):
     return wm, bundle["wm_type"], int(bundle["cfg"]["extra_dim"])
 
 
-def history_rows(traj: np.ndarray, t: np.ndarray) -> np.ndarray:
-    """Rows t0 whose rows t0-3..t0 are consecutive steps of the same trajectory (rows of a trajectory are contiguous
-    and in t order in the collector npz)."""
-    idx = np.arange(HIST, len(traj))
-    ok = (traj[idx - HIST] == traj[idx]) & (t[idx] - t[idx - HIST] == HIST)
-    return idx[ok]
+def history_all_rows(x: np.ndarray, xc: np.ndarray, traj: np.ndarray, t: np.ndarray):
+    """WM history (hx (N, 4, 6), hxc (N, 3, 6)) of every row, padded per trajectory with its start pose. Rows of a
+    trajectory must be contiguous and t = 0, 1, 2, ... (collector npz)."""
+    hx = np.zeros((len(x), 4, 6), np.float32)
+    hxc = np.zeros((len(x), 3, 6), np.float32)
+    _ids, start, counts = np.unique(traj, return_index=True, return_counts=True)
+    for s, n in zip(start, counts):
+        if not np.array_equal(t[s:s + n], np.arange(n)) or not np.all(traj[s:s + n] == traj[s]):
+            raise ValueError(f"trajectory {traj[s]} rows are not contiguous with t = 0..{n - 1}")
+        hx[s:s + n], hxc[s:s + n] = padded_wm_history(x[s:s + n], xc[s:s + n])
+    return hx, hxc
 
 
 @torch.no_grad()
-def wm_force(wm, x, xc, pin, idx, extra_dim, min_p, device, chunk=8192) -> np.ndarray:
+def wm_force(wm, hx, hxc, cmd, pin, extra_dim, min_p, device, chunk=8192) -> np.ndarray:
     T = lambda a: torch.as_tensor(a, dtype=torch.float32, device=device)  # noqa: E731
     out = []
-    for s in range(0, len(idx), chunk):
-        r = idx[s:s + chunk]
-        hx = np.stack([x[r - HIST + j] for j in range(HIST + 1)], axis=1)        # (B, 4, 6) x[t-3..t]
-        hxc = np.stack([xc[r - HIST + j] for j in range(HIST)], axis=1)          # (B, 3, 6) xc[t-3..t-1]
-        res = wm.step(T(hx), T(hxc), T(xc[r]), torch.zeros((len(r), extra_dim), device=device), T(pin[r]),
+    for s in range(0, len(cmd), chunk):
+        r = slice(s, s + chunk)
+        res = wm.step(T(hx[r]), T(hxc[r]), T(cmd[r]), torch.zeros((len(cmd[r]), extra_dim), device=device), T(pin[r]),
                       min_p=min_p, return_force=True)
         out.append(res[-1].float().cpu().numpy())
     return np.concatenate(out).astype(np.float64)
@@ -107,27 +110,27 @@ def main() -> None:
     x, xc, pin = z["x"].astype(np.float32), z["xc"].astype(np.float32), z["pin_mm"].astype(np.float32)
     traj, t_arr = z["traj"].astype(np.int64), z["t"].astype(np.int64)
     f_read, f_true, sigma = (z[k].astype(np.float64) for k in ("f_ax_next", "f_true_ax_next", "bota_sigma"))
-    idx = history_rows(traj, t_arr)
+    hx, hxc = history_all_rows(x, xc, traj, t_arr)
 
     torch.manual_seed(args.seed)
-    f_wm = wm_force(wm, x, xc, pin, idx, extra_dim, float(args.min_p), device)
-    noise = np.random.default_rng(args.seed).standard_normal(len(idx)) * sigma[idx]
+    f_wm = wm_force(wm, hx, hxc, xc, pin, extra_dim, float(args.min_p), device)
+    noise = np.random.default_rng(args.seed).standard_normal(len(x)) * sigma
     f_pred = f_wm + noise
 
-    valid, (s_read, s_pred) = to_sequences(traj[idx], f_read[idx], f_pred)
+    valid, (s_read, s_pred) = to_sequences(traj, f_read, f_pred)
     agr = rule_fire_agreement(s_read, s_pred, tol=args.tol, valid=valid)
-    contact = f_true[idx] >= F_R1_N
+    contact = f_true >= F_R1_N
     res = {
         "wm": str(args.wm), "wm_type": wm_type, "npz": str(args.npz), "min_p": float(args.min_p), "seed": int(args.seed),
-        "rows_total": int(len(traj)), "rows_checked": int(len(idx)), "rows_skipped_t_lt_3": int(len(traj) - len(idx)),
+        "rows_checked": int(len(traj)),
         "trajs": int(valid.shape[0]),
         "agreement_vs_f_ax_next": agr,
         "force_rmse_n": {
             "contact_rows": int(contact.sum()),
-            "wm_vs_true_contact": rmse(f_wm, f_true[idx], contact),
-            "wm_vs_true_all": rmse(f_wm, f_true[idx], np.ones(len(idx), bool)),
-            "wm_plus_noise_vs_reading_contact": rmse(f_pred, f_read[idx], contact),
-            "wm_bias_contact": round(float(np.mean(f_wm[contact] - f_true[idx][contact])), 4) if contact.any() else None,
+            "wm_vs_true_contact": rmse(f_wm, f_true, contact),
+            "wm_vs_true_all": rmse(f_wm, f_true, np.ones(len(f_true), bool)),
+            "wm_plus_noise_vs_reading_contact": rmse(f_pred, f_read, contact),
+            "wm_bias_contact": round(float(np.mean(f_wm[contact] - f_true[contact])), 4) if contact.any() else None,
         },
     }
     gates = {f"{r}_{m}_tol": agr[r][f"{m}_tol"] for r in ("R1", "R2") for m in ("recall", "precision")}

@@ -1,62 +1,10 @@
-"""Shared free-space masks, linear free-space law, and locked split loader (`data/split.json`)."""
+"""Grasp ids and the locked split loader (`data/split.json`)."""
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
 import numpy as np
-
-ENTERED_MM = 0.3
-
-
-def _prev(a: np.ndarray, traj: np.ndarray, t: np.ndarray, fill: bool) -> np.ndarray:
-    n = len(a)
-    if n == 0:
-        return np.empty(0, dtype=np.asarray(a).dtype)
-    t64 = np.asarray(t, dtype=np.int64)
-    out = np.r_[fill, a[:-1]]
-    discont = np.r_[True, (traj[1:] != traj[:-1]) | (t64[1:] != t64[:-1] + 1)]
-    out[discont] = fill
-    return out
-
-
-def masks(z: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    phase, traj, t = z["phase"], z["traj"], z["t"]
-    contact = phase > 0
-    entered = z["depth_left_mm"] < z["pin_mm"] - ENTERED_MM
-    contact_prev = _prev(contact, traj, t, False)
-    entered_prev = _prev(entered, traj, t, False)
-    free_both = (~contact) & (~contact_prev) & (~entered) & (~entered_prev)
-    return {
-        "contact": contact,
-        "contact_any": contact | contact_prev,
-        "entered": entered,
-        "free_both": free_both,
-    }
-
-
-def fit_law(X: np.ndarray, Y: np.ndarray, ridge: float, bias: bool = False):
-    """dx ~ A u + B v (+ c if bias); X = [u, v] (n, 12), Y = dx (n, 6) -> A, B (6, 6), c (6,)."""
-    X64 = np.asarray(X, dtype=np.float64)
-    Y64 = np.asarray(Y, dtype=np.float64)
-    if X64.ndim != 2 or X64.shape[1] != 12 or len(X64) < 2:
-        raise ValueError(f"fit_law expects X of shape (n>=2, 12), got {X64.shape}")
-    if Y64.ndim != 2 or Y64.shape != (len(X64), 6):
-        raise ValueError(f"fit_law expects Y of shape ({len(X64)}, 6), got {Y64.shape}")
-    if bias:
-        X64 = np.hstack([X64, np.ones((len(X64), 1), dtype=np.float64)])
-    R = float(ridge) * np.eye(X64.shape[1], dtype=np.float64)
-    if bias:
-        R[-1, -1] = 1e-12
-    Wm = np.linalg.solve(X64.T @ X64 + R, X64.T @ Y64)
-    c = Wm[12] if bias else np.zeros(Y64.shape[1], dtype=np.float64)
-    return Wm[:6].T, Wm[6:12].T, c
-
-
-def free_law(u: np.ndarray, v: np.ndarray, dx: np.ndarray, fit_mask: np.ndarray, bias: bool = False):
-    m = np.asarray(fit_mask, dtype=bool)
-    return fit_law(np.hstack([u, v])[m], dx[m], ridge=1e-6, bias=bias)
-
 
 PORT_TO_ID: dict[str, int] = {"A": 0, "B": 1, "C": 2, "D": 3}
 

@@ -260,16 +260,15 @@ class PiperInsertion:
 
     def advance(self) -> dict:
         """Run one 50 ms policy period (5 physics ticks). Returns the max |axial| and |lateral| force over the ticks
-        (noisy Bota, port axes) and the force at the last tick."""
+        (noisy Bota, port axes) and the force at the last tick (the same noisy reading the force-stop max saw)."""
         fmax_ax, fmax_lat = 0.0, 0.0
         f_true_max = 0.0
         for _ in range(SIM_STEPS_PER_ACTION):
             self.cell.tick()
-            f = self.force_port(noisy=True)
-            fmax_ax = max(fmax_ax, abs(float(f[0])))
-            fmax_lat = max(fmax_lat, float(np.hypot(f[1], f[2])))
+            f_last = self.force_port(noisy=True)
+            fmax_ax = max(fmax_ax, abs(float(f_last[0])))
+            fmax_lat = max(fmax_lat, float(np.hypot(f_last[1], f_last[2])))
             f_true_max = max(f_true_max, float(np.linalg.norm(self.cell.last_force)))
-        f_last = self.force_port(noisy=True)
         return {"f_ax": float(f_last[0]), "f_lat": float(np.hypot(f_last[1], f_last[2])),
                 "f_true_ax": float(self.force_port(noisy=False)[0]),
                 "fmax_ax": fmax_ax, "fmax_lat": fmax_lat, "f_true_max": f_true_max,

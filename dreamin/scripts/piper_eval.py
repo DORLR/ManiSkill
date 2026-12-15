@@ -248,6 +248,7 @@ def run_episode(env, spec, ctrl, steps: int, ep_rng_seed: int) -> dict:
         "max_force_n": round(max(fmax_ax, fmax_lat), 3),
         "rule1_steps": n_r1, "rule2_steps": n_r2, "n_retreats": n_retreats,
         "ik_fails": int(ep.ik_fails),
+        "strict_true_vs_enc": dict(ep.strict_true_vs_enc),
         "pin_mm": round(L, 3), "k_ep": round(float(ep.k_ep), 4), "bota_sigma": round(float(ep.bota_sigma), 4),
         "xg_start": np.round(xg_start, 3).tolist(),
     }
@@ -399,6 +400,9 @@ def summarize(recs: list[dict], ctrl_names: list[str]) -> dict:
             "force_n": _pct([x["max_force_n"] for x in done]),
             "ik_fails_mean": round(float(np.mean([x["ik_fails"] for x in done])), 3) if done else None,
             "strict_end_rate": round(float(np.mean([x["strict_end"] for x in done])), 4) if done else None,
+            # steps where strict on the true pose != strict on the encoder x_next (success stays on the true pose)
+            "strict_true_vs_enc": {k: int(sum(x["strict_true_vs_enc"][k] for x in done))
+                                   for k in ("n_true_only", "n_enc_only", "n_both")},
         }
     return {"error_summary": err_summary, "controllers": ctrls}
 

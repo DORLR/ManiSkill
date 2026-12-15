@@ -80,7 +80,7 @@ def _fork_cuda_devices(dev: torch.device) -> list[int]:
 def workspace_mask_np(x: np.ndarray, pin_mm: np.ndarray, min_fr_mm: float = -12.0) -> np.ndarray:
     """Reject fell-off-table outliers for the neural contact WM (v2 lateral BOX 14 + 2 mm margin; default fr >= -12 mm
     keeps near-contact & contact transitions while far free space fr < -FREE_SPACE_GATE_MM uses the linear gate;
-    pass min_fr_mm=-40.0 for the --no-free-gate ablation so the neural WM trains on all free-space rows too)."""
+    PiPER passes min_fr_mm=-40.0 (no free-space gate, Handoff 1.4) so the neural WM trains on all free-space rows too)."""
     fr = x[:, 0] + pin_mm
     lat = np.linalg.norm(x[:, 1:3], axis=-1)
     return (
@@ -959,6 +959,22 @@ def extract_1step_transitions(
     )
 
 
+def padded_wm_history(x: np.ndarray, xc: np.ndarray, hist_back: int = 3):
+    """WM history of every step of ONE episode, built as in imagination: step t sees x[t-3..t] and the executed
+    commands xc[t-3..t-1], padded before t = 0 with the start pose (x_{-k} = x_0, cmd_{-k} = x_0).
+    x: (>= T, 6) poses at the start of each step (extra rows ignored), xc: (T, 6). Returns hx (T, 4, 6), hxc (T, 3, 6)."""
+    x = np.asarray(x, np.float32)
+    xc = np.asarray(xc, np.float32)
+    T = len(xc)
+    if len(x) < T:
+        raise ValueError(f"x has {len(x)} rows < {T} commands")
+    xp = np.concatenate([np.repeat(x[:1], hist_back, axis=0), x[:T]], axis=0)   # xp[t + 3] = x[t]
+    cp = np.concatenate([np.repeat(x[:1], hist_back, axis=0), xc], axis=0)      # cp[t + 3] = xc[t]
+    idx = np.arange(T)
+    return (np.stack([xp[idx + k] for k in range(hist_back + 1)], axis=1),
+            np.stack([cp[idx + k] for k in range(hist_back)], axis=1))
+
+
 class TransitionBank:
     """GPU bank of 1-step transitions supporting strictly input-only stratification & JS0(X) priority."""
 
@@ -1492,8 +1508,6 @@ def _run_gate0_impl(
     def _reset_pi(p, batch_size: int) -> None:
         if hasattr(p, "reset"):
             p.reset(batch_size)
-        elif hasattr(p, "reset_state"):
-            p.reset_state(batch_size, dev)
 
     for pname, pi in policies.items():
         B = int(eval_start["hist_x"].shape[0])

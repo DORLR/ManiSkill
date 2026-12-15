@@ -328,3 +328,12 @@ computed for o23). Drop the other 17 numbers of o23 (commanded pose, last execut
 (192) and the action output (3 translation + 3 rotation, same limits). Observation normalisation as v2 over the 6 dims.
 Critic unchanged (privileged, training only). WM unchanged. Delete the dropped-feature code paths rather than flagging
 them. Record in CHANGES_after_review.md. Smoke training may start now.
+
+### 9.8 Review answers (Qingxin, 2026-12-15 Toronto)
+1. Success stays judged on the TRUE plug pose in sim and evaluation (imagination necessarily uses the WM-predicted
+   encoder pose); the smoke run and training telemetry report how often true-pose and encoder-pose strict disagree.
+2. On a force-stop terminal step, r_T excludes the strict +1 term (other v2 terms unchanged), still divided by (1 − γ).
+3. Process from now on: review questions whose answer only makes the code match the agreed design (Section 9) or is a
+   reporting choice are decided by the agent (conservative option), logged in notes/DECISIONS_auto.md and the change
+   report. Stop and ask only if a 9.5 gate fails or a change would alter the design itself (rules, reward formula,
+   network inputs/outputs).

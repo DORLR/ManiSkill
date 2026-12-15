@@ -11,13 +11,17 @@
   success (no hold). Both on one step -> failure.
 
 If IK fails the robot holds (v2: cmd_exec = x).
+
+Telemetry `strict_true_vs_enc`: per-episode step counts where the strict test on the true pose (success) and the same
+test as imagination (core.strict_pose) on the encoder-based x_next disagree or both hold.
 """
 from __future__ import annotations
 
 import numpy as np
+import torch
 
 from blindins.contact_rules import RuleStateNP, apply_cmd_limits_np, apply_rules_np, limit_action_np
-from blindins.core import BOX
+from blindins.core import BOX, strict_pose
 
 
 class PiperEpisode:
@@ -39,6 +43,7 @@ class PiperEpisode:
         self.success = False
         self.fail_force = False
         self.ik_fails = 0
+        self.strict_true_vs_enc = {"n_true_only": 0, "n_enc_only": 0, "n_both": 0}
         self.log: list[dict] = []
 
     def step(self, a: np.ndarray) -> dict:
@@ -60,13 +65,19 @@ class PiperEpisode:
         tr = self.env.truth()
         self.fail_force = bool(fr["stop"])
         self.success = bool(tr["strict"]) and not self.fail_force      # both on one step -> failure (9.2)
+        strict_enc = bool(strict_pose(torch.as_tensor(x_next, dtype=torch.float32)[None],
+                                      torch.tensor([self.pin_mm], dtype=torch.float32))[0])
+        key = {(True, False): "n_true_only", (False, True): "n_enc_only", (True, True): "n_both"}.get(
+            (bool(tr["strict"]), strict_enc))
+        if key is not None:
+            self.strict_true_vs_enc[key] += 1
         rec = {
             "t": self.t, "x": x.copy(), "cmd_prev": cmd.copy(), "cmd_exec": np.asarray(cmd_exec, float).copy(),
             "x_next": x_next.copy(), "a_policy": np.asarray(a, float).copy(), "a_exec": a_exec.copy(),
             "f_ax": self.f_ax, "f_ax_next": fr["f_ax"], "f_true_ax_next": fr["f_true_ax"],
             "fmax_ax": fr["fmax_ax"], "fmax_lat": fr["fmax_lat"], "f_true_max": fr["f_true_max"],
             "rule1": flags["rule1"], "rule2": flags["rule2"], "r2_fire": flags["r2_fire"],
-            "strict_true": tr["strict"], "depth_left_mm": tr["depth_left_mm"],
+            "strict_true": tr["strict"], "strict_enc": strict_enc, "depth_left_mm": tr["depth_left_mm"],
             "lateral_mm": tr["lateral_mm"], "angle_deg": tr["angle_deg"],
             "success": self.success, "fail_force": self.fail_force,
         }

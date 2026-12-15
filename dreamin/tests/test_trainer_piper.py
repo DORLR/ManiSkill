@@ -1,6 +1,6 @@
 """Unit checks for scripts/train_cam_dyna.py under the simplified design (HANDOFF 9, 9.7): GAE with termination,
 imagination with the WM force output (R1 / R2, force stop, success at the end of a step, terminal reward
-r_T / (1 - gamma), frozen finished envs, truncation bootstrap), 6-D x_g observation, 25-D critic state.
+r_T / (1 - gamma), no strict +1 on a force stop, frozen finished envs, truncation bootstrap), 6-D x_g observation, 25-D critic state.
 Run: PYTHONPATH=R:R/dreamin python -m pytest dreamin/tests/test_trainer_piper.py"""
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ tcd = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tcd)
 
 from blindins.contact_rules import F_STOP_N, RETREAT_CLEAR_MM, RETREAT_STEP_MM  # noqa: E402
-from blindins.core import ACT_SCALE, HIST, RewardCfg, reward  # noqa: E402
+from blindins.core import ACT_SCALE, HIST, RewardCfg, reward, strict_pose  # noqa: E402
 from blindins.gru_policy import AsymGRUValue, BlindGRUPolicy  # noqa: E402
 
 PIN = 16.0
@@ -181,10 +181,14 @@ def _check_masks(ib):
 
 
 def _expected_rew(wm, ib, cfg):
-    """Per-step reward from the stub's outputs: v2 reward, x 1 / (1 - gamma) on the done step, 0 after it."""
+    """Per-step reward from the stub's outputs (sigma = 0): v2 reward, minus the strict +1 on a force stop,
+    x 1 / (1 - gamma) on the done step, 0 after it."""
     H, B = ib["rew"].shape
     pin = torch.full((B,), PIN)
     r = torch.stack([reward(wm.x_out[t], torch.zeros(B, 6), pin, cfg) for t in range(H)])
+    stop = torch.stack([wm.f_out[t] > F_STOP_N for t in range(H)])
+    strict = torch.stack([strict_pose(wm.x_out[t], pin) for t in range(H)])
+    r = torch.where(stop, r - cfg.bonus * strict.float(), r)
     r = torch.where(ib["done"] > 0.5, r / (1.0 - cfg.gamma), r)
     return r * ib["alive"]
 
@@ -262,6 +266,11 @@ def test_force_stop_terminates_as_failure():
     ib2 = _rollout(wm2, _StubSampler([0.0, 0.0], x0=x0), H=30, cfg=cfg)
     assert float(ib2["fail_force_rate"]) == 1.0 and float(ib2["strict_rate"]) == 0.0
     assert torch.all(ib2["done"][0] == 1)
+    # the force-stop step pays r_T without the strict +1 term, / (1 - gamma)
+    assert bool(strict_pose(wm2.x_out[0], torch.full((2,), PIN)).all())
+    r_v2 = reward(wm2.x_out[0], torch.zeros(2, 6), torch.full((2,), PIN), cfg)
+    assert torch.allclose(ib2["rew"][0], (r_v2 - cfg.bonus) / (1.0 - cfg.gamma), atol=1e-5)
+    assert torch.allclose(ib2["rew"], _expected_rew(wm2, ib2, cfg), atol=1e-5)
     # soft: F stays <= k * u_cap = 4 * 2 = 8 N -> R2 retreats, no stop, truncation at H bootstraps
     ib3 = _rollout(_StubWM("stuck", k=4.0), _StubSampler([0.0, 0.0]), H=30, cfg=cfg)
     _check_masks(ib3)
