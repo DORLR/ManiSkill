@@ -124,3 +124,7 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   Section 12 reviews were CLEAN but are superseded by 12.1. Sim 6-axis wrench at Ramy's tool point + torque stop done by
   integrator (DECISIONS 19-21). Two sub-agents implementing trainer/WM and policy/eval/collector. Then review, smoke
   (>= 4 rounds, fresh pool), launch, MORNING_REPORT.md by 08:30.
+- 2026-12-15 02:25 Toronto: 12.1 integrated (35a291e, 35 tests). Smoke pools (s121smoke train 30,720 / check 15,360):
+  0 force / torque stops; contact |M| p50 0.026 N m (~ sensor noise). Full pool collecting (tmux qingxin-pool, 14
+  workers, ETA ~02:55); 4-round smoke Cont + Cat starts automatically after it; short review running. Qingxin: results
+  by 08:30 have priority; fix problems myself and log them.
