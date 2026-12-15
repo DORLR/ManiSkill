@@ -97,3 +97,9 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   scripts; originals remain in third_party/ and git). Fresh new-rule pool 32 grasps x 8 trajs (seed 990101, 30,720 rows):
   0 force stops, 38 successes, 2.3 R2 fires/traj. 1-round integration run (tiny WM) OK end to end. Review round S9 running
   (spec+deletion, parity+leaks, v2 fidelity+WM force head).
+- 2026-12-15 ~08:20 Review S9 (3 reviewers): 0 blocker; majors: offline WM data dropped the terminal (success/force-stop)
+  step; success judged on true pose (sim) vs WM-predicted encoder pose (imagination). Qingxin: keep true pose for
+  sim/eval and report the mismatch; on a force-stop step r_T excludes the strict +1. Out-of-sample WM force check
+  (WM trained on s9_pool, checked on another-seed collector npz): Cont R1 0.97/0.95, R2 0.94/0.91 (+-2), Cat R1 0.97/0.95,
+  R2 0.91/0.92; contact RMSE ~1.4 N. Fixes being applied (terminal transitions, last-tick reading for rules, padding in
+  the force check, mismatch telemetry, dead v2 code).
