@@ -116,7 +116,8 @@ MODES = ("cat_ar_gru", "cont_mse_gru", "cat_ar_frozen_gru", "cont_mse_frozen_gru
 TRAIN_PROTOCOL = "dreamin_piper_v1"
 # Step limit, cell stops and force cost (HANDOFF 10, 12.1) stored in train_state.pt and checked on resume
 _LIMIT_CONSTS = {"TRANS_STEP_MAX_MM": float(TRANS_STEP_MAX_MM), "F_STOP_N": float(F_STOP_N),
-                 "TORQUE_STOP_NM": float(TORQUE_STOP_NM), "w_f": float(RewardCfg().w_f)}
+                 "TORQUE_STOP_NM": float(TORQUE_STOP_NM), "w_f": float(RewardCfg().w_f),
+                 "stop_pen": float(RewardCfg().stop_pen)}
 # Policy observation and sensor model (HANDOFF 12.1) stored in train_state.pt and checked on resume
 _OBS_CONSTS = {"policy_obs_dim": int(POLICY_OBS_DIM), "w_dim": int(W_DIM),
                "sigma_f_range": [float(v) for v in BOTA_SIGMA_F_RANGE], "sigma_m_per_f": float(BOTA_SIGMA_M_PER_F),
@@ -486,6 +487,8 @@ def collect_imagined_rollout(
             # stop terminal (force or torque): r_T without the strict +1 term (Qingxin 2026-12-15)
             r_t = torch.where(fail_t, r_t - float(rew_cfg.bonus) * strict_t.float(), r_t)
             r_t = torch.where(done_t, r_t * term_scale, r_t)  # absorbing end: r_T / (1 - gamma)
+            # HANDOFF 14: cell stop (force or torque) pays an extra -stop_pen / (1 - gamma) (= -100 at gamma 0.99)
+            r_t = torch.where(done_t & fail_t, r_t - float(rew_cfg.stop_pen) * term_scale, r_t)
             alive_f = alive.float()
 
             obs_seq[t] = obs_t

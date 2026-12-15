@@ -71,7 +71,7 @@ train() {  # train <name> <mode> <seed> [extra...]
     [[ -f "$RUNS/$name/train_state.pt" ]] && resume=(--resume)
     run_step "train_$name" "$RUNS/$name/ckpt_r$LAST.pt" \
         "$PY" scripts/train_cam_dyna.py --states "$STATES" --mode "$mode" --seed "$seed" --rounds "$ROUNDS" \
-        --online-eps-per-round 96 --wm-members 5 \
+        --online-eps-per-round 96 --wm-members 5 --wm-steps-r0 "${WM_STEPS_R0:-6000}" \
         --out "$RUNS/$name" --workers "$TRAIN_WORKERS" "${resume[@]}" "$@"
 }
 JOBS=("cont_mse_s0 cont_mse_gru 0" "cat_ar_mp03_s0 cat_ar_gru 0 --min-p 0.03" "cat_ar_mp15_s0 cat_ar_gru 0 --min-p 0.15"

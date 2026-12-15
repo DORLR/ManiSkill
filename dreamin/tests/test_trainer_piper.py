@@ -209,7 +209,8 @@ def _zero_sensor(B, device):
 
 def _expected_rew(wm, ib, cfg):
     """Per-step reward from the stub's outputs: v2 reward - w_f * |W[:3]|, minus the strict +1 on a cell stop (force
-    or torque), x 1 / (1 - gamma) on the done step, 0 after it. The force stop is taken as p > 14.7 N (exact without
+    or torque), x 1 / (1 - gamma) on the done step, minus stop_pen / (1 - gamma) on a stop's done step (HANDOFF 14),
+    0 after it. The force stop is taken as p > 14.7 N (exact without
     sensor noise; with noise only valid when p is far from the threshold, as in the tests that use it)."""
     H, B = ib["rew"].shape
     pin = torch.full((B,), PIN)
@@ -221,6 +222,8 @@ def _expected_rew(wm, ib, cfg):
     strict = torch.stack([strict_pose(wm.x_out[t], pin) for t in range(H)])
     r = torch.where(stop, r - cfg.bonus * strict.float(), r)
     r = torch.where(ib["done"] > 0.5, r / (1.0 - cfg.gamma), r)
+    # HANDOFF 14: a cell stop's terminal pays an extra -stop_pen / (1 - gamma)
+    r = torch.where((ib["done"] > 0.5) & stop, r - cfg.stop_pen / (1.0 - cfg.gamma), r)
     return r * ib["alive"]
 
 
@@ -322,7 +325,7 @@ def test_hard_push_force_stop_is_failure_without_bonus(monkeypatch):
     assert torch.all(ib2["done"][0] == 1)
     assert bool(strict_pose(wm2.x_out[0], torch.full((2,), PIN)).all())
     r_v2 = reward(wm2.x_out[0], torch.zeros(2, 6), torch.full((2,), PIN), cfg)
-    assert torch.allclose(ib2["rew"][0], (r_v2 - cfg.bonus - cfg.w_f * wm2.f_out[0]) / (1.0 - cfg.gamma), atol=1e-5)
+    assert torch.allclose(ib2["rew"][0], (r_v2 - cfg.bonus - cfg.w_f * wm2.f_out[0] - cfg.stop_pen) / (1.0 - cfg.gamma), atol=1e-5)
     assert torch.allclose(ib2["rew"], _expected_rew(wm2, ib2, cfg), atol=1e-5)
     # with the real per-episode sensor model (sigma_F <= 0.4 N, |offset| <= 0.41 N) a peak far below / above 14.7 N
     # never / always stops (HANDOFF 13: max over the 5 ticks of p_hat + n_k)
@@ -418,7 +421,7 @@ def test_torque_stop_is_failure_without_bonus():
     assert float(ib2["fail_force_rate"]) == 1.0 and float(ib2["torque_stop_rate"]) == 1.0
     assert float(ib2["strict_rate"]) == 0.0 and torch.all(ib2["done"][0] == 1)
     r_v2 = reward(wm2.x_out[0], torch.zeros(2, 6), torch.full((2,), PIN), cfg)
-    assert torch.allclose(ib2["rew"][0], (r_v2 - cfg.bonus - cfg.w_f * 3.0) / (1.0 - cfg.gamma), atol=1e-5)
+    assert torch.allclose(ib2["rew"][0], (r_v2 - cfg.bonus - cfg.w_f * 3.0 - cfg.stop_pen) / (1.0 - cfg.gamma), atol=1e-5)
     # _wrench_stops itself
     w = torch.tensor([[0, 0, -14.8, 0, 0, 0], [0, 0, 0, 0, 0, 1.92], [10, 10, 0, 1, 1, 1], [0.0] * 6])
     fs, ts, fm = tcd._wrench_stops(w)
@@ -616,3 +619,17 @@ def test_force_telemetry_history_rmse_and_stop_agreement():
                                 CPU)
     assert np.allclose(out_b["wm_w_rmse_contact"], [0, 0, 0, 0.1, 0, 0], atol=1e-4)
     assert np.allclose(out_b["wm_w_bias_contact"], [0, 0, 0, 0.1, 0, 0], atol=1e-4)
+
+
+def test_stop_terminal_penalty_section14():
+    """HANDOFF 14: a cell-stop terminal pays r_T/(1-gamma) - 1/(1-gamma); success / timeout terminals do not."""
+    cfg = RewardCfg()
+    assert cfg.stop_pen == 1.0 and abs(cfg.stop_pen / (1.0 - cfg.gamma) - 100.0) < 1e-6
+    wm = _StubWM("stuck", k=4.0, p_const=30.0)   # p = 30 N -> force stop on the first step for every env
+    ib = _rollout(wm, _StubSampler([-10.0, -6.0, -3.0], lat_mm=0.2), H=20, cfg=cfg)
+    assert torch.all(ib["done"][0] > 0.5)
+    pin = torch.full((ib["rew"].shape[1],), PIN)
+    r_v2 = reward(wm.x_out[0], torch.zeros_like(wm.x_out[0]), pin, cfg) - cfg.w_f * torch.linalg.norm(wm.w_out[0][:, :3], dim=-1)
+    strict = strict_pose(wm.x_out[0], pin).float()
+    want = (r_v2 - cfg.bonus * strict) / (1.0 - cfg.gamma) - 1.0 / (1.0 - cfg.gamma)
+    assert torch.allclose(ib["rew"][0], want, atol=1e-4)

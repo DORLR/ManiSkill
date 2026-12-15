@@ -91,6 +91,7 @@ class RewardCfg:
     bonus: float = 1.0
     w_c: float = 0.0025
     w_f: float = 0.02
+    stop_pen: float = 1.0   # HANDOFF 14: cell-stop terminal = r_T/(1-gamma) - stop_pen/(1-gamma)
     gamma: float = 0.99
     lam: float = 0.95
 
