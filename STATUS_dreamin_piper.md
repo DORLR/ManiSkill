@@ -120,3 +120,7 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
 - 2026-12-15 ~01:55 Toronto: Qingxin's Section 12 (policy obs = [x_g, F_obs]). Section 10 extended smoke stopped (own
   pids 2420924, 2425526). Last rounds: Cont force stop 3 % -> 19 %, success 0; Cat 17 %. Sim F_obs done by integrator;
   two sub-agents: trainer side, policy/eval side. Next: review, smoke >= 4 rounds, launch.
+- 2026-12-15 ~02:05 Toronto (OVERNIGHT MODE for 12/12.1): Section 12 smoke stopped (own pids 2508542, 2513360);
+  Section 12 reviews were CLEAN but are superseded by 12.1. Sim 6-axis wrench at Ramy's tool point + torque stop done by
+  integrator (DECISIONS 19-21). Two sub-agents implementing trainer/WM and policy/eval/collector. Then review, smoke
+  (>= 4 rounds, fresh pool), launch, MORNING_REPORT.md by 08:30.
