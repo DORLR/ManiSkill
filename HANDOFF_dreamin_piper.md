@@ -337,3 +337,32 @@ them. Record in CHANGES_after_review.md. Smoke training may start now.
    reporting choice are decided by the agent (conservative option), logged in notes/DECISIONS_auto.md and the change
    report. Stop and ask only if a 9.5 gate fails or a change would alter the design itself (rules, reward formula,
    network inputs/outputs).
+
+## 10. NO HAND-WRITTEN RULES (Qingxin, 2026-12-15 Toronto) — supersedes 1.3, 7.x, 9.1, the rule parts of 9.2/9.3/9.5, 9.8
+Qingxin: "手写规则一律不接受". The two pending smoke-gate questions (force-rule agreement, lateral force stop) are void.
+
+### 10.1 Environment
+- No contact rules anywhere (sim, imagination, robot). The executed action is the policy action after the 0.9 mm
+  per-step translation limit (action range, unchanged). Delete contact_rules.py and every R1/R2 path, flag and test.
+- Force stop is the environment's own (Ramy's cell): sim stops when any 100 Hz tick has |F_ax| or |F_lat| > 14.7 N
+  (unchanged) → terminate, failure. Imagination: predicted F_{t+1} > 14.7 N → terminate, failure.
+- Success as 9.2 (strict pose at the end of a step → terminate; both on one step → failure, r_T without the +1).
+
+### 10.2 Reward (Qingxin chose "by reward" over rules)
+r_t = r_t(v2) − c · F_t,  F_t = |F| = magnitude of the noise-free contact force vector at the end of step t (sim: true
+contact force; imagination: WM prediction), c = 0.02 per N (3 N costs 0.06 per step ≈ the v2 position term at 1.2 mm;
+14.7 N costs 0.29). Terminal step: r_T / (1 − γ) as 9.2, with the force term included. Time-limit truncation bootstraps.
+
+### 10.3 World model
+Force output target changes from axial force to |F| (noise-free vector magnitude). Everything else as 9.3/9.7.
+
+### 10.4 Data
+Re-collect the offline pool without rules (collector primitives may still press, back off and shift as scripted motions;
+same size and mix as before unless the rules removal makes a primitive meaningless — then log the change).
+
+### 10.5 Smoke gates (fresh data)
+- Force-stop rate: imagination vs sim online vs eval reported; sim/eval ≈ 0 and imagination within a factor of 2 of sim.
+- WM |F| prediction: RMSE on contact steps and the 14.7 N stop agreement (recall/precision ±2 steps) reported.
+- Report (no gate): critic explained variance; per contact step mean |F|; lateral travel while |F| ≥ 1 N (sliding).
+- If a gate fails: no patch, no rule. Stop and ask with the root cause.
+Then multi-agent review → CHANGES_after_review.md (incl. deletions) → smoke → launch (Section 5) if the gates pass.

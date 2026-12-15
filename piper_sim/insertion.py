@@ -270,6 +270,7 @@ class PiperInsertion:
             f_true_max = max(f_true_max, float(np.linalg.norm(self.cell.last_force)))
         return {"f_ax": float(f_last[0]), "f_lat": float(np.hypot(f_last[1], f_last[2])),
                 "f_true_ax": float(self.force_port(noisy=False)[0]),
+                "f_true_mag": float(np.linalg.norm(self.cell.last_force)),     # noise-free |F| at the last tick
                 "fmax_ax": fmax_ax, "fmax_lat": fmax_lat, "f_true_max": f_true_max,
                 "stop": bool(fmax_ax > FORCE_STOP_N or fmax_lat > FORCE_STOP_N)}
 

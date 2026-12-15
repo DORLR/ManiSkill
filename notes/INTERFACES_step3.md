@@ -109,3 +109,20 @@ Done by the integrator (HEAD): `blindins/contact_rules.py` (R1/R2 only) and `bli
   (column mean / std, std < 1e-2 -> 1), not running statistics. Offline npz keys (collector, Section 9): x, xc, dx, t,
   traj, grasp, port, pin_mm, k_ep, u_cap, f_ax, f_ax_next, f_true_ax_next, bota_sigma, fmax_ax, fmax_lat, rule1, rule2,
   r2_fire, strict_true, mode, protocol (no f_hat / touch_set / entered / aligned / f_stop_hat).
+
+## SECTION 10 CONTRACT (2026-12-15) — supersedes the Section 9 contract's rule / force-agreement parts
+Done by the integrator: `blindins/action_limits.py` (replaces contact_rules.py: limit_action_np/_t, apply_cmd_limits_np,
+TRANS_STEP_MAX_MM 0.9, F_STOP_N 14.7; NO rules), `piper_episode.py` (no rules), `piper_sim/insertion.py` advance()
+returns "f_true_mag" = noise-free |F| (vector magnitude) at the last tick.
+- PiperEpisode record: t, x, cmd_prev, cmd_exec, x_next, a_policy, a_exec, f_ax_next, f_true_ax_next, f_mag_next
+  (noise-free |F| at the end of the step = reward force and WM target), fmax_ax, fmax_lat, f_true_max, strict_true,
+  strict_enc, depth_left_mm, lateral_mm, angle_deg, success, fail_force. No rule1/rule2/r2_fire/f_ax.
+- Offline npz: same as before minus rule1/rule2/r2_fire, plus `f_mag_next`. WM force target = `f_mag_next`.
+- Reward (10.2): r_t = r_t(v2) - 0.02 * |F|_t (|F|_t = noise-free magnitude at the end of step t; imagination = WM
+  prediction, no noise). Terminal r_T / (1 - gamma) incl. the force term; force-stop r_T without the strict +1.
+  core.RewardCfg gets `w_f = 0.02`.
+- Imagination stop (10.1): predicted |F|_t+1 > 14.7 N (no noise) -> failure.
+- 10.5 metrics (owner: collector/eval agent, module `blindins/force_metrics.py` replacing force_agreement.py):
+  `stop_agreement(stop_true (T,), f_pred (T,), thr=14.7, tol=2)` recall / precision exact and +-tol (per sequence,
+  mergeable), `contact_rmse(f_true, f_pred, min_f=1.0)`, `sliding_mm(x, f_mag, min_f=1.0)` = lateral travel (y,z) of x
+  while |F| >= 1 N, `mean_contact_force(f_mag, min_f=1.0)`.
