@@ -542,7 +542,7 @@ def main() -> None:
     all_out = {
         "protocol": PROTOCOL, "complete": False,
         "seed": int(args.seed), "steps": int(args.steps), "u_cap_mm": float(args.u_cap), "limit": int(args.limit),
-        "inject_radius_mm": float(args.inject_radius_mm), "inject_semantics": "added_to_eps_lateral_same_episodes",
+        "inject_radius_mm": float(args.inject_radius_mm), "inject_semantics": "independent_scenes_v2_plus_lateral_injection_on_eps",
         "hole_from": args.hole_from, "rot_lever_mm": float(ROT_LEVER_MM), "strict_hold_steps": int(STRICT_HOLD_STEPS),
         "act_scale": ACT_SCALE.tolist(), "box": BOX.tolist(), "controllers": args.ctrl, "diag_only": False,
         "suites": {},

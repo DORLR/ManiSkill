@@ -746,6 +746,9 @@ def ppo_update(
         adv_mu = adv[m_all].mean()
         adv_sd = adv[m_all].std().clamp(min=1e-6) if int(m_all.sum().item()) > 1 else torch.ones((), device=adv.device)
         adv = torch.where(m_all, (adv - adv_mu) / adv_sd, torch.zeros_like(adv))
+        # critic explained variance on alive steps (HANDOFF 8.1-2): 1 - Var(ret - V) / Var(ret)
+        _r, _v = ret[m_all], val_old[m_all]
+        v_ev = float((1.0 - (_r - _v).var() / _r.var().clamp(min=1e-8)).item()) if _r.numel() > 1 else float("nan")
 
     policy.train()
     critic.train()
@@ -826,6 +829,7 @@ def ppo_update(
         "std_mean": round(float(torch.exp(log_std.clamp(LOG_STD_MIN, log_std_max)).mean().item()), 4),
         "kl_stop": bool(stopped_early),
         "actor_updated": bool(update_actor and bool(kl_vals)),
+        "v_ev": round(v_ev, 4),
     }
 
 

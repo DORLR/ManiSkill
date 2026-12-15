@@ -30,6 +30,11 @@ is_done() {
     [[ -s "$f" ]] || return 1
     if [[ "$f" == *.json ]]; then "$PY" -c 'import json,sys; assert json.load(open(sys.argv[1])).get("complete") is True' "$f" 2>/dev/null || return 1; fi
 }
+pool_done() {  # the full offline pool only (a smoke collection writing the same path must not count)
+    "$PY" -c 'import json,sys; m=json.load(open(sys.argv[1]))
+assert m.get("complete") is True and m.get("total_rows") == 153600 and m.get("smoke_limit_grasps") == 0
+assert m.get("trajs_per_grasp") == 40 and m.get("steps_per_traj") == 120 and m.get("n_train_grasps") == 32 and m.get("seed") == 20261214' "$1" 2>/dev/null
+}
 run_step() {  # run_step <name> <done-file> <cmd...>
     local name="$1" done_f="$2"; shift 2
     if is_done "$done_f"; then echo -e "$(date +%F_%T)\t$name\tSKIP(done)" >> "$STATUS"; return 0; fi
@@ -45,6 +50,9 @@ run_step() {  # run_step <name> <done-file> <cmd...>
 }
 
 # 1. offline pool: 32 train grasps x 40 trajectories x 120 steps = 153,600 rows (HANDOFF 1.4/1.5)
+if [[ -e "${STATES%.npz}_meta.json" ]] && ! pool_done "${STATES%.npz}_meta.json"; then
+    echo "[PIPE] $STATES exists but is not the full 153,600-row pool; move it away first"; exit 1
+fi
 run_step collect "${STATES%.npz}_meta.json" \
     "$PY" scripts/piper_collect_offline.py --out "$STATES" --trajs-per-grasp 40 --steps-per-traj 120 \
     --jitter-blocks 4 --workers 14 --seed 20261214

@@ -1,7 +1,7 @@
-"""Unified Pure-Markov 19D Categorical Autoregressive ResMLP World Model Ensemble (blind_insertion).
+"""Unified Pure-Markov 13D (PiPER port; v2 was 19D) Categorical Autoregressive ResMLP World Model Ensemble (blind_insertion).
 
 Design verified via adversarial 2-agent design prosecution, controlled ablations & top-venue literature:
-  - Pure Markov 19D quasi-static contact state-action input `[x(6), face_rel(1), u_now(6), cond(6)]`:
+  - Pure Markov 13D quasi-static contact state-action input `[x(6), face_rel(1), u_now(6)] (+ optional extra width, 0 in production; v2 had cond(6))`:
     eliminates the 36D `(moves_3, hist_u_3)` Causal Confusion / Copycat Shortcut (de Haan et al.,
     NeurIPS 2019; Wen et al., NeurIPS 2020) that simultaneously caused offline steel-wall ghosting
     (copying free-space v0=+0.5 through r=2.0mm steel) and online faceplate hole-sealing (copying
@@ -48,7 +48,7 @@ from blindins.core import (
 )
 
 # Pure-Markov 19D input features per transition (zero copycat history shortcut!):
-#   x(6) + face_rel(1) + u_now(6) + cond(6) = 19
+#   x(6) + face_rel(1) + u_now(6) = 13 (v2: + cond(6) = 19)
 # PiPER port (Handoff 1.4): the 6-D port/grasp `cond` is removed. The former cond slot is an optional "extra"
 # input of width `extra_dim` (0 in every training run -> 13-D input [x(6), face_rel(1), u_now(6)]; 18 only for the
 # Handoff 2.3 measurement with the last 3 executed command leads). Callers pass (N, extra_dim) tensors as `cond`.
@@ -409,7 +409,7 @@ class CatARWorldModelEnsemble(nn.Module):
         cond: torch.Tensor,
         pin: torch.Tensor,
     ) -> torch.Tensor:
-        """Pack exact Pure-Markov 19D feature vector `[x(6), face_rel(1), u_now(6), cond(6)]`.
+        """Pack exact Pure-Markov 19D feature vector `[x(6), face_rel(1), u_now(6)] (+ optional extra width, 0 in production; v2 had cond(6))`.
 
         `hist_x[:, -1]` is the current 6D pose x[t]; past frames and `hist_xc` are intentionally
         excluded from the WM trunk to prevent Causal Confusion / Copycat Shortcuts while keeping

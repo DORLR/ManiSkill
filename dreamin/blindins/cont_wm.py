@@ -1,7 +1,7 @@
-"""Matched-Architecture Pure-Markov 19D Continuous MSE ResMLP World Model Ensemble.
+"""Matched-Architecture Pure-Markov 13D (PiPER port; v2 was 19D) Continuous MSE ResMLP World Model Ensemble.
 
 Controlled ablation against `CatARWorldModelEnsemble`:
-  - IDENTICAL 19D Pure-Markov input `[x(6), face_rel(1), u_now(6), cond(6)]` and input normalization.
+  - IDENTICAL 13D Pure-Markov input `[x(6), face_rel(1), u_now(6)] (+ optional extra width, 0 in production; v2 had cond(6))` and input normalization.
   - IDENTICAL E=5 Pre-LN Residual MLP trunk (`width=512, depth=4`, independent member seeds).
   - IDENTICAL per-member independent minibatch sampling + anti-correlated GNS pose noise.
   - IDENTICAL linear free-space anchor `(A_lin, B_lin)` for `r_pred` reward computation.
