@@ -10,7 +10,7 @@ import numpy as np
 import sapien
 from transforms3d.quaternions import mat2quat
 
-from piper_sim.cell import PiperCell, sample_params, CellParams
+from piper_sim.cell import DELAY_RANGE, PiperCell, sample_params, CellParams
 from piper_sim.layout import T_GB_PLUG, tilt_rotation
 
 GOAL_P = np.array([0.48, 0.0, 0.12])
@@ -53,7 +53,7 @@ def run(params, direction, u_cap, steps=60, seed=0):
 def main():
     rng = np.random.default_rng(0)
     print("per-step actual motion (mm/step) along the commanded direction, steps 20-60, free space")
-    for delay_range in ((0.045, 0.125), (0.0, 0.02)):
+    for delay_range in ((0.045, 0.125), (0.0, 0.02), DELAY_RANGE):
       print(f"-- transport delay U[{delay_range[0]*1e3:.0f}, {delay_range[1]*1e3:.0f}] ms")
       for name, d in (("axial", (1, 0, 0)), ("lateral", (0, 1, 0))):
         for u_cap in (None, 2.0e-3, 1.25e-3):

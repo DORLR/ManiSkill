@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -15,6 +16,7 @@ _spec.loader.exec_module(tcd)
 
 from blindins.core import HIST, RewardCfg  # noqa: E402
 from blindins.gru_policy import AsymGRUValue, BlindGRUPolicy  # noqa: E402
+from blindins.piper_episode import PiperEpisode  # noqa: E402
 
 
 def _manual_gae(rew, val, last_val, done, gamma, lam):
@@ -193,3 +195,82 @@ def test_aligned_straight_push_seats_misaligned_gets_rule2():
     ib2 = _rollout("track", _StubSampler(-10.0, 4.0, lat_mm=1.0), H=80, push_policy=True)
     _check_masks(ib2)
     assert float(ib2["rule2_rate"]) > 0.0 and float(ib2["strict_rate"]) == 0.0
+
+
+class _StubSim:
+    """Minimal PiperInsertion stand-in for PiperEpisode.step: free air, strict pose true on every step, force stop on
+    the steps listed in `stop_steps` (1-based)."""
+
+    def __init__(self, stop_steps=()):
+        self.stop_steps, self.n = set(stop_steps), 0
+        self.pin_mm = 16.0
+        self.port = SimpleNamespace(pins=[SimpleNamespace(center_yz_m=(0.0, 0.0))])
+
+    def reset(self, spec):
+        return np.zeros(6)
+
+    def force_port(self, noisy=True):
+        return np.zeros(3)
+
+    def command(self, cmd):
+        return True
+
+    def hold(self):
+        pass
+
+    def advance(self):
+        self.n += 1
+        stop = self.n in self.stop_steps
+        f = 20.0 if stop else 0.0
+        return {"stop": stop, "f_ax": f, "f_true_ax": f, "fmax_ax": f, "fmax_lat": 0.0, "f_true_max": f}
+
+    def observe(self):
+        return np.zeros(6)
+
+    def truth(self):
+        return {"strict": True, "depth_left_mm": 0.0, "lateral_mm": 0.0, "angle_deg": 0.0}
+
+
+def _episode(stop_steps):
+    ep = PiperEpisode(_StubSim(stop_steps), SimpleNamespace(eps=np.zeros(6), u_cap=2.0, k_ep_n_per_mm=4.0))
+    while not ep.done:
+        ep.step(np.zeros(6))
+    return ep
+
+
+def test_episode_force_stop_on_completing_step_is_failure():
+    ep = _episode(())
+    assert ep.t == 10 and ep.success and not ep.fail_force          # strict held 10 steps -> success
+    ep = _episode((10,))                                           # held = 9 after step 9, force stop on step 10
+    assert ep.t == 10 and ep.held == 10 and ep.fail_force and not ep.success
+    assert ep.log[-2]["held"] == 9 and ep.log[-1]["success"] is False and ep.log[-1]["fail_force"] is True
+
+
+def test_imagination_force_stop_on_completing_step_no_bonus():
+    """Seated from t = 0 (strict from the first step, success at t = 9). Forcing the force stop at t = 9 only must
+    give a failure: done at t = 9, no success, no terminal bonus."""
+    H = 40
+    sampler = _StubSampler(16.0, 0.0)   # x0 at the seat; k_ep = 0 -> F_hat = 0 (no rules, no natural stop)
+    base = _rollout("seat", sampler, H=H, push_policy=True)
+    base_none = _rollout("seat", sampler, H=H, push_policy=True, cfg=RewardCfg(terminal_bonus="none"))
+    _check_masks(base)
+    assert float(base["strict_rate"]) == 1.0 and torch.all(base["done"][9] == 1)
+    assert np.allclose((base["rew"] - base_none["rew"]).numpy()[9], H - 1 - 9, atol=1e-4)  # bonus paid
+    orig, calls = tcd.f_stop_t, {"n": 0}
+
+    def _stop_at_9(cmd, pin, k, al):
+        f = torch.full((cmd.shape[0],), 100.0 if calls["n"] == 9 else 0.0)
+        calls["n"] += 1
+        return f
+
+    tcd.f_stop_t = _stop_at_9
+    try:
+        ib = _rollout("seat", sampler, H=H, push_policy=True)
+        calls["n"] = 0
+        ib_none = _rollout("seat", sampler, H=H, push_policy=True, cfg=RewardCfg(terminal_bonus="none"))
+    finally:
+        tcd.f_stop_t = orig
+    _check_masks(ib)
+    assert calls["n"] == H and torch.all(ib["done"][9] == 1) and torch.all(ib["alive"][10:] == 0)
+    assert float(ib["strict_rate"]) == 0.0 and float(ib["fail_force_rate"]) == 1.0
+    assert torch.allclose(ib["rew"], ib_none["rew"])                # no terminal bonus on succ & fail

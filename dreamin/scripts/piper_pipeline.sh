@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # DreamIn-PiPER full pipeline (HANDOFF 1.4/1.5/5): offline pool -> Cont + Cat x 3 seeds x 18 rounds -> dev sweep ->
 # dev selection -> final eval on the v2 suites. Port of v2_collect_and_stage1.sh / v2_run_stage1.sh / v2_run_stage2.sh
-# (main Cont / Cat runs only: cont_mse_s{0,1,2}, cat_ar_mp03_s{0,1,2}).
+# (main Cont / Cat runs only: cont_mse_s{0,1,2}, cat_ar_mp03_s{0,1,2}, plus v2 stage 1's cat_ar_mp15_s0).
 # Resource caps (HANDOFF Section 0): run this whole script inside ONE scope:
 #   systemd-run --user --scope -p MemoryMax=48G -p MemorySwapMax=0 -p CPUQuota=1600% nice -n 19 bash piper_pipeline.sh
 # GPU 0 only. Resumable: every step is skipped when its done-file exists.
@@ -49,7 +49,8 @@ run_step collect "${STATES%.npz}_meta.json" \
     "$PY" scripts/piper_collect_offline.py --out "$STATES" --trajs-per-grasp 40 --steps-per-traj 120 \
     --jitter-blocks 4 --workers 14 --seed 20261214
 
-# 2. training: Cont and Cat (min-p 0.03 as v2 cat_ar_mp03), seeds 0, 1, 2, 18 rounds x 96 online episodes, E=5
+# 2. training: Cont and Cat (min-p 0.03 as v2 cat_ar_mp03), seeds 0, 1, 2, plus Cat min-p 0.15 seed 0 (v2 stage 1
+#    cat_ar_mp15_s0), 18 rounds x 96 online episodes, E=5
 train() {  # train <name> <mode> <seed> [extra...]
     local name="$1" mode="$2" seed="$3"; shift 3
     local resume=()
@@ -59,7 +60,7 @@ train() {  # train <name> <mode> <seed> [extra...]
         --online-eps-per-round 96 --wm-members 5 --terminal-bonus remaining --retreat-penalty 0.0 \
         --out "$RUNS/$name" --workers "$TRAIN_WORKERS" "${resume[@]}" "$@"
 }
-JOBS=("cont_mse_s0 cont_mse_gru 0" "cat_ar_mp03_s0 cat_ar_gru 0 --min-p 0.03"
+JOBS=("cont_mse_s0 cont_mse_gru 0" "cat_ar_mp03_s0 cat_ar_gru 0 --min-p 0.03" "cat_ar_mp15_s0 cat_ar_gru 0 --min-p 0.15"
       "cont_mse_s1 cont_mse_gru 1" "cat_ar_mp03_s1 cat_ar_gru 1 --min-p 0.03"
       "cont_mse_s2 cont_mse_gru 2" "cat_ar_mp03_s2 cat_ar_gru 2 --min-p 0.03")
 FAIL=0
@@ -73,13 +74,21 @@ done
 for p in "${pids[@]}"; do wait "$p" || FAIL=1; done
 [[ $FAIL -eq 0 ]] || { echo "[PIPE] a training run failed; see $STATUS"; exit 1; }
 
-# 3. dev sweep over odd rounds (v2 stage 1: 3..17) and selection per variant (v2_select_dev.py)
+# 3. dev sweep and selection per variant (v2_select_dev.py groups by the name before "@"). Candidate sets as v2:
+#    seed 0 = v2 stage 1 (odd rounds 3..17; cat_ar_s0 pools min-p 0.03 and 0.15), seeds 1/2 = v2 stage 2
+#    (rounds 7, 11, 13, 15, 17)
 CTRL=(--ctrl "straight_push@fixed=straight_push")
 for r in 3 5 7 9 11 13 15 17; do
     rr=$(printf %02d "$r")
-    for s in 0 1 2; do
+    CTRL+=(--ctrl "cont_mse_s0@r$rr=$RUNS/cont_mse_s0/ckpt_r$r.pt")
+    CTRL+=(--ctrl "cat_ar_s0@mp03_r$rr=$RUNS/cat_ar_mp03_s0/ckpt_r$r.pt")
+    CTRL+=(--ctrl "cat_ar_s0@mp15_r$rr=$RUNS/cat_ar_mp15_s0/ckpt_r$r.pt")
+done
+for r in 7 11 13 15 17; do
+    rr=$(printf %02d "$r")
+    for s in 1 2; do
+        CTRL+=(--ctrl "cat_ar_s$s@r$rr=$RUNS/cat_ar_mp03_s$s/ckpt_r$r.pt")
         CTRL+=(--ctrl "cont_mse_s$s@r$rr=$RUNS/cont_mse_s$s/ckpt_r$r.pt")
-        CTRL+=(--ctrl "cat_ar_s$s@mp03_r$rr=$RUNS/cat_ar_mp03_s$s/ckpt_r$r.pt")
     done
 done
 run_step dev_sweep "$RES/dev_sweep.json" "$PY" scripts/piper_eval.py --suites dev dev_inj --seed "$SEED_EVAL" \

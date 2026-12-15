@@ -62,7 +62,8 @@ class RuleStateNP:
 
 
 def limit_action_np(a: np.ndarray) -> np.ndarray:
-    """Per-step translation limit: scale a[:3] to a 3-D norm <= 0.9 mm (rotation keeps the per-axis 0.08 clip)."""
+    """Per-step translation limit: scale a[:3] to a 3-D norm <= 0.9 mm. Rotation is not clipped here; as in v2,
+    tanh x ACT_SCALE (0.08) bounds the deterministic action, stochastic exploration is unclipped."""
     a = np.asarray(a, dtype=np.float64).copy()
     n = float(np.linalg.norm(a[:3]))
     if n > TRANS_STEP_MAX_MM:

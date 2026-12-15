@@ -797,7 +797,7 @@ class CatARWorldModelEnsemble(nn.Module):
         if not (_xd >= 0 and cfg.get("feature_mode") == wm_feature_mode(_xd) and int(cfg.get("in_dim", -1)) == CAT_WM_BASE_DIM + _xd):
             raise ValueError(
                 f"Incompatible WM bundle feature_mode={cfg.get('feature_mode')!r} in_dim={cfg.get('in_dim')!r}; "
-                f"expected feature_mode={CAT_WM_FEATURE_MODE!r} in_dim={CAT_WM_IN_DIM}."
+                f"expected feature_mode={CAT_WM_FEATURE_MODE!r} in_dim={CAT_WM_BASE_DIM}+extra_dim."
             )
         sd = bundle["state_dict"]
         ens = cls(

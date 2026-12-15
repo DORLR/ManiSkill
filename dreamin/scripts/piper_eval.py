@@ -10,9 +10,11 @@ Differences to v2 (Handoff 1.2: no look/hover phase, no camera):
     -> IK -> 5 ticks) for at most --steps (240); early termination on success (strict pose held 10 steps) or force
     stop (> 14.7 N). Observation exactly as v2 / the training worker: 8-frame window of
     [x + eps, cmd_exec - x, cmd_exec - cmd_exec_prev].
-  * `*_inj` suites (integrator's interpretation of v2 semantics on top of the error): the SAME episodes as the base
-    suite (identical spec seeds and eps) plus a deterministic area-uniform 4-quadrant-balanced lateral offset
-    0..--inject-radius-mm (v2 formula: rng [seed, SUITE_CODE[suite], i, 4], quadrant i % 4) ADDED to eps[1:3].
+  * `*_inj` suites (integrator's interpretation of v2 semantics on top of the error): as v2, INDEPENDENT scenes with
+    the base suite's grasp groups (ep_seed / cam_seed from rng [seed, SUITE_CODE[suite], i, 1 / 2], hole offset
+    redrawn from that ep_seed, spec / eps seeds [seed, SUITE_CODE[suite], i, 5 / 6]) plus a deterministic
+    area-uniform 4-quadrant-balanced lateral offset 0..--inject-radius-mm (v2 formula: rng
+    [seed, SUITE_CODE[suite], i, 4], quadrant i % 4) ADDED to eps[1:3].
     The base eps quadrant is (i + i // 4) % 4, so the eps and injection quadrants are decorrelated (all 16
     combinations every 16 episodes) while each stays balanced.
 
@@ -157,13 +159,19 @@ def build_piper_plan(suite: str, seed: int, inject_radius_mm: float, hole_from: 
         from blindins.piper_unseen import build_unseen_plan
         plan = build_unseen_plan(base, seed, n_per)
 
-    code_base, code = SUITE_CODE[base], SUITE_CODE[suite]
+    code = SUITE_CODE[suite]
     sampler = DiskErrorSampler()
     for ep in plan:
         i = int(ep["plan_idx"])
-        # spec + eps seeds use the BASE suite code: *_inj episodes are the base episodes (+ injection)
-        ep["spec_seed"] = [int(seed), code_base, i, 5]
-        eps = sampler.sample_np(0, np.random.default_rng([int(seed), code_base, i, 6]), quad_id=(i + i // 4) % 4)
+        if suite != base:
+            # v2 (`v2_eval_cadfree.py`): independent scenes / camera noise from the natural suite (same grasp groups)
+            ep["ep_seed"] = int(np.random.default_rng([int(seed), code, i, 1]).integers(1_000_000, 2_000_000_000))
+            ep["cam_seed"] = int(np.random.default_rng([int(seed), code, i, 2]).integers(0, 2**32 - 1))
+            if base in ("dev", "test") and hole_from == "episode":
+                ep["hole_yz_m"] = tuple(float(v) for v in geometry.sample_hole_offset(ep["ep_seed"]))
+        # spec + eps seeds use the suite's own code (base suites: code == SUITE_CODE[base], unchanged)
+        ep["spec_seed"] = [int(seed), code, i, 5]
+        eps = sampler.sample_np(0, np.random.default_rng([int(seed), code, i, 6]), quad_id=(i + i // 4) % 4)
         if suite != base:
             ep["ep_id"] = ep["ep_id"].replace(base, suite, 1)
             rng_i = np.random.default_rng([int(seed), code, i, 4])

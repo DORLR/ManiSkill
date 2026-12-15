@@ -42,7 +42,17 @@ delay 0-20 ms; every delay ≥ 40 ms gives ≥ 155 ms.
 **Far off: the transport delay range.** With the Handoff's U[45,125] ms the sim lags 150-250 ms in free air vs the real
 95-125 ms. Reason: the 1.5 mrad reading deadband by itself adds ~50 ms of apparent lag at 6 mm/s (and the 50 ms interpolation
 another ~50 ms), so the measured 94-124 ms leaves only ~0-20 ms for a transport delay. **Proposal: U[0, 40] ms.**
-Vertical moves (real 30-35 ms) are faster in reality than any sim setting; not modelled (insertion is not vertical).
+Vertical lag does matter: the insertion axis is 45° below horizontal, so the approach and seating motion has a vertical
+component. Free-air lag along the relevant directions:
+
+| move | real | sim, transport delay 0 ms → 40 ms |
+|---|---|---|
+| x-z diagonal (the insertion-axis direction) | 65-70 ms | 80-85 ms (0 ms) → 120-125 ms (40 ms) |
+| pure vertical | 30-35 ms | 65-105 ms |
+
+No sim setting reproduces the fast real vertical response. Qingxin decided 2026-12-15 to keep the transport delay at
+U[0,40] ms and to record the sim as slower than the real arm along the insertion axis (conservative: the policy is trained
+and evaluated on a laggier arm than the real one).
 
 **Mapping of the episode stiffness k.** The Handoff's k (U[3,6] N/mm) is "force per sent-target travel past touch" =
 the series of the hidden spring k_b and the visible servo stiffness k_s along the insertion axis at the episode's pose.
@@ -56,6 +66,12 @@ The sim sets k_b = 1/(1/k − 1/k_s) per episode (k_s from J K⁻¹ Jᵀ), so F�
 | U[45,125] ms | 1.25 mm | 0.35 (0.10-0.46) | 0.42 (28 % zero steps) | 0.36 |
 | U[0,20] ms | 2.0 mm | 0.90 | 0.83 | 0.90 |
 | U[0,20] ms | 1.25 mm | 0.66 (0.51-0.81) | 0.74 | 0.60 |
+| U[0,40] ms (chosen) | none | 0.90 | 0.82 (0.72-1.25) | 0.90 |
+| U[0,40] ms (chosen) | 2.0 mm | 0.90 (0.84-0.90) | 0.83 | 0.90 |
+| U[0,40] ms (chosen) | 1.25 mm | 0.57 (0.42-0.79) | 0.48 (1 % zero steps) | 0.63 |
+
+(U[0,40] rows: `python -m piper_sim.validation.per_step`, re-run 2026-12-14 after adding `DELAY_RANGE`; the U[45,125] and
+U[0,20] rows reproduce unchanged in the same run.)
 240 steps: the farthest start (21 mm tip gap) needs ≤ 35-60 steps to reach the face even at 0.35 mm/step, leaving
 ≥ 180 steps for search and seating (v2: 11-31 median search steps, ~18 to seat) → 240 suffices.
 

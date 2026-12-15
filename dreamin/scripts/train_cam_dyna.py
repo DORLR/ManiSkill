@@ -1,12 +1,12 @@
 """Stage 3: Unified Online Dyna Co-Training & Controlled Ablation Suite (100% Zero-Leakage).
 
 Modes (`--mode`):
-  - `cat_ar_gru`        : Pure-Markov 19D `CatAR-WM` (E=5, 512x4, 101 symlog bins) + `BlindGRUPolicy(192)`
-                          + `AsymGRUValue(priv_dim=32)` online Dyna co-training (Main Method).
-  - `cont_mse_gru`      : Matched-architecture Pure-Markov 19D `Cont-MSE` (E=5, 512x4) + `BlindGRUPolicy(192)`
-                          + `AsymGRUValue(priv_dim=32)` online Dyna co-training (Core Mechanism Control).
+  - `cat_ar_gru`        : Pure-Markov 13D `CatAR-WM` (E=5, 512x4, 101 symlog bins) + `BlindGRUPolicy(192)`
+                          + `AsymGRUValue(priv_dim=25)` online Dyna co-training (Main Method).
+  - `cont_mse_gru`      : Matched-architecture Pure-Markov 13D `Cont-MSE` (E=5, 512x4) + `BlindGRUPolicy(192)`
+                          + `AsymGRUValue(priv_dim=25)` online Dyna co-training (Core Mechanism Control).
   - `cat_ar_frozen_gru` : Round-0 offline `CatAR-WM` frozen throughout policy training (No-Online-WM Ablation).
-  - `cat_ar_mlp`        : Pure-Markov 19D `CatAR-WM` + memoryless 8-frame `MLPPolicy` + `AsymMLPValue` (No-GRU Ablation).
+  - `cat_ar_mlp`        : Pure-Markov 13D `CatAR-WM` + memoryless 8-frame `MLPPolicy` + `AsymMLPValue` (No-GRU Ablation).
   - `modelfree_gru`     : Equal-real-step Recurrent PPO directly on real ManiSkill `train` episodes (No-WM Control).
 
 Strict zero-leakage & deployment parity guarantees:
@@ -89,6 +89,7 @@ from blindins.core import (  # noqa: E402
     reward,
     strict_pose,
 )
+import blindins.contact_rules as contact_rules  # noqa: E402
 from blindins.contact_rules import (  # noqa: E402
     F_STOP_N,
     STRICT_HOLD_STEPS,
@@ -117,6 +118,10 @@ MODES = (
 )
 PIPER_MODES = ("cat_ar_gru", "cont_mse_gru", "cat_ar_frozen_gru", "cont_mse_frozen_gru")
 TRAIN_PROTOCOL = "dreamin_piper_v1"
+# Rule constants stored in train_state.pt and checked on resume (a run must not resume under different rules)
+_RULE_CONSTS = {k: float(getattr(contact_rules, k)) for k in (
+    "F_HAT_ALIGN_TOL_MM", "F_STOP_N", "STRICT_HOLD_STEPS", "TRANS_STEP_MAX_MM", "NEAR_SEAT_XG_MM", "F_TOUCH_N",
+    "F_RETREAT_N")}
 # PiPER: v2 pack_priv_32 minus pin(1) and cond(6) (port / grasp identity) = 25
 PRIV_DIM = 25  # Stationary infinite-horizon PEB critic (Pardo et al., ICML 2018; no t_frac)
 K_EP_RANGE = (3.0, 6.0)  # N/mm, per-episode axial contact stiffness for F_hat (Handoff 1.1/1.3), = sample_episode_spec
@@ -248,7 +253,7 @@ def _prune_metrics_jsonl(path: Path, keep_before_round: int) -> None:
 
 
 class AsymMLPValue(nn.Module):
-    """Privileged state-observation critic `V(obs_144, s_priv_32)` for the memoryless `MLPPolicy` ablation."""
+    """Privileged state-observation critic `V(obs_144, s_priv_25)` for the memoryless `MLPPolicy` ablation."""
 
     def __init__(self, obs_dim: int = OBS_DIM, priv_dim: int = PRIV_DIM, hidden: int = 256):
         super().__init__()
@@ -586,6 +591,7 @@ def collect_imagined_rollout(
             succ_t = held_new >= int(STRICT_HOLD_STEPS)
             latch_n, past_n, al_n = hole_latch_t(latch, past, xn_new, pins_yz_mm, pin_mask, pin)
             fail_t = f_stop_t(cmd_new, pin, k_ep, al_n) > float(F_STOP_N)  # 7.6B: no "entered" factor
+            succ_t = succ_t & ~fail_t  # Handoff 1.2: a force stop is a failure even on the completing step (no bonus)
             r_t = reward(xn_new, rp, pin, rew_cfg)
             if use_term_bonus:
                 r_t = r_t + succ_t.float() * float(rew_cfg.bonus) * float(H - 1 - t)
@@ -1397,7 +1403,7 @@ def train_wm_steps(
 def main() -> None:
     ap = argparse.ArgumentParser(description="Clean Online Dyna Co-Training & Controlled Ablation Suite")
     ap.add_argument("--mode", choices=MODES, required=True)
-    ap.add_argument("--states", default="data/piper_train_states.npz")
+    ap.add_argument("--states", default=str(REPO_ROOT / "data/piper_train_states.npz"))
     ap.add_argument("--split", default="data_meta/split.json")
     ap.add_argument("--grasps-dir", default="", help="Unused in the PiPER port (grasps come from piper_grasps.load_split_grasps)")
     ap.add_argument("--out", required=True)
@@ -1731,6 +1737,10 @@ def main() -> None:
             raise ValueError(f"Resume horizon mismatch: checkpoint={ck.get('horizon')!r} vs args={args.horizon!r}")
         if not math.isclose(float(ck.get("min_p", -1.0)), float(args.min_p), rel_tol=0.0, abs_tol=1e-6):
             raise ValueError(f"Resume min_p mismatch: checkpoint={ck.get('min_p')!r} vs args={args.min_p!r}")
+        for k, v in (("terminal_bonus", str(args.terminal_bonus)), ("retreat_penalty", float(args.retreat_penalty)),
+                     ("rule_consts", _RULE_CONSTS)):
+            if ck.get(k) != v:
+                raise ValueError(f"Resume {k} mismatch: checkpoint={ck.get(k)!r} vs {v!r}")
         saved_gids = {int(k) for k in ck.get("grasp_stats", {}).keys()}
         if not saved_gids.issubset(split_gids["train"]):
             raise ValueError(f"LEAKAGE VIOLATION in saved grasp_stats: {sorted(saved_gids - split_gids['train'])}")
@@ -1890,7 +1900,7 @@ def main() -> None:
                 f"[R0 WM] mode={args.mode} seed={args.seed} val_nll={val_nll_r0:.4f} "
                 f"drop_p50={g0_r0['val_dropin_canary'].get('drop_p_enter_p50')} "
                 f"steel={g0_r0['val_dropin_canary'].get('steel_p_enter_mean')} "
-                f"scrub_ghost15={g0_r0['face_scrub_2mm'].get('ghost_15_rate')} "
+                f"scrub_ghost15_norules={g0_r0['face_scrub_2mm'].get('ghost_15_rate')} "
                 f"v2fast_r4={g0_r0['v2_fast_standoff']['r_4.0mm'].get('ghost_15_rate')} "
                 f"({time.time() - t_r0:.1f}s)",
                 flush=True,
@@ -2316,8 +2326,8 @@ def main() -> None:
                 "online_free_resid_rmse_mm": None if is_modelfree else online_free_rmse,
                 "online_dx_clamp_frac": None if is_modelfree else online_dx_clamp_frac,
                 "online_bank_size": int(online_bank.size) if online_bank is not None else 0,
-                "gate0_actor": gate0_pol["policies"]["actor"] if gate0_pol is not None else None,
-                "gate0_scrub_ghost15": gate0_pol["face_scrub_2mm"]["ghost_15_rate"] if gate0_pol is not None else None,
+                "gate0_actor_norules": gate0_pol["policies"]["actor"] if gate0_pol is not None else None,
+                "gate0_scrub_ghost15_norules": gate0_pol["face_scrub_2mm"]["ghost_15_rate"] if gate0_pol is not None else None,
             }
             # Log metrics BEFORE committing train_state.pt so a crash can never skip a metrics row
             _append_jsonl(rec_log, metrics_path)
@@ -2328,6 +2338,9 @@ def main() -> None:
                 "seed": int(args.seed),
                 "min_p": float(args.min_p),
                 "horizon": int(args.horizon),
+                "terminal_bonus": str(args.terminal_bonus),
+                "retreat_penalty": float(args.retreat_penalty),
+                "rule_consts": dict(_RULE_CONSTS),
                 "completed_round": int(r_idx),
                 "policy": deploy_ck["policy"],
                 "critic": {k: v.detach().cpu().clone() for k, v in critic.state_dict().items()},

@@ -2,7 +2,9 @@
 (replaces the Franka `local_dls_ik` + `robot._command` paths of v2). The order inside a step is the same as in
 imagination (scripts/train_cam_dyna.py collect_imagined_rollout):
 
-  a_lim  = limit_action(a)                       0.9 mm 3-D translation norm (rot keeps the 0.08 per-axis clip)
+  a_lim  = limit_action(a)                       0.9 mm 3-D translation norm (rotation is not clipped here; as in v2,
+                                                 tanh x ACT_SCALE (0.08) bounds the deterministic action, stochastic
+                                                 exploration is unclipped)
   a_exec = apply_rules(a_lim, F_t, x_t,ax)       Handoff 1.3 rules 1-2 (F_t = measured axial force, last tick)
   cmd    = apply_cmd_limits(cmd, a_exec, x, eps, BOX, u_cap)
   IK -> one 20 Hz joint target -> 5 physics ticks (BRAID interpolation, delay, servo, compliance, readings)
@@ -74,8 +76,9 @@ class PiperEpisode:
         x_next = self.env.observe()
         tr = self.env.truth()
         self.held = self.held + 1 if tr["strict"] else 0
-        self.success = self.held >= STRICT_HOLD_STEPS
         self.fail_force = bool(fr["stop"])
+        # Handoff 1.2: a force stop on the step that would complete the hold is a failure, not a success
+        self.success = self.held >= STRICT_HOLD_STEPS and not self.fail_force
         rec = {
             "t": self.t, "x": x.copy(), "cmd_prev": cmd.copy(), "cmd_exec": np.asarray(cmd_exec, float).copy(),
             "x_next": x_next.copy(), "a_policy": np.asarray(a, float).copy(), "a_exec": a_exec.copy(),

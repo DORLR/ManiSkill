@@ -269,3 +269,10 @@ precision ≥ 0.8 for both rules within ±2 steps; otherwise stop and ask.
    v2 (code, env, rules, reward, WM / policy / critic inputs and outputs, data, training settings), each with the reason
    and the file(s); plus every review finding and how it was fixed. Then print the line `CHANGE REPORT READY` on screen.
 4. Then continue with the smoke run and Section 5 (launch) without waiting.
+
+### 8.1 Review questions 1-4 (Qingxin chose the agent's four recommendations, 2026-12-15 Toronto)
+1. Critic keeps fr (pin length is recoverable as fr − x); state it honestly in STATUS and the change report.
+2. Terminal bonus stays "remaining steps"; report the critic's explained variance in the smoke run; ask if clearly poor.
+3. No force-stop penalty yet; smoke gate: force-stop rate ≈ 0 in imagination, sim and evaluation; if clearly > 0, stop
+   and ask (candidate fix: terminal r_t/(1−γ)).
+4. Delay stays U[0,40] ms; document that the sim is 15–55 ms slower than the real arm along the 45° insertion axis.

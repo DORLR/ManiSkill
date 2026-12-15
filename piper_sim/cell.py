@@ -1,7 +1,7 @@
 """PiPER cell physics: arm + Bota stack + gripper holding a tool body, PhysX (sapien 3.0.0b1, CPU).
 
 Realisation of Handoff 1.1 (engineering choices; validated by sim replicas of Ramy's recordings, see
-piper_sim/validate.py):
+piper_sim/validation/run_gate.py and notes/gate_report.md):
 
 * Command path, per 10 ms control tick (BRAID `Arm.send`, braid/agents/embodiment/arms/arm.py:252-268):
   a joint target arrives at 20 Hz; each tick sends start + share * (target - start), share =
@@ -45,7 +45,7 @@ _AXIS_Q = [np.array([1.0, 0, 0, 0]), np.array([np.sqrt(0.5), 0, 0, np.sqrt(0.5)]
 @dataclass
 class CellParams:
     """Per-episode physical parameters (Handoff 1.1 ranges)."""
-    delay_s: float = 0.085               # transport delay on top of the 50 ms interpolation, U[45, 125] ms
+    delay_s: float = 0.020               # transport delay on top of the 50 ms interpolation; episodes draw U[0, 40] ms (DELAY_RANGE)
     k_axial: float = 4440.0              # N/m behind the encoders along tool x, U[3, 6] N/mm
     k_lateral: float = 4440.0            # N/m along tool y, z (no real data; same range, independent draw)
     k_rot: float = 60.0                  # N m/rad about tool axes (no real data; log-U[20, 200])
