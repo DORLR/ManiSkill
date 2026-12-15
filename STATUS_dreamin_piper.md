@@ -43,3 +43,15 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   sim F_t = Bota axial (noisy) at last 100 Hz tick; force stop = any tick |F_ax| or |F_lat| > 14.7 N (Ramy's cell
   has both axial and lateral 14.7 N hard stops); with 0.9 mm/step approach, force jumps 0 -> ~3.8 N in one step so
   rule 2 usually fires without rule 1 first.
+- 2026-12-15 ~01:35 Section 7 / 7.4 decisions applied (Qingxin):
+  * rules (sim = imagination = real): entered = (x_ax - z_touch >= 2) OR x_g,ax >= -6 mm; touch registers only after
+    2 consecutive readings >= 1 N (single >= 3 N registers at once; fixes Bota-noise false touches seen 6/36 trajs).
+  * imagination F_hat = k*max(0, c_ax - z_block)*[not entered]; z_block = 0 if pins aligned (per-pin, 0.5 mm, judged
+    when tips cross the face and latched while past it) else -L. Imagined 14.7 N stop uses k*max(0, c_ax - z_block)
+    without the entered factor.
+  * Sub-agent first-pass results (before 7.4): collector smoke §7 FAILED overall (F_hat false fires inside hole) but
+    passed outside the hole (+-2 steps: rule2 R 0.98 / P 0.96, rule1 1.00 / 0.97). Eval straight push dev 4 eps:
+    rule2 R/P exact 0.59/0.75, +-2 1.00/0.99. Trainer port 1-round smoke OK both modes (needs cat_wm gate-0 fix).
+  * Residual risk: latch decided on reading-based x at the face crossing (reading lateral error 0.5-0.7 mm vs 0.5 mm
+    clearance) - the acceptance check will tell.
+  Sub-agents B/D/E updating to the new interfaces; then multi-agent review.
