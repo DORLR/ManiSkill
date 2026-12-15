@@ -18,6 +18,8 @@ Design verified via adversarial 2-agent design prosecution, controlled ablations
     anti-correlated (+eps, -eps) perturbation on (x, u_now = cmd - x) matching rollout drift.
   - Ensemble of E=5 members with independent per-member minibatch sampling, Product-of-Experts logit
     averaging + Min-p-filtered mode sampling & un-truncated local 3-bin expectation decoding.
+  - Force output (Handoff 9.3): one small MSE regression head on the shared trunk predicts the noise-free axial
+    contact force at the end of the step, normalised by `f_scale` (set by `set_force_stats`, stored in the bundle).
   - Strictly input-only anti-hole-erosion online replay (outer-ring lat>=1.3mm face_strata +
     input-only JS0(X) epistemic priority + Shrink-and-Perturb keep=0.98; Ash & Adams, NeurIPS 2020).
 """
@@ -33,8 +35,6 @@ import torch.nn.functional as F
 from blindins.core import (
     BOX,
     FREE_SPACE_GATE_MM,
-    HIST,
-    Policy,
     ROT_LEVER_MM,
     RewardCfg,
     U_CAP,
@@ -42,7 +42,6 @@ from blindins.core import (
     V_PHYS,
     apply_cmd_limits,
     assert_test_split_integrity,
-    build_causal_start_obs,
     reward,
     strict_pose,
 )
@@ -245,7 +244,7 @@ class PreLNResBlock(nn.Module):
 
 
 class CatARWorldModel(nn.Module):
-    """Single unified Pre-LN ResMLP trunk + 6 causal intra-step autoregressive categorical heads."""
+    """Single unified Pre-LN ResMLP trunk + 6 causal intra-step autoregressive categorical heads + force head."""
 
     def __init__(
         self,
@@ -276,6 +275,12 @@ class CatARWorldModel(nn.Module):
                 for d in range(6)
             ]
         )
+        # Small regression head on the shared trunk: F_{t+1} / f_scale
+        self.force_head = nn.Sequential(nn.Linear(width, head_hidden), nn.SiLU(), nn.Linear(head_hidden, 1))
+
+    def force_norm(self, h: torch.Tensor) -> torch.Tensor:
+        """Normalised force prediction (B,) from trunk features `h`."""
+        return self.force_head(h).squeeze(-1)
 
     def encode_trunk(self, feat_norm: torch.Tensor) -> torch.Tensor:
         h = self.in_proj(feat_norm)
@@ -285,12 +290,19 @@ class CatARWorldModel(nn.Module):
 
     def logits_teacher_forced(self, feat_norm: torch.Tensor, dx_norm_tgt: torch.Tensor) -> torch.Tensor:
         """Parallel teacher-forced forward over all 6 causal heads -> (B, 6, K)."""
-        h = self.encode_trunk(feat_norm)
+        return self._logits_from_trunk(self.encode_trunk(feat_norm), dx_norm_tgt)
+
+    def _logits_from_trunk(self, h: torch.Tensor, dx_norm_tgt: torch.Tensor) -> torch.Tensor:
         outs = []
         for d in range(6):
             inp = h if d == 0 else torch.cat([h, dx_norm_tgt[:, :d]], dim=-1)
             outs.append(self.ar_heads[d](inp))
         return torch.stack(outs, dim=1)
+
+    def logits_and_force(self, feat_norm: torch.Tensor, dx_norm_tgt: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Teacher-forced logits (B, 6, K) and normalised force (B,) from one trunk pass."""
+        h = self.encode_trunk(feat_norm)
+        return self._logits_from_trunk(h, dx_norm_tgt), self.force_norm(h)
 
 
 class CatARWorldModelEnsemble(nn.Module):
@@ -380,6 +392,8 @@ class CatARWorldModelEnsemble(nn.Module):
         self.register_buffer("symlog_s", s_t)
         self.register_buffer("symlog_alpha", a_t)
         self.register_buffer("bin_idx", torch.arange(self.n_bins, dtype=torch.int64))
+        # Force normalisation scale in N; 0 = not set yet (set_force_stats must be called before training).
+        self.register_buffer("f_scale", torch.zeros((), dtype=torch.float32))
         self.register_buffer("u_feat_cap", torch.tensor(CAT_WM_U_FEAT_CAP, dtype=torch.float32))
         self.register_buffer("u_phys", torch.tensor(U_PHYS, dtype=torch.float32))
         self.register_buffer("v_phys", torch.tensor(V_PHYS, dtype=torch.float32))
@@ -436,6 +450,18 @@ class CatARWorldModelEnsemble(nn.Module):
         self.sd.copy_(torch.where(sd < 1e-2, torch.ones_like(sd), sd))
 
     @torch.no_grad()
+    def set_force_stats(self, f_sd: float) -> None:
+        """Set the force normalisation scale (N), the std of the force target over the offline fit data."""
+        f_sd = float(f_sd)
+        if not (math.isfinite(f_sd) and f_sd > 0.0):
+            raise ValueError(f"force std must be finite > 0, got {f_sd}")
+        self.f_scale.fill_(f_sd)
+
+    def _check_force_stats(self) -> None:
+        if not (bool(torch.isfinite(self.f_scale).item()) and float(self.f_scale.item()) > 0.0):
+            raise RuntimeError("force scale not set: call set_force_stats(f_sd) before training or using the force output")
+
+    @torch.no_grad()
     def update_free_space_anchor(self, A_lin: np.ndarray, B_lin: np.ndarray) -> None:
         """Update free-space linear anchor buffers in-place (keeps device/dtype and state_dict synchronized)."""
         A_t = torch.as_tensor(A_lin, dtype=self.A_lin.dtype, device=self.A_lin.device)
@@ -472,11 +498,13 @@ class CatARWorldModelEnsemble(nn.Module):
         cond: torch.Tensor,
         pin: torch.Tensor,
         dx_tgt: torch.Tensor,
+        f_tgt: torch.Tensor,
         noise_pos: float = 0.01,
         noise_rot: float = 0.001,
         z_loss_coef: float = 1e-4,
     ) -> tuple[torch.Tensor, dict[str, float]]:
-        """1-step teacher-forcing Two-Hot CE + independent per-member GNS pose noise + PaLM z-loss."""
+        """1-step teacher-forcing Two-Hot CE + independent per-member GNS pose noise + PaLM z-loss + force MSE."""
+        self._check_force_stats()
         if hist_x.shape[0] < 1:
             raise ValueError("loss_batch requires batch size B >= 1")
         use_noise = noise_pos > 0.0 or noise_rot > 0.0
@@ -492,9 +520,11 @@ class CatARWorldModelEnsemble(nn.Module):
         )
         dx_norm_tgt = self.inv_symlog(dx_tgt)
         q_tgt = two_hot_encode(dx_tgt, self.bins)  # (B, 6, K)
+        f_norm = f_tgt / self.f_scale
 
         ce_total = torch.zeros((), device=x_cur.device)
         z_total = torch.zeros((), device=x_cur.device)
+        f_total = torch.zeros((), device=x_cur.device)
         feat_clean = None if use_noise else self._norm_from_x(x_cur, cmd, cond, pin)
         for mem in self.members:
             # Independent per-member pose noise creates physically matched (+eps, -eps) on (x, u_now)
@@ -503,7 +533,7 @@ class CatARWorldModelEnsemble(nn.Module):
                 if use_noise
                 else feat_clean
             )
-            logits = mem.logits_teacher_forced(feat_n, dx_norm_tgt)  # (B, 6, K)
+            logits, f_pred = mem.logits_and_force(feat_n, dx_norm_tgt)  # (B, 6, K), (B,)
             lse = torch.logsumexp(logits, dim=-1)
             log_p = logits - lse.unsqueeze(-1)
             ce_m = -(q_tgt * log_p).sum(dim=-1).mean()
@@ -511,31 +541,38 @@ class CatARWorldModelEnsemble(nn.Module):
             z_m = (lse ** 2).mean()
             ce_total = ce_total + ce_m
             z_total = z_total + z_m
+            f_total = f_total + (f_pred - f_norm).pow(2).mean()
 
         ce_mean = ce_total / float(self.n_members)
         z_mean = z_total / float(self.n_members)
-        loss = ce_mean + float(z_loss_coef) * z_mean
-        return loss, {"ce": float(ce_mean.detach().item()), "z": float(z_mean.detach().item())}
+        f_mean = f_total / float(self.n_members)
+        loss = ce_mean + float(z_loss_coef) * z_mean + f_mean
+        return loss, {"ce": float(ce_mean.detach().item()), "z": float(z_mean.detach().item()),
+                      "f_mse": float(f_mean.detach().item())}
 
     def loss_member_batches(
         self,
-        member_batches: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]],
+        member_batches: list[tuple[torch.Tensor, ...]],
         noise_pos: float = 0.01,
         noise_rot: float = 0.001,
         z_loss_coef: float = 1e-4,
     ) -> tuple[torch.Tensor, dict[str, float]]:
-        """1-step teacher-forcing Two-Hot CE with independent per-member minibatches & GNS pose noise.
+        """1-step teacher-forcing Two-Hot CE with independent per-member minibatches & GNS pose noise, plus MSE of
+        the force head on f / f_scale. Each batch is the 7-tuple (hx, hxc, cmd, cond, pin, dx, f) of
+        `TransitionBank.sample`.
 
         Feeding each member an independently sampled minibatch preserves genuine epistemic diversity
         for both PoE boundary sharpening and input-only JS0(X) replay prioritization (PETS, NeurIPS 2018).
         """
+        self._check_force_stats()
         if len(member_batches) != self.n_members:
             raise ValueError(f"Expected {self.n_members} member batches, got {len(member_batches)}")
         use_noise = noise_pos > 0.0 or noise_rot > 0.0
         dev = self.bins.device
         ce_total = torch.zeros((), device=dev)
         z_total = torch.zeros((), device=dev)
-        for mem, (hx, _hxc, cmd, cond, pin, dx_tgt) in zip(self.members, member_batches):
+        f_total = torch.zeros((), device=dev)
+        for mem, (hx, _hxc, cmd, cond, pin, dx_tgt, f_tgt) in zip(self.members, member_batches):
             if hx.shape[0] < 1:
                 raise ValueError("loss_member_batches requires batch size B >= 1 per member")
             dx_norm_tgt = self.inv_symlog(dx_tgt)
@@ -551,18 +588,21 @@ class CatARWorldModelEnsemble(nn.Module):
             else:
                 x_in = x_cur
             feat_n = self._norm_from_x(x_in, cmd, cond, pin)
-            logits = mem.logits_teacher_forced(feat_n, dx_norm_tgt)
+            logits, f_pred = mem.logits_and_force(feat_n, dx_norm_tgt)
             lse = torch.logsumexp(logits, dim=-1)
             log_p = logits - lse.unsqueeze(-1)
             ce_m = -(q_tgt * log_p).sum(dim=-1).mean()
             z_m = (lse ** 2).mean()
             ce_total = ce_total + ce_m
             z_total = z_total + z_m
+            f_total = f_total + (f_pred - f_tgt / self.f_scale).pow(2).mean()
 
         ce_mean = ce_total / float(self.n_members)
         z_mean = z_total / float(self.n_members)
-        loss = ce_mean + float(z_loss_coef) * z_mean
-        return loss, {"ce": float(ce_mean.detach().item()), "z": float(z_mean.detach().item())}
+        f_mean = f_total / float(self.n_members)
+        loss = ce_mean + float(z_loss_coef) * z_mean + f_mean
+        return loss, {"ce": float(ce_mean.detach().item()), "z": float(z_mean.detach().item()),
+                      "f_mse": float(f_mean.detach().item())}
 
     @torch.no_grad()
     def score_js0(
@@ -646,15 +686,22 @@ class CatARWorldModelEnsemble(nn.Module):
         pin: torch.Tensor,
         min_p: float = 0.15,
         return_mi: bool = False,
+        return_force: bool = False,
     ):
         """Autoregressive 1-step rollout via PoE logit averaging + Min-p Mode Sampling + Local 3-Bin decode.
+
+        Returns (x_next, r_pred[, mi][, f_next]).
 
         Args:
             min_p: relative peak threshold in (0, 1]. `min_p >= 1.0` gives deterministic local-3-bin mode;
                    `min_p = 0.15` gives stochastic mode sampling with zero 40-step wall-leak roulette.
             return_mi: if True, also returns `(B,)` epistemic Shannon Mutual Information `H[mean p_m] - mean H[p_m]`
                    (Depeweg et al., ICML 2018), which vanishes on bimodal true holes and spikes on OOD seams.
+            return_force: if True, the last returned element is the noise-free axial force at the end of the step,
+                   (B,) in N, the member mean of the force head (the same member pooling as the dx decode).
         """
+        if return_force:
+            self._check_force_stats()
         if not (math.isfinite(float(min_p)) and float(min_p) > 0.0):
             raise ValueError(f"min_p must be finite > 0, got {min_p}")
         if hist_x.ndim != 3 or hist_x.shape[1] < 2 or hist_x.shape[2] != 6:
@@ -663,9 +710,12 @@ class CatARWorldModelEnsemble(nn.Module):
         B = feat_n.shape[0]
         if B == 0:
             empty = torch.empty((0, 6), dtype=feat_n.dtype, device=feat_n.device)
+            out = [empty, empty.clone()]
             if return_mi:
-                return empty, empty.clone(), torch.empty((0,), dtype=feat_n.dtype, device=feat_n.device)
-            return empty, empty.clone()
+                out.append(torch.empty((0,), dtype=feat_n.dtype, device=feat_n.device))
+            if return_force:
+                out.append(torch.empty((0,), dtype=feat_n.dtype, device=feat_n.device))
+            return tuple(out)
         hs = [mem.encode_trunk(feat_n) for mem in self.members]
 
         dx_out = torch.empty((B, 6), dtype=feat_n.dtype, device=feat_n.device)
@@ -727,9 +777,28 @@ class CatARWorldModelEnsemble(nn.Module):
             free = torch.zeros((B,), dtype=torch.bool, device=x_cur.device)
         x_next = x_cur + dx_out
         r_pred = dx_out - f_lin
+        out = [x_next, r_pred]
         if return_mi:
-            return x_next, r_pred, torch.where(free, torch.zeros_like(mi_acc), mi_acc / 6.0)
-        return x_next, r_pred
+            out.append(torch.where(free, torch.zeros_like(mi_acc), mi_acc / 6.0))
+        if return_force:
+            f_norm = sum(mem.force_norm(hs[m]) for m, mem in enumerate(self.members)) / float(self.n_members)
+            out.append(f_norm * self.f_scale)
+        return tuple(out)
+
+    @torch.no_grad()
+    def predict_force(
+        self,
+        hist_x: torch.Tensor,
+        hist_xc: torch.Tensor | None,
+        cmd: torch.Tensor,
+        cond: torch.Tensor,
+        pin: torch.Tensor,
+    ) -> torch.Tensor:
+        """Ensemble-mean noise-free axial force at the end of the step, (B,) in N."""
+        self._check_force_stats()
+        feat_n = self._norm_feat(hist_x, hist_xc, cmd, cond, pin)
+        f_norm = sum(mem.force_norm(mem.encode_trunk(feat_n)) for mem in self.members) / float(self.n_members)
+        return f_norm * self.f_scale
 
     def forward(
         self,
@@ -800,6 +869,9 @@ class CatARWorldModelEnsemble(nn.Module):
                 f"expected feature_mode={CAT_WM_FEATURE_MODE!r} in_dim={CAT_WM_BASE_DIM}+extra_dim."
             )
         sd = bundle["state_dict"]
+        f_scale = sd.get("f_scale")
+        if f_scale is None or not (bool(torch.isfinite(f_scale).all().item()) and float(f_scale) > 0.0):
+            raise ValueError(f"WM bundle has no valid force scale f_scale={f_scale!r}")
         ens = cls(
             bins=sd["bins"],
             symlog_s=sd["symlog_s"],
@@ -829,13 +901,17 @@ def extract_1step_transitions(
     traj: np.ndarray,
     t_arr: np.ndarray,
     mask: np.ndarray,
+    f: np.ndarray,
     hist_back: int = 3,
 ):
     """Extract exact causal 1-step transitions with past 3 compliant leads:
-       hist_x  = x[t0-3..t0]     (M, 4, 6)
-       hist_xc = xc[t0-3..t0-1]  (M, 3, 6)
-       cmd     = xc[t0]          (M, 6)
-       dx      = x[t0+1] - x[t0] (M, 6)
+       hist_x  = x[t0-3..t0]           (M, 4, 6)
+       hist_xc = xc[t0-3..t0-1]        (M, 3, 6)
+       cmd     = xc[t0]                (M, 6)
+       dx      = x[t0+1] - x[t0]       (M, 6)
+       f       = f[t0]                 (M,)  noise-free axial force at the end of step t0 (the offline npz
+                                              key `f_true_ax_next`), same rows as dx
+    Returns (hist_x, hist_xc, cmd, cond, pin, dx, f).
     """
     if int(hist_back) < 1:
         raise ValueError(f"hist_back must be >= 1, got {hist_back}")
@@ -844,6 +920,9 @@ def extract_1step_transitions(
     mask_b = np.asarray(mask, dtype=bool)
     if mask_b.ndim != 1 or len(mask_b) != N:
         raise ValueError(f"mask must be 1D length {N}, got shape={mask_b.shape}")
+    f_arr = np.asarray(f)
+    if f_arr.shape != (N,):
+        raise ValueError(f"f must have shape ({N},), got {f_arr.shape}")
     if N < hist_back + 2:
         return (
             np.zeros((0, hist_back + 1, 6), np.float32),
@@ -852,6 +931,7 @@ def extract_1step_transitions(
             np.zeros((0, cond.shape[1]), np.float32),
             np.zeros((0,), np.float32),
             np.zeros((0, 6), np.float32),
+            np.zeros((0,), np.float32),
         )
     step_ok = (traj[:-1] == traj[1:]) & (t_i64[1:] == t_i64[:-1] + 1) & mask_b[:-1] & mask_b[1:]
     bad_cs = np.concatenate([[0], np.cumsum((~step_ok).astype(np.int32))])
@@ -866,6 +946,7 @@ def extract_1step_transitions(
             np.zeros((0, cond.shape[1]), np.float32),
             np.zeros((0,), np.float32),
             np.zeros((0, 6), np.float32),
+            np.zeros((0,), np.float32),
         )
     hx_idx = starts[:, None] + np.arange(-hist_back, 1)[None, :]   # [t0-3, t0-2, t0-1, t0]
     hxc_idx = starts[:, None] + np.arange(-hist_back, 0)[None, :]  # [t0-3, t0-2, t0-1]
@@ -877,6 +958,7 @@ def extract_1step_transitions(
         cond[starts].astype(np.float32),
         pin[starts].astype(np.float32),
         dx,
+        f_arr[starts].astype(np.float32),
     )
 
 
@@ -896,6 +978,7 @@ class TransitionBank:
         self.cond = torch.empty((cap, cond_dim), dtype=torch.float32, device=self.device)
         self.pin = torch.empty((cap,), dtype=torch.float32, device=self.device)
         self.dx = torch.empty((cap, 6), dtype=torch.float32, device=self.device)
+        self.f = torch.empty((cap,), dtype=torch.float32, device=self.device)
         self.round_id = torch.full((cap,), -1, dtype=torch.int64, device=self.device)
         self.quad_idx: list[torch.Tensor] = []
         self.face_strata_idx: list[torch.Tensor] = []
@@ -909,6 +992,7 @@ class TransitionBank:
         cond: np.ndarray,
         pin: np.ndarray,
         dx: np.ndarray,
+        f: np.ndarray,
         round_id: int = 0,
         build_quads: bool = False,
         build_face_strata: bool = False,
@@ -916,18 +1000,21 @@ class TransitionBank:
         n = len(hx)
         if n == 0:
             return
-        for name, arr in (("hx", hx), ("hxc", hxc), ("cmd", cmd), ("cond", cond), ("pin", pin), ("dx", dx)):
+        if np.shape(f) != (n,):
+            raise ValueError(f"TransitionBank.push_np: f must have shape ({n},), got {np.shape(f)}")
+        for name, arr in (("hx", hx), ("hxc", hxc), ("cmd", cmd), ("cond", cond), ("pin", pin), ("dx", dx), ("f", f)):
             if not bool(np.all(np.isfinite(arr))):
                 raise ValueError(f"TransitionBank.push_np received non-finite values in {name!r}")
         if n > self.cap:
             # Keep most recent `cap` transitions
-            hx, hxc, cmd, cond, pin, dx = (
+            hx, hxc, cmd, cond, pin, dx, f = (
                 hx[-self.cap :],
                 hxc[-self.cap :],
                 cmd[-self.cap :],
                 cond[-self.cap :],
                 pin[-self.cap :],
                 dx[-self.cap :],
+                f[-self.cap :],
             )
             n = self.cap
         idx = (torch.arange(n, device=self.device) + self.ptr) % self.cap
@@ -937,6 +1024,7 @@ class TransitionBank:
         self.cond[idx] = torch.as_tensor(cond, dtype=torch.float32, device=self.device)
         self.pin[idx] = torch.as_tensor(pin, dtype=torch.float32, device=self.device)
         self.dx[idx] = torch.as_tensor(dx, dtype=torch.float32, device=self.device)
+        self.f[idx] = torch.as_tensor(f, dtype=torch.float32, device=self.device)
         self.round_id[idx] = int(round_id)
         self.ptr = (self.ptr + n) % self.cap
         self.size = min(self.size + n, self.cap)
@@ -998,6 +1086,7 @@ class TransitionBank:
             "cond": self.cond[:n].detach().cpu().clone(),
             "pin": self.pin[:n].detach().cpu().clone(),
             "dx": self.dx[:n].detach().cpu().clone(),
+            "f": self.f[:n].detach().cpu().clone(),
             "round_id": self.round_id[:n].detach().cpu().clone(),
         }
 
@@ -1030,11 +1119,13 @@ class TransitionBank:
             raise ValueError(f"Bad pin shape: {sd['pin'].shape}")
         if tuple(sd["dx"].shape) != (n, 6):
             raise ValueError(f"Bad dx shape: {sd['dx'].shape}")
+        if tuple(sd["f"].shape) != (n,):
+            raise ValueError(f"Bad f shape: {sd['f'].shape}")
         if tuple(sd["round_id"].shape) != (n,):
             raise ValueError(f"Bad round_id shape: {sd['round_id'].shape}")
         if sd["round_id"].is_floating_point() or sd["round_id"].dtype == torch.bool:
             raise ValueError(f"round_id must be integer tensor, got {sd['round_id'].dtype}")
-        for k in ("hx", "hxc", "cmd", "cond", "pin", "dx"):
+        for k in ("hx", "hxc", "cmd", "cond", "pin", "dx", "f"):
             if not bool(torch.isfinite(sd[k]).all().item()):
                 raise ValueError(f"Non-finite values in saved TransitionBank[{k!r}]")
         saved_ptr = int(sd["ptr"])
@@ -1052,6 +1143,7 @@ class TransitionBank:
         self.cond[:n].copy_(_prep(sd["cond"], torch.float32))
         self.pin[:n].copy_(_prep(sd["pin"], torch.float32))
         self.dx[:n].copy_(_prep(sd["dx"], torch.float32))
+        self.f[:n].copy_(_prep(sd["f"], torch.float32))
         self.round_id[:n].copy_(_prep(sd["round_id"], torch.int64))
         self.size = n
         # Fill remaining unused tail before wrapping if n < cap; otherwise preserve exact ring pointer
@@ -1104,7 +1196,7 @@ class TransitionBank:
             idx = torch.multinomial(self.prio_probs, num_samples=B, replacement=True)
         else:
             idx = torch.randint(0, self.size, (B,), device=self.device)
-        return self.hx[idx], self.hxc[idx], self.cmd[idx], self.cond[idx], self.pin[idx], self.dx[idx]
+        return self.hx[idx], self.hxc[idx], self.cmd[idx], self.cond[idx], self.pin[idx], self.dx[idx], self.f[idx]
 
 
 @torch.no_grad()
@@ -1115,7 +1207,7 @@ def run_gate0_diagnostics(
     cond: np.ndarray,
     val_mask: np.ndarray,
     eval_start: dict[str, torch.Tensor],
-    policies: dict[str, Policy],
+    policies: dict[str, nn.Module],
     device: torch.device,
     min_p: float = 0.15,
     roll_horizon: int = 128,
@@ -1181,7 +1273,7 @@ def _run_gate0_impl(
     cond: np.ndarray,
     val_mask: np.ndarray,
     eval_start: dict[str, torch.Tensor],
-    policies: dict[str, Policy],
+    policies: dict[str, nn.Module],
     dev: torch.device,
     rng: np.random.Generator,
     min_p: float,
@@ -1346,8 +1438,8 @@ def _run_gate0_impl(
 
     # 2b. Held-out non-test VAL Hole-Sealing Canary: true faceplate drop-in recall vs solid-steel stop rate
     val_dropin_canary = {}
-    hx_v, _hxc_v, cmd_v, cd_v, pn_v, dx_v = extract_1step_transitions(
-        z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], in_val
+    hx_v, _hxc_v, cmd_v, cd_v, pn_v, dx_v, _f_v = extract_1step_transitions(
+        z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], in_val, z["f_true_ax_next"]
     )
     if len(hx_v) > 0:
         vx0 = hx_v[:, -1]
@@ -1421,7 +1513,6 @@ def _run_gate0_impl(
             eps = eval_start["eps"].to(device=dev, dtype=torch.float32)
             pn = eval_start["pin"].to(device=dev, dtype=torch.float32)
             cd = eval_start["cond"].to(device=dev, dtype=torch.float32)
-            ow = build_causal_start_obs(hx, hxc_full, eps)
             _reset_pi(pi, B)
             init_lat = torch.linalg.norm(hx[:, -1, 1:3], dim=-1)
             ret = torch.zeros(B, device=dev)
@@ -1432,8 +1523,7 @@ def _run_gate0_impl(
             max_tilt = torch.rad2deg(torch.linalg.norm(hx[:, -1, 3:], dim=-1) / float(ROT_LEVER_MM))
             for _ in range(roll_horizon):
                 x_cur = hx[:, -1]
-                a, _ = pi.act(ow.reshape(B, HIST * 18), noise=False)
-                prev_cmd = cmd
+                a, _ = pi.act(x_cur + eps, noise=False)  # policy observation x_g = x + eps (HANDOFF 9.7)
                 cmd = apply_cmd_limits(cmd, a, x_cur, eps, box)
                 xn, rp = ens.step(hx[:, -4:], hxc_full[:, -3:], cmd, cd, pn, min_p=min_p)
                 ret = ret + reward(xn, rp, pn, rew_cfg)
@@ -1449,8 +1539,6 @@ def _run_gate0_impl(
                 g_15 |= isin & (lat >= 1.5)
                 hx = torch.cat([hx[:, 1:], xn[:, None]], dim=1)
                 hxc_full = torch.cat([hxc_full[:, 1:], cmd[:, None]], dim=1)
-                nf = torch.cat([xn + eps, cmd - xn, cmd - prev_cmd], dim=-1)
-                ow = torch.cat([ow[:, 1:], nf[:, None]], dim=1)
             st = strict_pose(hx[:, -1], pn)
             cst = st & (~g_raw)
             cst15 = st & (~g_15)

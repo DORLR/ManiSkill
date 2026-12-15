@@ -140,13 +140,14 @@ def main() -> None:
     is_val = np.isin(traj, val_ids)
     ws = workspace_mask_np(x, pin, min_fr_mm=args.min_fr_mm)
     cond0 = np.zeros((len(x), 0), np.float32)
-    fit = extract_1step_transitions(x, xc, pin, cond0, traj, t_arr, (~is_val) & ws)
-    val = extract_1step_transitions(x, xc, pin, cond0, traj, t_arr, is_val & ws)
+    f_next = z["f_true_ax_next"].astype(np.float32)
+    fit = extract_1step_transitions(x, xc, pin, cond0, traj, t_arr, (~is_val) & ws, f_next)
+    val = extract_1step_transitions(x, xc, pin, cond0, traj, t_arr, is_val & ws, f_next)
     if args.max_rows and len(fit[0]) > args.max_rows:
         sel = np.random.default_rng(1).choice(len(fit[0]), args.max_rows, replace=False)
         fit = tuple(a[sel] for a in fit)
-    hx_f, hxc_f, cmd_f, _, pn_f, dx_f = fit
-    hx_v, hxc_v, cmd_v, _, pn_v, dx_v = val
+    hx_f, hxc_f, cmd_f, _, pn_f, dx_f, f_f = fit
+    hx_v, hxc_v, cmd_v, _, pn_v, dx_v, _f_v = val
     if len(hx_f) < 100 or len(hx_v) < 20:
         raise RuntimeError(f"too few transitions: fit={len(hx_f)} val={len(hx_v)}")
     fr_v = hx_v[:, -1, 0] + pn_v
@@ -164,8 +165,9 @@ def main() -> None:
         for ed in (0, 18):
             ex_f, ex_v = extra[ed]
             bank = TransitionBank(cap=len(hx_f), cond_dim=ed, device=device)
-            bank.push_np(hx_f, hxc_f, cmd_f, ex_f, pn_f, dx_f, round_id=0, build_quads=True)
+            bank.push_np(hx_f, hxc_f, cmd_f, ex_f, pn_f, dx_f, f_f, round_id=0, build_quads=True)
             wm = make_wm(head, ed, dx_f, args, device)
+            wm.set_force_stats(float(f_f.std()))       # the force head is trained too (same loss as production)
             wm.set_input_stats(bank.hx[:bank.size], bank.hxc[:bank.size], bank.cmd[:bank.size],
                                bank.cond[:bank.size], bank.pin[:bank.size])
             torch.manual_seed(args.seed)          # identical minibatch / noise stream for (a) and (b)

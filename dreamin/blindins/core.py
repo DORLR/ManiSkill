@@ -1,4 +1,4 @@
-"""Core blind insertion constants, memoryless MLP baseline actor, reward, and shared utilities.
+"""Core blind insertion constants, reward, and shared utilities.
 
 DreamIn v2 (0-CAD, far start, larger step, 240 steps):
   - Rotation coordinates use a FIXED port-agnostic lever `ROT_LEVER_MM = 17.0` (rotation vector x 17 mm)
@@ -11,7 +11,8 @@ Frames and privilege:
        (6D: translation mm; rotation = rotation vector x ROT_LEVER_MM, mm).
   g    the pose estimate given to the policy (e.g., from wrist D405 camera);
        eps = pose of H* relative to g (6D mm), so g sits at -eps in the H* frame.
-  x_g  what the policy sees: x_g = x + eps (100% blind to H*).
+  x_g  what the policy sees: x_g = x + eps (100% blind to H*); the policy observation is x_g only (6 numbers per step,
+       HANDOFF 9.7). HIST is the world-model history length (not a policy frame stack).
 """
 from __future__ import annotations
 
@@ -23,15 +24,14 @@ import threading
 
 import numpy as np
 import torch
-import torch.nn as nn
 
-HIST = 8
+HIST = 8                      # world-model history buffer length (hist_x / hist_xc hold HIST + 1 poses)
 ACT_SCALE = np.array([0.9, 0.9, 0.9, 0.08, 0.08, 0.08], np.float32)  # mm per step (PiPER: 0.9 mm, Handoff 1.2;
 # the 3-D translation norm <= 0.9 mm is applied by contact_rules.limit_action_* in the environment step)
 BOX = np.array([55.0, 14.0, 14.0, 3.0, 3.0, 3.0], np.float32)       # mm box around g (v2)
 U_CAP = 2.0
 NOISE_STD = 0.1
-OBS_DIM = HIST * 18
+OBS_DIM = 6                   # policy / critic observation per step: x_g = x + eps (HANDOFF 9.7)
 TILT_RAD_4DEG = math.radians(4.0)  # 4 deg tilt limit in radians (times ROT_LEVER_MM -> mm)
 TILT_MM_PER_PIN = TILT_RAD_4DEG    # Back-compat alias
 
@@ -89,62 +89,6 @@ def _as_cloned_act_scale(act_scale) -> torch.Tensor:
     return t
 
 
-def mlp(d_in: int, widths: list[int], d_out: int) -> nn.Sequential:
-    layers: list[nn.Module] = []
-    d = int(d_in)
-    for w in widths:
-        layers += [nn.Linear(d, int(w)), nn.SiLU()]
-        d = int(w)
-    layers.append(nn.Linear(d, int(d_out)))
-    return nn.Sequential(*layers)
-
-
-class Normed(nn.Module):
-    def __init__(self, d_in: int, widths: list[int], d_out: int):
-        super().__init__()
-        self.net = mlp(d_in, widths, d_out)
-        self.register_buffer("mu", torch.zeros(int(d_in)))
-        self.register_buffer("sd", torch.ones(int(d_in)))
-
-    def set_stats(self, X: torch.Tensor):
-        if X.ndim != 2 or X.shape[0] < 2 or X.shape[1] != self.mu.shape[0]:
-            raise ValueError(f"Normed.set_stats expects (N>=2, {self.mu.shape[0]}), got {tuple(X.shape)}")
-        if not bool(torch.isfinite(X).all().item()):
-            raise ValueError("Non-finite values in Normed.set_stats")
-        self.mu.copy_(X.mean(0))
-        sd = X.std(0)
-        self.sd.copy_(torch.where(sd < 1e-2, torch.ones_like(sd), sd))
-
-    def forward(self, f: torch.Tensor) -> torch.Tensor:
-        return self.net((f - self.mu) / self.sd)
-
-
-class MLPPolicy(nn.Module):
-    """Memoryless 8-frame blind MLP policy ablation (identical blind interface, zero recurrent state)."""
-
-    def __init__(self, act_scale=None, noise_std: float = NOISE_STD):
-        super().__init__()
-        self.enc = Normed(OBS_DIM, [256], 128)
-        self.act_head = mlp(128, [128], 6)
-        self.register_buffer("act_scale", _as_cloned_act_scale(act_scale))
-        self.noise_std = float(noise_std)
-        self.last_pre: torch.Tensor | None = None
-
-    def act(self, obs: torch.Tensor, noise: bool = True):
-        if obs.ndim != 2 or obs.shape[1] != OBS_DIM:
-            raise ValueError(f"MLPPolicy expects (B, {OBS_DIM}), got {tuple(obs.shape)}")
-        h = torch.nn.functional.silu(self.enc(obs))
-        pre = self.act_head(h)
-        a = torch.tanh(pre) * self.act_scale
-        if noise:
-            a = a + self.noise_std * self.act_scale * torch.randn_like(a)
-        self.last_pre = pre
-        return a, h
-
-
-Policy = MLPPolicy
-
-
 @dataclass
 class RewardCfg:
     """O(1) reward scale: |x| is tens of mm, so weights keep per-step R in ~[-3, 1]."""
@@ -155,11 +99,6 @@ class RewardCfg:
     w_c: float = 0.0025
     gamma: float = 0.99
     lam: float = 0.95
-    # PiPER (Handoff 2.1/2.2, defaults per Section 5): on the step that ends the episode by success add
-    # bonus x (remaining steps to the horizon) ("remaining") or nothing ("none"); retreat penalty per step in which
-    # rule 2 overrides the action (0.0 = off).
-    terminal_bonus: str = "remaining"
-    retreat_penalty: float = 0.0
 
 
 def strict_pose(x: torch.Tensor, pin_mm: torch.Tensor) -> torch.Tensor:
@@ -259,23 +198,6 @@ def apply_cmd_limits(
             raise ValueError(f"u_cap must be finite and >= 0, got {u_cap}")
         scale = (u_cap_f / lead.norm(dim=-1, keepdim=True).clamp(min=1e-6)).clamp(max=1.0)
     return x + lead * scale
-
-
-def build_causal_start_obs(hist_x: torch.Tensor, hist_xc: torch.Tensor, eps: torch.Tensor) -> torch.Tensor:
-    """Build exact live-eval-aligned initial observation stack of shape (B, HIST, 18)."""
-    if hist_x.ndim != 3 or hist_x.shape[1] != HIST + 1 or hist_x.shape[2] != 6:
-        raise ValueError(f"hist_x must have shape (B, {HIST + 1}, 6), got {tuple(hist_x.shape)}")
-    if hist_xc.shape != hist_x.shape:
-        raise ValueError(f"hist_xc shape {tuple(hist_xc.shape)} != hist_x shape {tuple(hist_x.shape)}")
-    if eps.shape != (hist_x.shape[0], 6):
-        raise ValueError(f"eps must have shape ({hist_x.shape[0]}, 6), got {tuple(eps.shape)}")
-    x_win = hist_x[:, 1:, :]
-    xc_exec = hist_xc[:, 1:, :]
-    xc_prev = hist_xc[:, :-1, :]
-    xg = x_win + eps[:, None, :]
-    ug = xc_exec - x_win
-    da = xc_exec - xc_prev
-    return torch.cat([xg, ug, da], dim=-1)
 
 
 def clone_state_dict(obj):

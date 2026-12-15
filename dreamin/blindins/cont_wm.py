@@ -9,6 +9,8 @@ Controlled ablation against `CatARWorldModelEnsemble`:
   - ONLY difference: replaces the 6-step autoregressive 101-bin symlog categorical distribution +
     Two-Hot Cross-Entropy with direct 6D continuous displacement regression trained by per-DoF
     variance-normalized MSE loss, plus PETS/MBPO TS1 (stochastic) / mean (deterministic) stepping.
+  - Force output (Handoff 9.3): the same MSE head has a 7th output, the noise-free axial contact force at the end
+    of the step normalised by `f_scale` (set from the offline data by `set_force_stats`, stored in the bundle).
 """
 from __future__ import annotations
 
@@ -20,7 +22,6 @@ import torch.nn as nn
 
 from blindins.cat_wm import (
     CAT_WM_BASE_DIM,
-    CAT_WM_FEATURE_MODE,
     CAT_WM_IN_DIM,
     wm_feature_mode,
     CAT_WM_U_FEAT_CAP,
@@ -32,7 +33,7 @@ from blindins.core import FREE_SPACE_GATE_MM, U_PHYS, V_PHYS
 
 
 class ContMSEWorldModel(nn.Module):
-    """Single Pre-LN ResMLP trunk + continuous 6D displacement regression head."""
+    """Single Pre-LN ResMLP trunk + continuous regression head: 6D displacement + 1 normalised axial force."""
 
     def __init__(
         self,
@@ -53,10 +54,11 @@ class ContMSEWorldModel(nn.Module):
         self.out_head = nn.Sequential(
             nn.Linear(self.width, self.head_hidden),
             nn.SiLU(),
-            nn.Linear(self.head_hidden, 6),
+            nn.Linear(self.head_hidden, 7),
         )
 
     def forward_norm(self, feat_norm: torch.Tensor) -> torch.Tensor:
+        """(B, 7): columns 0..5 are dx / dx_sd, column 6 is F_{t+1} / f_scale."""
         h = self.in_proj(feat_norm)
         for blk in self.blocks:
             h = blk(h)
@@ -128,6 +130,8 @@ class ContMSEWorldModelEnsemble(nn.Module):
         self.register_buffer("mu", torch.zeros(self.in_dim, dtype=torch.float32))
         self.register_buffer("sd", torch.ones(self.in_dim, dtype=torch.float32))
         self.register_buffer("dx_sd", dx_sd_t.clamp(min=1e-3))
+        # Force normalisation scale in N; 0 = not set yet (set_force_stats must be called before training).
+        self.register_buffer("f_scale", torch.zeros((), dtype=torch.float32))
         self.register_buffer("u_feat_cap", torch.tensor(CAT_WM_U_FEAT_CAP, dtype=torch.float32))
         self.register_buffer("u_phys", torch.tensor(U_PHYS, dtype=torch.float32))
         self.register_buffer("v_phys", torch.tensor(V_PHYS, dtype=torch.float32))
@@ -174,6 +178,18 @@ class ContMSEWorldModelEnsemble(nn.Module):
         self.sd.copy_(torch.where(sd < 1e-2, torch.ones_like(sd), sd))
 
     @torch.no_grad()
+    def set_force_stats(self, f_sd: float) -> None:
+        """Set the force normalisation scale (N), the std of the force target over the offline fit data."""
+        f_sd = float(f_sd)
+        if not (math.isfinite(f_sd) and f_sd > 0.0):
+            raise ValueError(f"force std must be finite > 0, got {f_sd}")
+        self.f_scale.fill_(f_sd)
+
+    def _check_force_stats(self) -> None:
+        if not (bool(torch.isfinite(self.f_scale).item()) and float(self.f_scale.item()) > 0.0):
+            raise RuntimeError("force scale not set: call set_force_stats(f_sd) before training or using the force output")
+
+    @torch.no_grad()
     def update_free_space_anchor(self, A_lin: np.ndarray, B_lin: np.ndarray) -> None:
         """Update free-space linear anchor buffers in-place (keeps device/dtype and state_dict synchronized)."""
         A_t = torch.as_tensor(A_lin, dtype=self.A_lin.dtype, device=self.A_lin.device)
@@ -210,12 +226,14 @@ class ContMSEWorldModelEnsemble(nn.Module):
         cond: torch.Tensor,
         pin: torch.Tensor,
         dx_tgt: torch.Tensor,
+        f_tgt: torch.Tensor,
         noise_pos: float = 0.01,
         noise_rot: float = 0.001,
         z_loss_coef: float = 0.0,
     ) -> tuple[torch.Tensor, dict[str, float]]:
-        """Per-DoF variance-normalized MSE loss (`z_loss_coef` accepted for interface parity with CatAR-WM)."""
+        """Per-DoF variance-normalized dx MSE + normalised force MSE (`z_loss_coef` accepted for interface parity)."""
         _ = z_loss_coef
+        self._check_force_stats()
         if hist_x.shape[0] < 1:
             raise ValueError("loss_batch requires batch size B >= 1")
         use_noise = noise_pos > 0.0 or noise_rot > 0.0
@@ -230,8 +248,10 @@ class ContMSEWorldModelEnsemble(nn.Module):
             else None
         )
         tgt_norm = dx_tgt / self.dx_sd
+        f_norm = f_tgt / self.f_scale
         feat_clean = None if use_noise else self._norm_from_x(x_cur, cmd, cond, pin)
         mse_total = torch.zeros((), device=x_cur.device)
+        f_total = torch.zeros((), device=x_cur.device)
         for mem in self.members:
             feat_n = (
                 self._norm_from_x(x_cur + torch.randn_like(x_cur) * n_scale, cmd, cond, pin)
@@ -239,25 +259,35 @@ class ContMSEWorldModelEnsemble(nn.Module):
                 else feat_clean
             )
             pred_norm = mem.forward_norm(feat_n)
-            mse_total = mse_total + (pred_norm - tgt_norm).pow(2).mean()
+            mse_total = mse_total + (pred_norm[:, :6] - tgt_norm).pow(2).mean()
+            f_total = f_total + (pred_norm[:, 6] - f_norm).pow(2).mean()
         mse_mean = mse_total / float(self.n_members)
-        return mse_mean, {"ce": float(mse_mean.detach().item()), "mse": float(mse_mean.detach().item()), "z": 0.0}
+        f_mean = f_total / float(self.n_members)
+        info = {"ce": float(mse_mean.detach().item()), "mse": float(mse_mean.detach().item()), "z": 0.0,
+                "f_mse": float(f_mean.detach().item())}
+        return mse_mean + f_mean, info
 
     def loss_member_batches(
         self,
-        member_batches: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]],
+        member_batches: list[tuple[torch.Tensor, ...]],
         noise_pos: float = 0.01,
         noise_rot: float = 0.001,
         z_loss_coef: float = 0.0,
     ) -> tuple[torch.Tensor, dict[str, float]]:
-        """Independent per-member minibatch MSE loss (`z_loss_coef` accepted for interface parity with CatAR-WM)."""
+        """Independent per-member minibatch dx MSE + force MSE on f / f_scale.
+
+        Each batch is the 7-tuple (hx, hxc, cmd, cond, pin, dx, f) of `TransitionBank.sample`.
+        `z_loss_coef` is accepted for interface parity with CatAR-WM.
+        """
         _ = z_loss_coef
+        self._check_force_stats()
         if len(member_batches) != self.n_members:
             raise ValueError(f"Expected {self.n_members} member batches, got {len(member_batches)}")
         use_noise = noise_pos > 0.0 or noise_rot > 0.0
         dev = self.dx_sd.device
         mse_total = torch.zeros((), device=dev)
-        for mem, (hx, _hxc, cmd, cond, pin, dx_tgt) in zip(self.members, member_batches):
+        f_total = torch.zeros((), device=dev)
+        for mem, (hx, _hxc, cmd, cond, pin, dx_tgt, f_tgt) in zip(self.members, member_batches):
             if hx.shape[0] < 1:
                 raise ValueError("loss_member_batches requires batch size B >= 1 per member")
             x_cur = hx[:, -1]
@@ -273,9 +303,13 @@ class ContMSEWorldModelEnsemble(nn.Module):
             feat_n = self._norm_from_x(x_in, cmd, cond, pin)
             pred_norm = mem.forward_norm(feat_n)
             tgt_norm = dx_tgt / self.dx_sd
-            mse_total = mse_total + (pred_norm - tgt_norm).pow(2).mean()
+            mse_total = mse_total + (pred_norm[:, :6] - tgt_norm).pow(2).mean()
+            f_total = f_total + (pred_norm[:, 6] - f_tgt / self.f_scale).pow(2).mean()
         mse_mean = mse_total / float(self.n_members)
-        return mse_mean, {"ce": float(mse_mean.detach().item()), "mse": float(mse_mean.detach().item()), "z": 0.0}
+        f_mean = f_total / float(self.n_members)
+        info = {"ce": float(mse_mean.detach().item()), "mse": float(mse_mean.detach().item()), "z": 0.0,
+                "f_mse": float(f_mean.detach().item())}
+        return mse_mean + f_mean, info
 
     @torch.no_grad()
     def score_js0(
@@ -329,7 +363,7 @@ class ContMSEWorldModelEnsemble(nn.Module):
             for s in range(0, N, int(chunk)):
                 e = min(N, s + int(chunk))
                 feat_n = self._norm_feat(hist_x[s:e], hist_xc[s:e], cmd[s:e], cond[s:e], pin[s:e])
-                pred_mean = sum(mem.forward_norm(feat_n) for mem in self.members) / float(self.n_members)
+                pred_mean = sum(mem.forward_norm(feat_n)[:, :6] for mem in self.members) / float(self.n_members)
                 tgt_norm = dx_tgt[s:e] / self.dx_sd
                 out[s:e] = (pred_mean - tgt_norm).pow(2).mean(dim=-1)
             return out
@@ -347,8 +381,15 @@ class ContMSEWorldModelEnsemble(nn.Module):
         pin: torch.Tensor,
         min_p: float = 0.15,
         return_mi: bool = False,
+        return_force: bool = False,
     ):
-        """1-step rollout via PETS/MBPO TS1 (`min_p < 1.0`) or ensemble mean (`min_p >= 1.0`)."""
+        """1-step rollout via PETS/MBPO TS1 (`min_p < 1.0`) or ensemble mean (`min_p >= 1.0`).
+
+        Returns (x_next, r_pred[, epistemic][, f_next]); with `return_force` the last element is the noise-free
+        axial force at the end of the step, (B,) in N, from the same member choice as dx.
+        """
+        if return_force:
+            self._check_force_stats()
         if not (math.isfinite(float(min_p)) and float(min_p) > 0.0):
             raise ValueError(f"min_p must be finite > 0, got {min_p}")
         if hist_x.ndim != 3 or hist_x.shape[1] < 2 or hist_x.shape[2] != 6:
@@ -357,16 +398,21 @@ class ContMSEWorldModelEnsemble(nn.Module):
         B = feat_n.shape[0]
         if B == 0:
             empty = torch.empty((0, 6), dtype=feat_n.dtype, device=feat_n.device)
+            out = [empty, empty.clone()]
             if return_mi:
-                return empty, empty.clone(), torch.empty((0,), dtype=feat_n.dtype, device=feat_n.device)
-            return empty, empty.clone()
+                out.append(torch.empty((0,), dtype=feat_n.dtype, device=feat_n.device))
+            if return_force:
+                out.append(torch.empty((0,), dtype=feat_n.dtype, device=feat_n.device))
+            return tuple(out)
 
-        preds_norm = torch.stack([mem.forward_norm(feat_n) for mem in self.members], dim=0)  # (E, B, 6)
+        preds_all = torch.stack([mem.forward_norm(feat_n) for mem in self.members], dim=0)  # (E, B, 7)
         if float(min_p) >= 1.0 or self.n_members == 1:
-            dx_norm = preds_norm.mean(dim=0)
+            out_norm = preds_all.mean(dim=0)
         else:
             m_idx = torch.randint(0, self.n_members, (B,), device=feat_n.device)
-            dx_norm = preds_norm[m_idx, torch.arange(B, device=feat_n.device)]
+            out_norm = preds_all[m_idx, torch.arange(B, device=feat_n.device)]
+        preds_norm = preds_all[..., :6]
+        dx_norm = out_norm[:, :6]
 
         dx_out = dx_norm * self.dx_sd
         x_cur = hist_x[:, -1]
@@ -382,13 +428,31 @@ class ContMSEWorldModelEnsemble(nn.Module):
         x_next = x_cur + dx_out
         r_pred = dx_out - f_lin
 
+        out = [x_next, r_pred]
         if return_mi:
             var_d = preds_norm.var(dim=0, unbiased=False)  # (B, 6)
             w = torch.tensor([2.0, 0.8, 0.8, 0.8, 0.8, 0.8], dtype=var_d.dtype, device=var_d.device)
             epistemic = (var_d * w).sum(dim=-1) / 6.0
             epistemic = torch.where(free, torch.zeros_like(epistemic), epistemic)
-            return x_next, r_pred, epistemic.clamp(min=0.0)
-        return x_next, r_pred
+            out.append(epistemic.clamp(min=0.0))
+        if return_force:
+            out.append(out_norm[:, 6] * self.f_scale)
+        return tuple(out)
+
+    @torch.no_grad()
+    def predict_force(
+        self,
+        hist_x: torch.Tensor,
+        hist_xc: torch.Tensor | None,
+        cmd: torch.Tensor,
+        cond: torch.Tensor,
+        pin: torch.Tensor,
+    ) -> torch.Tensor:
+        """Ensemble-mean noise-free axial force at the end of the step, (B,) in N."""
+        self._check_force_stats()
+        feat_n = self._norm_feat(hist_x, hist_xc, cmd, cond, pin)
+        f_norm = sum(mem.forward_norm(feat_n)[:, 6] for mem in self.members) / float(self.n_members)
+        return f_norm * self.f_scale
 
     def forward(
         self,
@@ -453,6 +517,9 @@ class ContMSEWorldModelEnsemble(nn.Module):
                 f"Incompatible WM bundle feature_mode={cfg.get('feature_mode')!r} in_dim={cfg.get('in_dim')!r}"
             )
         sd = bundle["state_dict"]
+        f_scale = sd.get("f_scale")
+        if f_scale is None or not (bool(torch.isfinite(f_scale).all().item()) and float(f_scale) > 0.0):
+            raise ValueError(f"WM bundle has no valid force scale f_scale={f_scale!r}")
         ens = cls(
             dx_sd=sd["dx_sd"],
             A_lin=sd["A_lin"],
