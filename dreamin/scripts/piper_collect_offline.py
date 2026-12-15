@@ -506,6 +506,7 @@ def _resolve(p: str) -> Path:
 
 
 def main() -> None:
+    global PRESS_F_MAX
     ap = argparse.ArgumentParser(description="DreamIn-PiPER offline WM pool collector (no rules, HANDOFF 10)")
     ap.add_argument("--split", default="dreamin/data_meta/split.json")
     ap.add_argument("--out", default="data/piper_train_states.npz")
@@ -520,7 +521,6 @@ def main() -> None:
     ap.add_argument("--limit-grasps", type=int, default=0, help="smoke only: first N train grasps (by gid)")
     args = ap.parse_args()
     os.environ["DREAMIN_PRESS_F_MAX"] = str(float(args.press_f_max))
-    global PRESS_F_MAX
     PRESS_F_MAX = float(args.press_f_max)
     if args.trajs_per_grasp < 1 or args.steps_per_traj < 10 or args.workers < 1 or args.jitter_blocks < 1:
         raise ValueError("Require trajs-per-grasp >= 1, steps-per-traj >= 10, workers >= 1, jitter-blocks >= 1")
