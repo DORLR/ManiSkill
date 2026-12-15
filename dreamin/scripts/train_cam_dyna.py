@@ -18,6 +18,13 @@ Strict zero-leakage & deployment parity guarantees:
   - Per-episode randomized `U_CAP ~ Uniform(1.25, 2.00) mm` (exposed only to training-time stationary PEB critic).
   - Stubborn-grasp online collection quota strictly within the 32 `train` grasps, with PhysX standoff snapshotting.
   - Deployed `ckpt_r{r}.pt` stores ONLY blind actor weights + metadata (zero critic weights, `weights_only=True` safe).
+
+PiPER port (HANDOFF_dreamin_piper.md 1.2-1.4, 2, 5): supported modes are `cat_ar_gru`, `cont_mse_gru` and the
+`*_frozen_gru` variants (`modelfree_gru` and the MLP modes are not ported). WM input 13-D (no port/grasp `cond`:
+a zero-width array is passed in its slot), no free-space gate (the A_lin/B_lin anchor stays for r_pred only),
+critic privileged state 25-D (`pack_priv`, no port/grasp identity), start box in g (xg0 axial U[-35,-25], lateral
+U[-2,2]), contact rules + F_hat (k_ep U[3,6] N/mm) + early termination (strict held 10 steps -> success, F_hat > 14.7 N
+-> failure) in imagination, exactly as `blindins.piper_episode.PiperEpisode.step` in the PiPER sim worker.
 """
 from __future__ import annotations
 
@@ -43,9 +50,13 @@ ROOT = (
     if (CODE_ROOT.name == "code" and not (CODE_ROOT / "data/split.json").exists() and (CODE_ROOT.parent / "data/split.json").exists())
     else CODE_ROOT
 )
-sys.path.insert(0, str(CODE_ROOT))
+REPO_ROOT = CODE_ROOT.parent  # PiPER port: R (holds piper_sim/ and third_party/); this script lives at R/dreamin/scripts
+WM_SRC = REPO_ROOT / "third_party/ms_automate-autodl/world_model/src"
+for _p in (WM_SRC, REPO_ROOT, CODE_ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
-from blindins.analysis_common import PORT_TO_ID, load_locked_split, parse_gid  # noqa: E402
+from blindins.analysis_common import load_locked_split, parse_gid  # noqa: E402
 from blindins.cat_wm import (  # noqa: E402
     CatARWorldModelEnsemble,
     TransitionBank,
@@ -59,12 +70,8 @@ from blindins.cont_wm import ContMSEWorldModelEnsemble  # noqa: E402
 from blindins.core import (  # noqa: E402
     ACT_SCALE,
     BOX,
-    FIXED_GRASP_PITCH_DEG,
-    FIXED_GRASP_POS_M,
     FREE_SPACE_GATE_MM,
     GPUMonitor,
-    GRASP_PITCH_JITTER_DEG,
-    GRASP_POS_JITTER_M,
     HIST,
     MLPPolicy,
     OBS_DIM,
@@ -74,23 +81,26 @@ from blindins.core import (  # noqa: E402
     U_PHYS,
     V2_STEPS,
     V_PHYS,
-    XG0_AXIAL_MM,
+    XG0_AX_RANGE_MM,
+    XG0_LAT_HALF_MM,
     apply_cmd_limits,
     assert_test_split_integrity,
     build_causal_start_obs,
-    clone_state_dict,
     reward,
     strict_pose,
 )
-from blindins.gru_policy import AsymGRUValue, BlindGRUPolicy, GRU_IN_DIM, compute_blind_coverage_seq  # noqa: E402
-from blindins.v2_sim import (  # noqa: E402
-    DiskErrorSampler,
-    grasp_cond,
-    is_place_ok,
-    place_with_offset_v2,
-    sample_fixed_grasp,
-    setup_standoff_v2,
+from blindins.contact_rules import (  # noqa: E402
+    F_STOP_N,
+    STRICT_HOLD_STEPS,
+    apply_rules_t,
+    f_hat_t,
+    init_rule_state_t,
+    limit_action_t,
 )
+from blindins.gru_policy import AsymGRUValue, BlindGRUPolicy, GRU_IN_DIM, compute_blind_coverage_seq  # noqa: E402
+from blindins.piper_grasps import load_split_grasps  # noqa: E402
+from blindins.v2_sim import DiskErrorSampler  # noqa: E402
+from piper_sim.insertion import port_spec  # noqa: E402
 
 MODES = (
     "cat_ar_gru",
@@ -102,7 +112,11 @@ MODES = (
     "cont_mse_frozen_mlp",
     "modelfree_gru",
 )
-PRIV_DIM = 32  # Stationary infinite-horizon PEB critic (Pardo et al., ICML 2018; no t_frac)
+PIPER_MODES = ("cat_ar_gru", "cont_mse_gru", "cat_ar_frozen_gru", "cont_mse_frozen_gru")
+TRAIN_PROTOCOL = "dreamin_piper_v1"
+# PiPER: v2 pack_priv_32 minus pin(1) and cond(6) (port / grasp identity) = 25
+PRIV_DIM = 25  # Stationary infinite-horizon PEB critic (Pardo et al., ICML 2018; no t_frac)
+K_EP_RANGE = (3.0, 6.0)  # N/mm, per-episode axial contact stiffness for F_hat (Handoff 1.1/1.3), = sample_episode_spec
 U_CAP_MIN = 1.25
 U_CAP_MAX = 2.00
 LOG_STD_MIN = math.log(0.04)
@@ -127,44 +141,42 @@ MF_PRIV_MU = [
     -18.0, 0.0, 0.0, 0.0, 0.0, 0.0,    # x (6)
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0,      # eps (6)
     -18.0, 0.0, 0.0, 0.0, 0.0, 0.0,    # cmd (6)
-    -2.0, 4.0, 0.04, 17.0,             # fr, lat, tilt (rad), pin (mm) (4)
-    0.25, 0.25, 0.25, 0.25, -2.0, -0.778,  # cond (6): 4-port one-hot + fixed grasp (-2.0 cm, -35/45)
+    -2.0, 4.0, 0.04,                   # fr, lat, tilt (rad) (3)   [PiPER: pin and cond(6) removed]
     1.625, 0.0, 0.0, 0.0,              # u_cap, in_hole, st_now, mi (4)
 ]
 MF_PRIV_SD = [
     8.0, 4.0, 4.0, 0.5, 0.5, 0.5,      # x (6)
     0.87, 2.5, 2.5, 0.25, 0.25, 0.25,  # eps (6): analytical stds of U(+-1.5), 5mm disk, 0.75mm 3D sphere
     8.0, 4.0, 4.0, 0.5, 0.5, 0.5,      # cmd (6)
-    6.0, 4.0, 0.04, 2.0,               # fr, lat, tilt (rad), pin (mm) (4)
-    0.43, 0.43, 0.43, 0.43, 0.058, 0.026,  # cond (6): exact analytical stds for v2 fixed grasp jitter
+    6.0, 4.0, 0.04,                    # fr, lat, tilt (rad) (3)   [PiPER: pin and cond(6) removed]
     0.217, 0.25, 0.25, 0.25,           # u_cap=U(1.25,2.0) std=0.2165 + binary/small flags (4)
 ]
 
-_WORKER_STATE = {"ready": False, "robot": None, "port": None}
+# PiPER port: one PiperInsertion per worker process, built lazily (it caches one articulation per port itself)
+_WORKER_STATE = {"ready": False, "env": None}
 
 
 def _close_worker_env() -> None:
-    try:
-        if _WORKER_STATE["robot"] is not None:
-            _WORKER_STATE["robot"].env.close()
-    except Exception:  # noqa: BLE001
-        pass
-    _WORKER_STATE["robot"], _WORKER_STATE["port"] = None, None
+    _WORKER_STATE["env"] = None
 
 
 def _setup_worker() -> None:
     if _WORKER_STATE["ready"]:
         return
-    sys.path.insert(0, str(CODE_ROOT))
-    sys.path.insert(0, str(ROOT / "third_party/ManiSkill/world_model/src"))
-    from blindins import norender
-
-    norender.apply()
-    from blindins.wm_glue import state_only_robot
-
-    state_only_robot()
+    for _p in (WM_SRC, REPO_ROOT, CODE_ROOT):
+        if str(_p) not in sys.path:
+            sys.path.insert(0, str(_p))
+    torch.set_num_threads(1)
     atexit.register(_close_worker_env)
     _WORKER_STATE["ready"] = True
+
+
+def _worker_env():
+    if _WORKER_STATE["env"] is None:
+        from piper_sim.insertion import PiperInsertion
+
+        _WORKER_STATE["env"] = PiperInsertion()
+    return _WORKER_STATE["env"]
 
 
 def _resolve(p_str: str) -> Path:
@@ -273,53 +285,6 @@ class AsymMLPValue(nn.Module):
         return self.net(torch.cat([on, sn], dim=-1))[..., 0]
 
 
-def load_grasp_metadata(split_path: Path, grasps_dir: Path) -> tuple[dict[int, dict], list[dict]]:
-    """Load authoritative `split.json` metadata + `axis` from `grasps_dir` for all 53 grasps; return (by_gid, train_list)."""
-    split_gids = load_locked_split(split_path)
-    raw = json.loads(split_path.read_text(encoding="utf-8"))
-    axis_by_gid: dict[int, list[float]] = {}
-    for gj in sorted(grasps_dir.glob("*/*/grasp.json")):
-        info = json.loads(gj.read_text(encoding="utf-8"))
-        gid = parse_gid(str(info["port"]), str(info["grasp"]))
-        if info.get("axis") is not None:
-            axis_by_gid[gid] = [float(v) for v in info["axis"]]
-
-    by_gid: dict[int, dict] = {}
-    train_list: list[dict] = []
-    for sp_name in ("train", "dev", "test"):
-        for item in raw["splits"][sp_name]:
-            gid = parse_gid(str(item["port"]), str(item["grasp"]))
-            if gid != int(item["gid"]):
-                raise ValueError(f"gid mismatch in {split_path}: {gid} != {item['gid']}")
-            pid = PORT_TO_ID[str(item["port"])]
-            cond = np.zeros(6, dtype=np.float32)
-            cond[pid] = 1.0
-            cond[4] = float(item["grasp_pos_m"]) * 100.0
-            cond[5] = float(item["pitch_deg"]) / 45.0
-            rec = {
-                "grasp": str(item["grasp"]),
-                "port": str(item["port"]),
-                "port_id": pid,
-                "gid": gid,
-                "split": sp_name,
-                "episode_seed": int(item["episode_seed"]),
-                "pitch_deg": float(item["pitch_deg"]),
-                "grasp_pos_m": float(item["grasp_pos_m"]),
-                "cond": cond,
-            }
-            if sp_name == "train":
-                if gid not in axis_by_gid:
-                    raise KeyError(f"Missing 'axis' for train grasp {rec['grasp']} (gid={gid}) under {grasps_dir}")
-                rec["axis"] = axis_by_gid[gid]
-                train_list.append(rec)
-            by_gid[gid] = rec
-
-    train_list.sort(key=lambda r: (r["port"], r["grasp"]))
-    if len(train_list) != 32 or {r["gid"] for r in train_list} != split_gids["train"]:
-        raise RuntimeError(f"Expected exact 32 train grasps, got {len(train_list)}")
-    return by_gid, train_list
-
-
 def make_train_val_mask(traj: np.ndarray, is_test: np.ndarray, val_frac: float = 0.10, seed: int = 20261205) -> np.ndarray:
     """Group-by-trajectory validation mask strictly inside `train` (`~is_test`)."""
     train_trajs = np.unique(traj[~is_test])
@@ -335,37 +300,39 @@ def make_train_val_mask(traj: np.ndarray, is_test: np.ndarray, val_frac: float =
     return val_mask
 
 
-def pack_priv_32(
+def pack_priv(
     x: torch.Tensor,
     eps: torch.Tensor,
     cmd: torch.Tensor,
     pin: torch.Tensor,
-    cond: torch.Tensor,
     u_cap: torch.Tensor,
     mi: torch.Tensor,
 ) -> torch.Tensor:
-    """Pack exact 32D stationary training-only privileged critic state `s_priv` (never visible to deployed actor)."""
+    """Pack exact 25D stationary training-only privileged critic state `s_priv` (never visible to deployed actor).
+
+    PiPER: v2 `pack_priv_32` minus the port / grasp identity (`pin` column and `cond(6)`); `pin` is still used to
+    compute fr. Layout: [x(6), eps(6), cmd(6), fr, lat, tilt, u_cap, in_hole, strict_now, mi].
+    """
     B = x.shape[0]
     fr = (x[:, 0] + pin).unsqueeze(-1)
     lat = torch.linalg.norm(x[:, 1:3], dim=-1, keepdim=True)
     tilt = (torch.linalg.norm(x[:, 3:], dim=-1) / float(ROT_LEVER_MM)).unsqueeze(-1)
-    pin_col = pin.unsqueeze(-1)
     uc_col = u_cap.unsqueeze(-1) if u_cap.ndim == 1 else u_cap
     in_hole = (fr > 1.0).to(dtype=x.dtype)
     st_now = strict_pose(x, pin).to(dtype=x.dtype).unsqueeze(-1)
     mi_col = mi.unsqueeze(-1)
-    out = torch.cat([x, eps, cmd, fr, lat, tilt, pin_col, cond, uc_col, in_hole, st_now, mi_col], dim=-1)
+    out = torch.cat([x, eps, cmd, fr, lat, tilt, uc_col, in_hole, st_now, mi_col], dim=-1)
     if out.shape != (B, PRIV_DIM):
-        raise RuntimeError(f"pack_priv_32 produced {tuple(out.shape)}, expected ({B}, {PRIV_DIM})")
+        raise RuntimeError(f"pack_priv produced {tuple(out.shape)}, expected ({B}, {PRIV_DIM})")
     return out
 
 
 class TrainStandoffSampler:
-    """v2 live-deployment-matched far free-space standoff start sampler strictly over the 32 `train` grasps.
+    """PiPER start-box sampler strictly over the 32 `train` grasps (Handoff 1.2).
 
-    Start pose in the policy frame g: `xg0 = [XG0_AXIAL_MM, 0, 0, 0, 0, 0] + small hover noise` (identical to the
-    0-CAD live hover `L_HOVER_NOM_MM + HOVER_GAP_MM`), true pose `x0 = xg0 - eps`. The WM condition vector uses the
-    fixed repeatable grasp + per-sample calibration jitter (training-only privileged input).
+    Start pose in the policy frame g: axial `xg0[0] ~ U[-35, -25]` mm, lateral `xg0[1:3] ~ U[-2, 2]` mm each,
+    rotation 0; true pose `x0 = xg0 - eps`. Per imagined episode also `k_ep ~ U[3, 6]` N/mm (F_hat stiffness) and
+    the lead cap. No WM condition vector (zero-width `cond`).
     """
 
     def __init__(
@@ -402,23 +369,16 @@ class TrainStandoffSampler:
         gid_b = self.gid[idx]
         pin_b = self.pin[idx]
 
-        # Fixed repeatable grasp + uniform calibration jitter -> WM condition (same encoding as v1 cond)
-        cond_b = torch.zeros((B, 6), dtype=torch.float32, device=self.device)
-        cond_b[torch.arange(B, device=self.device), port_b] = 1.0
-        pitch_b = FIXED_GRASP_PITCH_DEG + (torch.rand((B,), device=self.device) * 2.0 - 1.0) * GRASP_PITCH_JITTER_DEG
-        pos_b = FIXED_GRASP_POS_M + (torch.rand((B,), device=self.device) * 2.0 - 1.0) * GRASP_POS_JITTER_M
-        cond_b[:, 4] = pos_b * 100.0
-        cond_b[:, 5] = pitch_b / 45.0
+        # PiPER: no WM condition vector (zero-width slot)
+        cond_b = torch.zeros((B, 0), dtype=torch.float32, device=self.device)
 
         eps = self.eps_sampler.sample_torch(port_b)
         xg0 = torch.zeros((B, 6), dtype=torch.float32, device=self.device)
-        xg0[:, 0] = float(XG0_AXIAL_MM)
-        # Matched to measured live 0-CAD hover accuracy (dev p50=0.01 mm, p90=0.17 mm)
-        xg0[:, :3] = xg0[:, :3] + torch.randn((B, 3), device=self.device) * 0.06
-        xg0[:, 3:] = xg0[:, 3:] + torch.randn((B, 3), device=self.device) * 0.006
+        ax_lo, ax_hi = float(XG0_AX_RANGE_MM[0]), float(XG0_AX_RANGE_MM[1])
+        xg0[:, 0] = ax_lo + (ax_hi - ax_lo) * torch.rand((B,), device=self.device)
+        xg0[:, 1:3] = (torch.rand((B, 2), device=self.device) * 2.0 - 1.0) * float(XG0_LAT_HALF_MM)
         x0 = xg0 - eps
-        if not bool((x0[:, 0] + pin_b <= -(float(FREE_SPACE_GATE_MM) + float(U_CAP))).all().item()):
-            raise RuntimeError("v2 standoff sampler produced a start too close to the free-space gate boundary")
+        k_ep = torch.empty((B,), dtype=torch.float32, device=self.device).uniform_(K_EP_RANGE[0], K_EP_RANGE[1])
 
         hist_x = x0[:, None, :].expand(B, HIST + 1, 6).contiguous()
         hist_xc = x0[:, None, :].expand(B, HIST + 1, 6).contiguous()
@@ -435,6 +395,7 @@ class TrainStandoffSampler:
             "gid": gid_b,
             "port_id": port_b,
             "u_cap": u_cap,
+            "k_ep": k_ep,
         }
 
 
@@ -466,18 +427,28 @@ def _compute_gae(
     last_val: torch.Tensor,
     gamma: float,
     lam: float,
+    done: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Finite-horizon truncation GAE with exact terminal bootstrap `last_val` (Pardo et al., ICML 2018)."""
+    """Finite-horizon truncation GAE with exact terminal bootstrap `last_val` (Pardo et al., ICML 2018).
+
+    PiPER: `done[t] = 1` on the step that terminates an episode (success or force failure): no bootstrap through
+    it and the GAE trace is cut there. Steps after `done` are dead (masked out by the caller).
+    """
     H, B = rew.shape
     adv = torch.zeros((H, B), dtype=rew.dtype, device=rew.device)
     gae = torch.zeros((B,), dtype=rew.dtype, device=rew.device)
     for t in range(H - 1, -1, -1):
         v_next = last_val if t == H - 1 else val[t + 1]
-        delta = rew[t] + gamma * v_next - val[t]
-        gae = delta + gamma * lam * gae
+        nd = 1.0 if done is None else (1.0 - done[t])
+        delta = rew[t] + gamma * v_next * nd - val[t]
+        gae = delta + gamma * lam * nd * gae
         adv[t] = gae
     ret = adv + val
     return adv, ret
+
+
+def _masked_mean(v: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
+    return (v * m).sum() / m.sum().clamp(min=1.0)
 
 
 @torch.no_grad()
@@ -496,7 +467,12 @@ def collect_imagined_rollout(
     explore_random: bool = False,
     log_std_max: float = LOG_STD_MAX,
 ) -> dict[str, torch.Tensor]:
-    """Roll out `B` parallel `H`-step imagined episodes inside `wm` with exact causal blind observations."""
+    """Roll out `B` parallel `H`-step imagined episodes inside `wm` with exact causal blind observations.
+
+    PiPER: each step mirrors `blindins.piper_episode.PiperEpisode.step` with F_hat in place of the measured force
+    (limit -> contact rules -> cmd limits -> WM step -> strict hold / force-stop termination). Finished envs are
+    frozen; `alive[t]` marks real steps and `done[t]` the terminating step.
+    """
     was_pi_tr = policy.training
     was_v_tr = critic.training
     policy.eval()
@@ -510,6 +486,7 @@ def collect_imagined_rollout(
         pin = st["pin"]
         cond = st["cond"]
         u_cap = st["u_cap"]
+        k_ep = st["k_ep"]
         box = torch.tensor(BOX, dtype=torch.float32, device=device)
         act_scale = policy.act_scale.to(device=device)
         std = torch.exp(log_std.clamp(LOG_STD_MIN, log_std_max)).to(device=device)
@@ -526,9 +503,21 @@ def collect_imagined_rollout(
         logp_seq = torch.empty((H, B), dtype=torch.float32, device=device)
         rew_seq = torch.empty((H, B), dtype=torch.float32, device=device)
         val_seq = torch.empty((H, B), dtype=torch.float32, device=device)
+        alive_seq = torch.empty((H, B), dtype=torch.float32, device=device)
+        done_seq = torch.empty((H, B), dtype=torch.float32, device=device)
 
         mi_prev = torch.zeros((B,), dtype=torch.float32, device=device)
         g_15 = torch.zeros((B,), dtype=torch.bool, device=device)
+        rule_st = init_rule_state_t(B, device)
+        held = torch.zeros((B,), dtype=torch.int64, device=device)
+        alive = torch.ones((B,), dtype=torch.bool, device=device)
+        succ_any = torch.zeros((B,), dtype=torch.bool, device=device)
+        fail_any = torch.zeros((B,), dtype=torch.bool, device=device)
+        n_rule1 = torch.zeros((B,), dtype=torch.float32, device=device)
+        n_rule2 = torch.zeros((B,), dtype=torch.float32, device=device)
+        use_term_bonus = str(rew_cfg.terminal_bonus) == "remaining"
+        if str(rew_cfg.terminal_bonus) not in ("remaining", "none"):
+            raise ValueError(f"terminal_bonus must be 'remaining' or 'none', got {rew_cfg.terminal_bonus!r}")
 
         for t in range(H):
             x_cur = hx[:, -1]
@@ -540,7 +529,7 @@ def collect_imagined_rollout(
                 obs_t = ow.reshape(B, OBS_DIM)
                 pre = policy.act_head(F.silu(policy.enc(obs_t)))
 
-            s_priv_t = pack_priv_32(x_cur, eps, cmd, pin, cond, u_cap, mi_prev)
+            s_priv_t = pack_priv(x_cur, eps, cmd, pin, u_cap, mi_prev)
             if policy_type == "gru":
                 v_t, h_v = critic.step_value(obs_t, s_priv_t, h_v)
             else:
@@ -557,32 +546,59 @@ def collect_imagined_rollout(
                 u_act = mu + std * torch.randn_like(mu)
                 lp = dist.log_prob(u_act).sum(dim=-1)
 
-            a = u_act * act_scale
+            # PiPER step (same order as PiperEpisode.step; the rule override is environment dynamics, PPO keeps u_act)
+            f_hat_now = f_hat_t(x_cur, cmd, pin, k_ep)
+            a = limit_action_t(u_act * act_scale)
+            rule_prev = {k: v.clone() for k, v in rule_st.items()}
+            a_exec, rflags = apply_rules_t(a, f_hat_now, x_cur[:, 0], rule_st)
+            for k in rule_st:  # frozen (finished) envs keep their rule state
+                rule_st[k] = torch.where(alive, rule_st[k], rule_prev[k])
             prev_cmd = cmd
-            cmd = apply_cmd_limits(cmd, a, x_cur, eps, box, u_cap=u_cap)
-            xn, rp, mi = wm.step(hx[:, -4:], hxc[:, -3:], cmd, cond, pin, min_p=min_p, return_mi=True)
-            r_t = reward(xn, rp, pin, rew_cfg)
+            cmd_new = apply_cmd_limits(cmd, a_exec, x_cur, eps, box, u_cap=u_cap)
+            xn_new, rp, mi = wm.step(hx[:, -4:], hxc[:, -3:], cmd_new, cond, pin, min_p=min_p, return_mi=True)
+            held_new = (held + 1) * strict_pose(xn_new, pin).to(torch.int64)
+            succ_t = held_new >= int(STRICT_HOLD_STEPS)
+            fail_t = f_hat_t(xn_new, cmd_new, pin, k_ep) > float(F_STOP_N)
+            r_t = reward(xn_new, rp, pin, rew_cfg)
+            if use_term_bonus:
+                r_t = r_t + succ_t.float() * float(rew_cfg.bonus) * float(H - 1 - t)
+            r_t = r_t - float(rew_cfg.retreat_penalty) * rflags["rule2"].float()
+            done_t = alive & (succ_t | fail_t)
+            alive_f = alive.float()
 
             obs_seq[t] = obs_t
             priv_seq[t] = s_priv_t
             act_u_seq[t] = u_act
             logp_seq[t] = lp
-            rew_seq[t] = r_t
+            rew_seq[t] = r_t * alive_f
             val_seq[t] = v_t
-            mi_prev = mi
+            alive_seq[t] = alive_f
+            done_seq[t] = done_t.float()
+            n_rule1 += rflags["rule1"].float() * alive_f
+            n_rule2 += rflags["rule2"].float() * alive_f
+            succ_any |= alive & succ_t
+            fail_any |= alive & fail_t & ~succ_t
+
+            # Freeze finished envs: state, command, histories and observation window stop changing
+            am = alive[:, None]
+            xn = torch.where(am, xn_new, x_cur)
+            cmd = torch.where(am, cmd_new, prev_cmd)
+            held = torch.where(alive, held_new, held)
+            mi_prev = torch.where(alive, mi, mi_prev)
 
             fr = xn[:, 0] + pin
             lat = torch.linalg.norm(xn[:, 1:3], dim=-1)
-            g_15 |= (fr > 1.0) & (lat >= 1.5)
+            g_15 |= alive & (fr > 1.0) & (lat >= 1.5)
 
-            hx = torch.cat([hx[:, 1:], xn[:, None]], dim=1)
-            hxc = torch.cat([hxc[:, 1:], cmd[:, None]], dim=1)
-            nf = torch.cat([xn + eps, cmd - xn, cmd - prev_cmd], dim=-1)
-            ow = torch.cat([ow[:, 1:], nf[:, None]], dim=1)
+            hx = torch.where(am[:, :, None], torch.cat([hx[:, 1:], xn[:, None]], dim=1), hx)
+            hxc = torch.where(am[:, :, None], torch.cat([hxc[:, 1:], cmd[:, None]], dim=1), hxc)
+            nf = torch.cat([xn + eps, cmd - xn, cmd - prev_cmd], dim=-1)  # dead envs: ow not updated
+            ow = torch.where(am[:, :, None], torch.cat([ow[:, 1:], nf[:, None]], dim=1), ow)
+            alive = alive & ~done_t
 
         # Exact stationary terminal bootstrap value at t = H
         x_end = hx[:, -1]
-        s_priv_end = pack_priv_32(x_end, eps, cmd, pin, cond, u_cap, mi_prev)
+        s_priv_end = pack_priv(x_end, eps, cmd, pin, u_cap, mi_prev)
         if policy_type == "gru":
             f18_end = ow[:, -1, :]
             xg_e = f18_end[:, :6]
@@ -605,9 +621,12 @@ def collect_imagined_rollout(
             last_val, _ = critic.step_value(obs_end, s_priv_end, h_v)
         else:
             last_val = critic(ow.reshape(B, OBS_DIM), s_priv_end)
+        last_val = last_val * alive.float()  # bootstrap only envs still running at H (time-limit truncation)
 
         st_end = strict_pose(x_end, pin)
-        clean_st = st_end & (~g_15)
+        # PiPER: "strict" = success (strict held STRICT_HOLD_STEPS consecutive steps within H)
+        clean_st = succ_any & (~g_15)
+        n_alive = alive_seq.sum()
         return {
             "obs": obs_seq,
             "priv": priv_seq,
@@ -616,7 +635,15 @@ def collect_imagined_rollout(
             "rew": rew_seq,
             "val": val_seq,
             "last_val": last_val,
-            "strict_rate": st_end.float().mean(),
+            "alive": alive_seq,
+            "done": done_seq,
+            "strict_rate": succ_any.float().mean(),
+            "fail_force_rate": fail_any.float().mean(),
+            "timeout_rate": alive.float().mean(),
+            "strict_end_rate": st_end.float().mean(),
+            "rule1_rate": n_rule1.sum() / n_alive.clamp(min=1.0),
+            "rule2_rate": n_rule2.sum() / n_alive.clamp(min=1.0),
+            "ep_len": alive_seq.sum(dim=0).mean(),
             "clean_strict_15": clean_st.float().mean(),
             "ghost_15": g_15.float().mean(),
             "mean_ret": rew_seq.sum(dim=0).mean(),
@@ -655,12 +682,15 @@ def ppo_update(
     When `update_actor=False`, executes actor-frozen critic warmup (Ren et al., ICLR 2025; Zhou et al., ICLR 2025).
     """
     obs = batch["obs"]      # (H, B, D)
-    priv = batch["priv"]    # (H, B, 32)
+    priv = batch["priv"]    # (H, B, PRIV_DIM)
     act_u = batch["act_u"]  # (H, B, 6)
     logp_old = batch["logp"]
     rew = batch["rew"]
     val_old = batch["val"]
     last_val = batch["last_val"]
+    # PiPER early termination: alive (H, B) masks real steps, done (H, B) marks the terminating step
+    alive = batch["alive"] if "alive" in batch else torch.ones_like(rew)
+    done = batch["done"] if "done" in batch else torch.zeros_like(rew)
     _, B, _ = obs.shape
     if B < 2:
         raise ValueError(f"ppo_update requires batch size B >= 2, got B={B}")
@@ -675,8 +705,11 @@ def ppo_update(
         # During actor-frozen critic warmup, use MC + PEB terminal bootstrap (lam=1.0) so V=0
         # does not contract targets to (1-gamma)/(1-gamma*lam) = 16.8% of true stationary V*.
         lam_eff = 1.0 if not update_actor else rew_cfg.lam
-        adv, ret = _compute_gae(rew, val_old, last_val, rew_cfg.gamma, lam_eff)
-        adv = (adv - adv.mean()) / adv.std().clamp(min=1e-6)
+        adv, ret = _compute_gae(rew, val_old, last_val, rew_cfg.gamma, lam_eff, done=done)
+        m_all = alive > 0.5
+        adv_mu = adv[m_all].mean()
+        adv_sd = adv[m_all].std().clamp(min=1e-6) if int(m_all.sum().item()) > 1 else torch.ones((), device=adv.device)
+        adv = torch.where(m_all, (adv - adv_mu) / adv_sd, torch.zeros_like(adv))
 
     policy.train()
     critic.train()
@@ -692,6 +725,7 @@ def ppo_update(
             ob_m = obs[:, idx]
             pr_m = priv[:, idx]
             ret_m = ret[:, idx]
+            al_m = alive[:, idx]
 
             if do_actor:
                 au_m = act_u[:, idx]
@@ -703,14 +737,18 @@ def ppo_update(
                 std = torch.exp(log_std.clamp(LOG_STD_MIN, log_std_max))
                 dist = torch.distributions.Normal(mu, std)
                 logp = dist.log_prob(au_m).sum(dim=-1)
-                ent = dist.entropy().sum(dim=-1).mean()
+                ent = _masked_mean(dist.entropy().sum(dim=-1), al_m)
 
                 log_ratio = (logp - lpo_m).clamp(-20.0, 20.0)
                 ratio = torch.exp(log_ratio)
-                approx_kl = ((ratio - 1.0) - log_ratio).mean()
+                approx_kl = _masked_mean((ratio - 1.0) - log_ratio, al_m)
                 surr1 = ratio * adv_m
                 surr2 = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * adv_m
-                pi_loss = -torch.minimum(surr1, surr2).mean() - ent_coef * ent + pre_reg_coef * (pre ** 2).mean()
+                pi_loss = (
+                    -_masked_mean(torch.minimum(surr1, surr2), al_m)
+                    - ent_coef * ent
+                    + pre_reg_coef * _masked_mean((pre ** 2).mean(dim=-1), al_m)
+                )
 
                 opt_pi.zero_grad(set_to_none=True)
                 pi_loss.backward()
@@ -724,12 +762,12 @@ def ppo_update(
                 kl_vals.append(kl_f)
                 pi_losses.append(float(pi_loss.detach().item()))
                 ent_vals.append(float(ent.detach().item()))
-                clip_fracs.append(float(((ratio - 1.0).abs() > clip_eps).float().mean().item()))
+                clip_fracs.append(float(_masked_mean(((ratio - 1.0).abs() > clip_eps).float(), al_m).item()))
 
             if do_critic:
                 # Unclipped Huber loss on O(100) returns (Engstrom et al., ICLR 2020; Andrychowicz et al., ICLR 2021)
                 v_pred = _critic_val(critic, policy_type, ob_m, pr_m)
-                v_loss = 0.5 * F.smooth_l1_loss(v_pred, ret_m, beta=5.0)
+                v_loss = 0.5 * _masked_mean(F.smooth_l1_loss(v_pred, ret_m, beta=5.0, reduction="none"), al_m)
 
                 opt_v.zero_grad(set_to_none=True)
                 v_loss.backward()
@@ -756,10 +794,14 @@ def ppo_update(
 
 
 def _real_rollout_worker(job: tuple) -> dict:
-    """Run real ManiSkill episodes strictly on ONE `train` grasp with clean PhysX standoff snapshot/restore."""
+    """Run PiPER sim episodes strictly on ONE `train` grasp (one `PiperInsertion` per worker process).
+
+    PiPER port: every episode draws its own spec (`sample_episode_spec`: start box, grasp jitter, cell parameters,
+    k_ep) from the episode seed (v2 drew one grasp jitter per job); `PiperEpisode.step` applies the 0.9 mm limit,
+    the contact rules, the cmd limits and IK. The episode ends on success (strict held 10 steps), force stop or H.
+    """
     (
         grasp_rec,
-        grasp_v2,
         ep_specs,
         policy_type,
         policy_sd_cpu,
@@ -775,16 +817,14 @@ def _real_rollout_worker(job: tuple) -> dict:
         log_std_max,
     ) = job
     _setup_worker()
-    from mani_skill.envs.tasks.tabletop.wminsertion_v2.ports import get_port_spec
-    from wm.data.outcome import diagnosis
-    from wm.data.recorder import _truth_rel
-    from wm.env.robot import Robot
-    from wm.sim.geometry import pose_from_state, port_axes, relative_state
-    from blindins.cam_goal import local_dls_ik
+    from blindins.piper_episode import PiperEpisode
+    from piper_sim.insertion import sample_episode_spec
 
     gid_meta = parse_gid(str(grasp_rec["port"]), str(grasp_rec["grasp"]))
     if gid_meta != int(grasp_rec["gid"]) or gid_meta not in allowed_train_gids:
         raise ValueError(f"LEAKAGE VIOLATION in online worker: gid={gid_meta} ({grasp_rec['grasp']}) not in train split!")
+    if record_ppo:
+        raise NotImplementedError("record_ppo (modelfree_gru) is not ported to PiPER")
 
     torch.set_num_threads(1)
     if policy_type == "gru":
@@ -795,7 +835,7 @@ def _real_rollout_worker(job: tuple) -> dict:
     pi.eval()
     act_scale_np = pi.act_scale.detach().cpu().numpy().astype(np.float64)
     std_np = np.exp(np.clip(np.asarray(log_std_np, dtype=np.float64), LOG_STD_MIN, float(log_std_max)))
-    rew_cfg = RewardCfg(**rew_cfg_dict)
+    _ = RewardCfg(**rew_cfg_dict)  # validated; the sim worker does not compute rewards (modelfree not ported)
 
     out = {
         "gid": gid_meta,
@@ -814,23 +854,7 @@ def _real_rollout_worker(job: tuple) -> dict:
         "ppo_trajs": [],
     }
     try:
-        if _WORKER_STATE["port"] != grasp_rec["port"]:
-            _close_worker_env()
-            _WORKER_STATE["robot"], _WORKER_STATE["port"] = Robot(grasp_rec["port"]), grasp_rec["port"]
-        robot = _WORKER_STATE["robot"]
-        pitch_v2, pos_v2 = float(grasp_v2[0]), float(grasp_v2[1])
-        robot.reset(int(grasp_rec["episode_seed"]), pitch_v2, pos_v2)
-        axis = np.asarray(grasp_rec["axis"], dtype=np.float64)
-        H_star, ex, st_reason = setup_standoff_v2(robot, axis)
-        if H_star is None or ex is None:
-            out["error"] = f"standoff setup failed: {st_reason}"
-            return out
-        R = port_axes(axis)
-        L_mm = float(get_port_spec(grasp_rec["port"]).pin_length_m) * 1000.0  # true pin: face_rel / workspace only
-        scale = np.r_[np.full(3, 1000.0), np.full(3, float(ROT_LEVER_MM))]
-        # Snapshot exact PhysX state at clean standoff so plug slip on episode k NEVER corrupts H_star on episode k+1
-        st_standoff = clone_state_dict(robot.env.unwrapped.get_state_dict())
-        cond_vec = grasp_cond(int(grasp_rec["port_id"]), pitch_v2, pos_v2)
+        env = _worker_env()
 
         for ep_spec in ep_specs:
             ep_seed = int(ep_spec["seed"]) & 0xFFFFFFFF
@@ -839,17 +863,17 @@ def _real_rollout_worker(job: tuple) -> dict:
             u_cap_ep = float(ep_spec["u_cap"])
             stochastic = bool(ep_spec["stochastic"])
 
-            robot.env.unwrapped.set_state_dict(clone_state_dict(st_standoff))
-            robot.base.agent.controller.reset()
-            # v2 far standoff: policy-frame xg0[0] = XG0_AXIAL_MM, true tip gap = 35 - L + eps[0]
-            stage, _true_gap_mm = place_with_offset_v2(robot, ex, H_star, eps, L_mm, st_standoff=st_standoff)
-            if not is_place_ok(stage):
-                out["episodes"].append({"ok": False, "stage": stage, "strict": False, "stochastic": stochastic, "fallback": False})
+            spec = sample_episode_spec(rng, str(grasp_rec["port"]), grasp_rec["hole_yz_m"], eps, u_cap_ep)
+            try:
+                ep = PiperEpisode(env, spec)
+            except RuntimeError as exc:  # IK failure at the seated or start pose (v2: placement failure)
+                out["episodes"].append({"ok": False, "stage": f"reset: {exc}", "strict": False, "stochastic": stochastic,
+                                        "fallback": False})
                 continue
-            used_fallback = stage == "ok_fallback"
+            L_mm = float(ep.pin_mm)  # true pin: face_rel / workspace only
 
-            x = relative_state(robot.hand_pose(), H_star, R) * scale
-            cmd = x.copy()
+            x = ep.x.copy()
+            cmd = ep.cmd.copy()
             hist_x = [x.copy()] * (HIST + 1)
             hist_xc = [cmd.copy()] * (HIST + 1)
             x_traj = np.zeros((steps + 1, 6), dtype=np.float32)
@@ -858,15 +882,10 @@ def _real_rollout_worker(job: tuple) -> dict:
 
             if policy_type == "gru":
                 pi.reset(1)
-            if record_ppo:
-                f18_buf = np.zeros((steps + 1, 18), dtype=np.float32)
-                x_ppo_buf = np.zeros((steps + 1, 6), dtype=np.float32)
-                cmd_ppo_buf = np.zeros((steps + 1, 6), dtype=np.float32)
-                act_u_buf = np.zeros((steps, 6), dtype=np.float32)
-                logp_buf = np.zeros((steps,), dtype=np.float32)
-                rew_buf = np.zeros((steps,), dtype=np.float32)
 
-            ik_fails = 0
+            n_rule1 = n_rule2 = 0
+            f_meas, f_pred, f_max = [], [], 0.0
+            n_steps = 0
             for t in range(steps):
                 obs_frames = [
                     np.concatenate([
@@ -888,113 +907,72 @@ def _real_rollout_worker(job: tuple) -> dict:
 
                 if stochastic:
                     u_act = mu_np + std_np * rng.standard_normal(6)
-                    lp = float(
-                        np.sum(-0.5 * ((u_act - mu_np) / std_np) ** 2 - np.log(std_np) - 0.5 * math.log(2.0 * math.pi))
-                    )
                 else:
                     u_act = mu_np
-                    lp = 0.0
-
-                if record_ppo:
-                    f18_buf[t] = f18_cur
-                    x_ppo_buf[t] = x.astype(np.float32)
-                    cmd_ppo_buf[t] = cmd.astype(np.float32)
-                    act_u_buf[t] = u_act.astype(np.float32)
-                    logp_buf[t] = lp
 
                 a = u_act * act_scale_np
-                new_cmd = np.clip(cmd + a, -eps - BOX, -eps + BOX)
-                lead = new_cmd - x
-                nl = float(np.linalg.norm(lead))
-                if nl > u_cap_ep:
-                    lead *= u_cap_ep / nl
-                cmd_cand = x + lead
-                sol = local_dls_ik(robot, pose_from_state(cmd_cand / scale, H_star, R), robot.qpos())
-                if sol is None:
-                    ik_fails += 1
-                    sol = np.array(robot.qpos(), dtype=np.float32, copy=True)
-                    cmd_exec = x.copy()
-                else:
-                    cmd_exec = cmd_cand
-                robot._command(sol, 1)
-                x_prev = x
-                v_prev = hist_x[-1] - hist_x[-2]
-                x = relative_state(robot.hand_pose(), H_star, R) * scale
+                rec = ep.step(a)  # limit -> rules (measured F_t) -> cmd limits -> IK -> 5 ticks
+                cmd_exec = np.asarray(rec["cmd_exec"], dtype=np.float64)
+                x = np.asarray(ep.x, dtype=np.float64)
                 cmd = cmd_exec
+                n_steps = t + 1
 
                 x_traj[t + 1] = x.astype(np.float32)
                 xc_traj[t] = cmd_exec.astype(np.float32)
                 hist_x.append(x.copy())
                 hist_xc.append(cmd_exec.copy())
 
-                if record_ppo:
-                    if (x_prev[0] + L_mm) < -float(FREE_SPACE_GATE_MM):
-                        r_pred_np = np.zeros(6, dtype=np.float64)
-                    else:
-                        dx_step = x - x_prev
-                        u_cl = np.clip(cmd_exec - x_prev, -U_PHYS, U_PHYS)
-                        v_cl = np.clip(v_prev, -V_PHYS, V_PHYS)
-                        f_lin = u_cl @ A_lin_np.T + v_cl @ B_lin_np.T
-                        r_pred_np = dx_step - f_lin
-                    rew_buf[t] = float(
-                        reward(
-                            torch.tensor(x, dtype=torch.float32),
-                            torch.tensor(r_pred_np, dtype=torch.float32),
-                            torch.tensor(L_mm, dtype=torch.float32),
-                            rew_cfg,
-                        ).item()
-                    )
+                n_rule1 += int(bool(rec["rule1"]))
+                n_rule2 += int(bool(rec["rule2"]))
+                f_meas.append(float(rec["f_ax"]))
+                f_pred.append(float(rec["f_hat"]))
+                f_max = max(f_max, float(rec["fmax_ax"]), float(rec["fmax_lat"]))
+                if ep.done:
+                    break
 
-            if record_ppo:
-                xg_end = hist_x[-1] + eps
-                ug_end = hist_xc[-1] - hist_x[-1]
-                da_end = hist_xc[-1] - hist_xc[-2]
-                f18_buf[steps] = np.concatenate([xg_end, ug_end, da_end]).astype(np.float32)
-                x_ppo_buf[steps] = x.astype(np.float32)
-                cmd_ppo_buf[steps] = cmd.astype(np.float32)
-                out["ppo_trajs"].append({
-                    "f18": f18_buf,
-                    "x": x_ppo_buf,
-                    "cmd": cmd_ppo_buf,
-                    "act_u": act_u_buf,
-                    "logp": logp_buf,
-                    "rew": rew_buf,
-                    "eps": eps.astype(np.float32),
-                    "cond": cond_vec.copy(),
-                    "pin": np.float32(L_mm),
-                    "u_cap": np.float32(u_cap_ep),
-                })
-
-            d = diagnosis(_truth_rel(robot))
-            depth_end = float(d["depth_left_m"]) * 1000.0
-            lat_end = float(d["lateral_m"]) * 1000.0
-            ang_end = float(d["angle_deg"])
-            strict = (abs(depth_end) < 1.25) and (lat_end < 2.0) and (ang_end < 4.0)
+            tr = env.truth()
+            depth_end = float(tr["depth_left_mm"])
+            lat_end = float(tr["lateral_mm"])
+            ang_end = float(tr["angle_deg"])
+            strict_end = (abs(depth_end) < 1.25) and (lat_end < 2.0) and (ang_end < 4.0)
+            outcome = "success" if ep.success else ("fail_force" if ep.fail_force else "timeout")
+            fm, fp = np.asarray(f_meas), np.asarray(f_pred)
+            fsel = np.maximum(fm, fp) >= 1.0
             out["episodes"].append({
                 "ok": True,
-                "strict": bool(strict),
+                "strict": bool(ep.success),  # PiPER: round "strict" statistics = success
+                "outcome": outcome,
+                "strict_end": bool(strict_end),
                 "depth_end": round(depth_end, 3),
                 "lat_end": round(lat_end, 3),
                 "ang_end": round(ang_end, 3),
-                "ik_fails": int(ik_fails),
+                "steps": int(n_steps),
+                "rule1": int(n_rule1),
+                "rule2": int(n_rule2),
+                "f_max": round(float(f_max), 3),
+                "f_pairs_n": int(fsel.sum()),
+                "f_pairs_abs_diff_sum": float(np.abs(fm[fsel] - fp[fsel]).sum()),
+                "f_pairs_diff_sum": float((fp[fsel] - fm[fsel]).sum()),
+                "ik_fails": int(ep.ik_fails),
+                "k_ep": round(float(spec.k_ep_n_per_mm), 3),
                 "stochastic": bool(stochastic),
-                "fallback": bool(used_fallback),
+                "fallback": False,
             })
 
-            if not record_ppo and steps >= 4:
-                ws = workspace_mask_np(x_traj, np.full((steps + 1,), L_mm, dtype=np.float32), min_fr_mm=float(min_fr_mm))
-                for t0 in range(3, steps):
+            T_ep = int(n_steps)
+            if T_ep >= 4:
+                ws = workspace_mask_np(x_traj[: T_ep + 1], np.full((T_ep + 1,), L_mm, dtype=np.float32), min_fr_mm=float(min_fr_mm))
+                for t0 in range(3, T_ep):
                     if bool(ws[t0 - 3 : t0 + 2].all()):
                         out["hx"].append(x_traj[t0 - 3 : t0 + 1])
                         out["hxc"].append(xc_traj[t0 - 3 : t0])
                         out["cmd"].append(xc_traj[t0])
-                        out["cond"].append(cond_vec)
+                        out["cond"].append(np.zeros((0,), dtype=np.float32))
                         out["pin"].append(L_mm)
                         out["dx"].append(x_traj[t0 + 1] - x_traj[t0])
-            # Also record contact-free steps to validate & fit the linear free-space anchor online
-            # (needed for both WM modes and zero-offline modelfree_gru Round-0 anchor ID)
-            if steps >= 2:
-                for t0 in range(1, steps):
+            # Also record contact-free steps to validate & refit the linear free-space anchor (r_pred) online
+            if T_ep >= 2:
+                for t0 in range(1, T_ep):
                     fr_c = float(x_traj[t0, 0]) + L_mm
                     fr_n = float(x_traj[t0 + 1, 0]) + L_mm
                     if (
@@ -1031,11 +1009,11 @@ def collect_online_real_round(
     seed: int,
     rew_cfg: RewardCfg,
     record_ppo: bool,
-    min_fr_mm: float = -12.0,
+    min_fr_mm: float = -40.0,
     log_std_max: float = LOG_STD_MAX,
     grasp_stats_decay: float = 1.0,
 ) -> dict:
-    """Collect real ManiSkill episodes strictly on `train` 32 grasps honoring exact `eps_per_round` budget."""
+    """Collect PiPER sim episodes strictly on `train` 32 grasps honoring exact `eps_per_round` budget."""
     rng = np.random.default_rng((int(seed) * 10007 + int(round_idx) * 7919 + 13) & 0xFFFFFFFF)
     train_gids = frozenset(r["gid"] for r in train_list)
 
@@ -1064,6 +1042,8 @@ def collect_online_real_round(
         "w_c": rew_cfg.w_c,
         "gamma": rew_cfg.gamma,
         "lam": rew_cfg.lam,
+        "terminal_bonus": rew_cfg.terminal_bonus,
+        "retreat_penalty": rew_cfg.retreat_penalty,
     }
 
     jobs = []
@@ -1086,11 +1066,9 @@ def collect_online_real_round(
                 "stochastic": stoch,
             })
             ep_global += 1
-        # One fixed-grasp calibration-jitter draw per (grasp slot, round) job (robot.reset is per job)
-        grasp_v2 = sample_fixed_grasp(rng)
+        # PiPER: the grasp jitter is drawn per episode inside the worker (sample_episode_spec from the episode seed)
         jobs.append((
             r,
-            grasp_v2,
             ep_specs,
             policy_type,
             policy_sd_cpu,
@@ -1118,6 +1096,11 @@ def collect_online_real_round(
     total_strict = 0
     total_det_ok = 0
     total_det_strict = 0
+    outcomes = {"success": 0, "fail_force": 0, "timeout": 0}
+    tot_steps = tot_rule1 = tot_rule2 = tot_ik_fails = tot_strict_end = 0
+    tot_fpair_n = 0
+    tot_fpair_abs = tot_fpair_diff = 0.0
+    f_max_list: list[float] = []
 
     if float(grasp_stats_decay) < 1.0:
         for _st in grasp_stats.values():
@@ -1138,6 +1121,16 @@ def collect_online_real_round(
             total_ok += 1
             if ep.get("fallback"):
                 total_fallbacks += 1
+            outcomes[ep["outcome"]] += 1
+            tot_steps += int(ep["steps"])
+            tot_rule1 += int(ep["rule1"])
+            tot_rule2 += int(ep["rule2"])
+            tot_ik_fails += int(ep["ik_fails"])
+            tot_strict_end += int(bool(ep["strict_end"]))
+            tot_fpair_n += int(ep["f_pairs_n"])
+            tot_fpair_abs += float(ep["f_pairs_abs_diff_sum"])
+            tot_fpair_diff += float(ep["f_pairs_diff_sum"])
+            f_max_list.append(float(ep["f_max"]))
             by_port[port]["ok"] += 1
             grasp_stats[gid]["ok"] += 1
             if ep["strict"]:
@@ -1182,7 +1175,7 @@ def collect_online_real_round(
             np.concatenate(hx_all, axis=0),
             np.concatenate(hxc_all, axis=0),
             np.concatenate(cmd_all, axis=0),
-            np.concatenate(cond_all, axis=0),
+            np.zeros((sum(len(c) for c in cond_all), 0), dtype=np.float32),  # PiPER: zero-width cond
             np.concatenate(pin_all, axis=0),
             np.concatenate(dx_all, axis=0),
         )
@@ -1209,6 +1202,25 @@ def collect_online_real_round(
             p: round(float(v["strict"]) / float(v["ok"]), 4) if v["ok"] > 0 else None for p, v in by_port.items()
         },
         "errors": errors,
+        # PiPER episode outcomes / contact-rule telemetry ("strict" above = success)
+        "success_rate": round(float(outcomes["success"]) / float(total_ok), 4),
+        "fail_force_rate": round(float(outcomes["fail_force"]) / float(total_ok), 4),
+        "timeout_rate": round(float(outcomes["timeout"]) / float(total_ok), 4),
+        "strict_end_rate": round(float(tot_strict_end) / float(total_ok), 4),
+        "mean_steps": round(float(tot_steps) / float(total_ok), 2),
+        "rule1_rate": round(float(tot_rule1) / float(max(1, tot_steps)), 4),
+        "rule2_rate": round(float(tot_rule2) / float(max(1, tot_steps)), 4),
+        "ik_fails": int(tot_ik_fails),
+        "f_hat_vs_f": {
+            "n_pairs_ge1N": int(tot_fpair_n),
+            "mean_abs_diff_n": round(tot_fpair_abs / tot_fpair_n, 3) if tot_fpair_n > 0 else None,
+            "mean_bias_fhat_minus_f_n": round(tot_fpair_diff / tot_fpair_n, 3) if tot_fpair_n > 0 else None,
+        },
+        "f_max_n": {
+            "p50": round(float(np.percentile(f_max_list, 50)), 3),
+            "p90": round(float(np.percentile(f_max_list, 90)), 3),
+            "max": round(float(np.max(f_max_list)), 3),
+        },
     }
 
 
@@ -1231,7 +1243,6 @@ def build_modelfree_ppo_batch(
     logp = torch.tensor(np.stack([tr["logp"] for tr in ppo_trajs], axis=1), dtype=torch.float32, device=device)
     rew = torch.tensor(np.stack([tr["rew"] for tr in ppo_trajs], axis=1), dtype=torch.float32, device=device)
     eps = torch.tensor(np.stack([tr["eps"] for tr in ppo_trajs], axis=0), dtype=torch.float32, device=device)
-    cond = torch.tensor(np.stack([tr["cond"] for tr in ppo_trajs], axis=0), dtype=torch.float32, device=device)
     pin = torch.tensor(np.array([tr["pin"] for tr in ppo_trajs], dtype=np.float32), dtype=torch.float32, device=device)
     u_cap = torch.tensor(np.array([tr["u_cap"] for tr in ppo_trajs], dtype=np.float32), dtype=torch.float32, device=device)
 
@@ -1239,7 +1250,7 @@ def build_modelfree_ppo_batch(
     x23_all = torch.cat([f18_all, cov_all], dim=-1)
     mi_zero = torch.zeros((B,), dtype=torch.float32, device=device)
     priv_all = torch.stack(
-        [pack_priv_32(x_all[t], eps, cmd_all[t], pin, cond, u_cap, mi_zero) for t in range(H + 1)],
+        [pack_priv(x_all[t], eps, cmd_all[t], pin, u_cap, mi_zero) for t in range(H + 1)],
         dim=0,
     )
 
@@ -1330,9 +1341,9 @@ def train_wm_steps(
 def main() -> None:
     ap = argparse.ArgumentParser(description="Clean Online Dyna Co-Training & Controlled Ablation Suite")
     ap.add_argument("--mode", choices=MODES, required=True)
-    ap.add_argument("--states", default="data_v2/v2_train_states.npz")
-    ap.add_argument("--split", default="data/split.json")
-    ap.add_argument("--grasps-dir", default="data/wm_v1_src")
+    ap.add_argument("--states", default="data/piper_train_states.npz")
+    ap.add_argument("--split", default="data_meta/split.json")
+    ap.add_argument("--grasps-dir", default="", help="Unused in the PiPER port (grasps come from piper_grasps.load_split_grasps)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--rounds", type=int, default=10)
@@ -1350,8 +1361,12 @@ def main() -> None:
     ap.add_argument(
         "--no-free-gate",
         action="store_true",
-        help="Ablation: disable linear free-space kinematic gate and train neural WM across all free-space rows (fr >= -40 mm)",
+        help="No-op in the PiPER port: the free-space gate is always off (Handoff 1.4); kept for CLI compatibility",
     )
+    ap.add_argument("--terminal-bonus", choices=("remaining", "none"), default="remaining",
+                    help="Handoff 2.1: on the success step add bonus x (remaining steps to the horizon)")
+    ap.add_argument("--retreat-penalty", type=float, default=0.0,
+                    help="Handoff 2.2: reward penalty per step in which rule 2 (forced retreat) overrides the action")
     ap.add_argument("--init-wm", default="", help="Optional WM bundle .pt (e.g. wm_r0.pt or converged wm_r18.pt for frozen-WM transfer)")
     ap.add_argument(
         "--init-policy",
@@ -1389,6 +1404,10 @@ def main() -> None:
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
 
+    if args.mode not in PIPER_MODES:
+        raise NotImplementedError(f"--mode {args.mode!r} is not ported to PiPER (supported: {', '.join(PIPER_MODES)})")
+    if not (math.isfinite(float(args.retreat_penalty)) and float(args.retreat_penalty) >= 0.0):
+        raise ValueError(f"--retreat-penalty must be finite >= 0, got {args.retreat_penalty}")
     if not torch.cuda.is_available():
         raise RuntimeError("train_cam_dyna.py requires CUDA GPU")
     if args.rounds < 1 or args.horizon < 16 or args.online_eps_per_round < 1:
@@ -1434,15 +1453,17 @@ def main() -> None:
     out_dir = _resolve(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     split_path = _resolve(args.split)
-    grasps_dir = _resolve(args.grasps_dir)
 
     split_gids = load_locked_split(split_path)
-    _meta_by_gid, train_list = load_grasp_metadata(split_path, grasps_dir)
-    use_free_space_gate = not bool(args.no_free_gate)
-    min_fr_mm = -12.0 if use_free_space_gate else -40.0
+    train_list = load_split_grasps(split_path)["train"]
+    if len(train_list) != 32 or {r["gid"] for r in train_list} != split_gids["train"]:
+        raise RuntimeError(f"Expected exact 32 train grasps, got {len(train_list)}")
+    # PiPER: no free-space linear law (Handoff 1.4); the neural WM trains on all rows with fr >= -40 mm
+    use_free_space_gate = False
+    min_fr_mm = -40.0
 
     eps_sampler = DiskErrorSampler(device=device)
-    rew_cfg = RewardCfg()
+    rew_cfg = RewardCfg(terminal_bonus=str(args.terminal_bonus), retreat_penalty=float(args.retreat_penalty))
 
     if zero_offline:
         A_lin = np.zeros((6, 6), dtype=np.float32)
@@ -1454,10 +1475,10 @@ def main() -> None:
     else:
         states_path = _resolve(args.states)
         with np.load(states_path, allow_pickle=False) as raw_z:
-            if "protocol" not in raw_z or str(raw_z["protocol"].item()) != "dreamin_v2_cadfree":
+            if "protocol" not in raw_z or str(raw_z["protocol"].item()) != TRAIN_PROTOCOL:
                 raise ValueError(
-                    f"V1 DATA GUARD: {states_path} is not a native DreamIn v2 dataset "
-                    "(missing protocol='dreamin_v2_cadfree'; collect via scripts/v2_collect_offline_wm.py)"
+                    f"DATA GUARD: {states_path} is not a PiPER DreamIn dataset "
+                    f"(missing protocol={TRAIN_PROTOCOL!r}; collect via scripts/piper_collect_offline.py)"
                 )
             if "rot_lever_mm" not in raw_z or not math.isclose(
                 float(raw_z["rot_lever_mm"].item()), float(ROT_LEVER_MM), rel_tol=0.0, abs_tol=1e-4
@@ -1465,12 +1486,12 @@ def main() -> None:
                 raise ValueError(
                     f"ROTATION LEVER GUARD: {states_path} rot_lever_mm != {ROT_LEVER_MM}"
                 )
-            if "cond" not in raw_z:
-                raise ValueError(f"{states_path} missing native per-row fixed-grasp 'cond' array")
+            if "cond" in raw_z:
+                raise ValueError(f"{states_path} has a 'cond' array; the PiPER WM has no port/grasp condition")
             z = {k: raw_z[k] for k in ("x", "xc", "dx", "traj", "t", "grasp", "port", "pin_mm")}
-            cond = np.asarray(raw_z["cond"], dtype=np.float32)
-        if cond.ndim != 2 or cond.shape != (len(z["x"]), 6) or not bool(np.all(np.isfinite(cond))):
-            raise ValueError(f"Invalid native 'cond' array shape={cond.shape} in {states_path}")
+        z["grasp"] = np.asarray(z["grasp"], dtype=np.int64)
+        z["pin_mm"] = np.asarray(z["pin_mm"], dtype=np.float32)
+        cond = np.zeros((len(z["x"]), 0), dtype=np.float32)  # PiPER: zero-width WM condition slot
         is_test = ~np.isin(z["grasp"], list(split_gids["train"]))
         assert_test_split_integrity(z, is_test, split_gids=split_gids)
         val_mask = make_train_val_mask(z["traj"], is_test, val_frac=0.10, seed=20261208)
@@ -1480,7 +1501,13 @@ def main() -> None:
             m = (~is_test) & (z["grasp"] == r["gid"])
             if not bool(m.any()):
                 raise RuntimeError(f"Train grasp {r['grasp']} (gid={r['gid']}) missing from {states_path}")
-            pin_by_gid[r["gid"]] = float(np.median(z["pin_mm"][m]))
+            pin_by_gid[r["gid"]] = 1000.0 * float(port_spec(r["port"]).pin_length_m)
+            dev_pin = float(np.max(np.abs(z["pin_mm"][m] - pin_by_gid[r["gid"]])))
+            if dev_pin > 1e-3:
+                raise RuntimeError(
+                    f"Offline pin_mm of grasp {r['grasp']} disagrees with port {r['port']} pin "
+                    f"{pin_by_gid[r['gid']]:.3f} mm (max |diff| {dev_pin:.4f} mm)"
+                )
 
         ws = workspace_mask_np(z["x"], z["pin_mm"], min_fr_mm=min_fr_mm)
         fit_mask = (~is_test) & (~val_mask) & ws
@@ -1521,7 +1548,7 @@ def main() -> None:
         else:
             val_free_rmse = None
         anchor_fit_info = {
-            "source": "native_v2_offline_train",
+            "source": "piper_offline_train",
             "n_free_fit_rows": int(_free_fit.sum()),
             "n_free_val_rows": int(_free_val.sum()),
             "fit_free_resid_rmse_mm": [round(float(v), 4) for v in np.sqrt(((dx_fs[_free_fit] - _fl_fit) ** 2).mean(axis=0))],
@@ -1530,7 +1557,7 @@ def main() -> None:
             "A_diag": [round(float(v), 4) for v in np.diag(A_lin)],
             "B_diag": [round(float(v), 4) for v in np.diag(B_lin)],
         }
-        print(f"[ANCHOR] v2 native free-space anchor fit: {anchor_fit_info}", flush=True)
+        print(f"[ANCHOR] free-space anchor fit (r_pred only, no gate): {anchor_fit_info}", flush=True)
         # Permanent deterministically-shuffled 6-DoF offline anchor core (never evicted by online straight-push FIFO!)
         _core_cap = 6_000
         _idx_all = np.flatnonzero(_free_fit)
@@ -1569,10 +1596,10 @@ def main() -> None:
     val_tensors = None
 
     if not is_modelfree:
-        base_bank = TransitionBank(cap=len(hx_f), cond_dim=6, device=device)
+        base_bank = TransitionBank(cap=len(hx_f), cond_dim=0, device=device)
         base_bank.push_np(hx_f, hxc_f, cmd_f, cd_f, pn_f, dx_f, round_id=0, build_quads=True, build_face_strata=False)
         if not freeze_wm:
-            online_bank = TransitionBank(cap=220_000, cond_dim=6, device=device)
+            online_bank = TransitionBank(cap=220_000, cond_dim=0, device=device)
         val_tensors = (
             torch.as_tensor(hx_v, dtype=torch.float32, device=device),
             torch.as_tensor(hxc_v, dtype=torch.float32, device=device),
@@ -1638,8 +1665,8 @@ def main() -> None:
     if args.resume and state_path.is_file():
         # Load on CPU so Adam's CPU `step` tensors remain on CPU and online_bank VRAM is not doubled
         ck = torch.load(state_path, map_location="cpu", weights_only=True)
-        if ck.get("protocol") != "dreamin_v2_cadfree":
-            raise ValueError(f"Resume protocol mismatch: checkpoint={ck.get('protocol')!r} != 'dreamin_v2_cadfree'")
+        if ck.get("protocol") != TRAIN_PROTOCOL:
+            raise ValueError(f"Resume protocol mismatch: checkpoint={ck.get('protocol')!r} != {TRAIN_PROTOCOL!r}")
         if ck.get("mode") != args.mode:
             raise ValueError(f"Resume mode mismatch: checkpoint={ck.get('mode')!r} vs args={args.mode!r}")
         if int(ck.get("seed", -1)) != int(args.seed):
@@ -1832,8 +1859,9 @@ def main() -> None:
                     explore_random=(not loaded_init_policy),
                     log_std_max=log_std_max,
                 )
-                obs_flat = exp_batch["obs"].reshape(-1, exp_batch["obs"].shape[-1])
-                priv_flat = exp_batch["priv"].reshape(-1, PRIV_DIM)
+                _alive_m = exp_batch["alive"].reshape(-1) > 0.5  # PiPER: stats over real (pre-termination) steps only
+                obs_flat = exp_batch["obs"].reshape(-1, exp_batch["obs"].shape[-1])[_alive_m]
+                priv_flat = exp_batch["priv"].reshape(-1, PRIV_DIM)[_alive_m]
                 if not loaded_init_policy:
                     if policy_type == "gru":
                         policy.set_stats(obs_flat)
@@ -1860,21 +1888,21 @@ def main() -> None:
             stats_initialized = True
 
         cfg_meta = vars(args).copy()
-        cfg_meta["protocol"] = "dreamin_v2_cadfree"
+        cfg_meta["protocol"] = TRAIN_PROTOCOL
         cfg_meta["eps_sampler"] = eps_sampler.describe()
         cfg_meta["act_scale_mm"] = [float(v) for v in ACT_SCALE]
         cfg_meta["box_mm"] = [float(v) for v in BOX]
         cfg_meta["rot_lever_mm"] = float(ROT_LEVER_MM)
-        cfg_meta["xg0_axial_mm"] = float(XG0_AXIAL_MM)
+        cfg_meta["xg0_box_mm"] = {"axial": [float(v) for v in XG0_AX_RANGE_MM], "lat_half": float(XG0_LAT_HALF_MM)}
+        cfg_meta["k_ep_range_n_per_mm"] = [float(v) for v in K_EP_RANGE]
+        cfg_meta["terminal_bonus"] = str(rew_cfg.terminal_bonus)
+        cfg_meta["retreat_penalty"] = float(rew_cfg.retreat_penalty)
+        cfg_meta["f_stop_n"] = float(F_STOP_N)
+        cfg_meta["strict_hold_steps"] = int(STRICT_HOLD_STEPS)
         cfg_meta["use_free_space_gate"] = bool(use_free_space_gate)
         cfg_meta["min_fr_mm"] = float(min_fr_mm)
         cfg_meta["free_space_gate_mm"] = float(FREE_SPACE_GATE_MM)
-        cfg_meta["fixed_grasp"] = {
-            "pitch_deg": FIXED_GRASP_PITCH_DEG,
-            "pos_m": FIXED_GRASP_POS_M,
-            "pitch_jitter_deg": GRASP_PITCH_JITTER_DEG,
-            "pos_jitter_m": GRASP_POS_JITTER_M,
-        }
+        cfg_meta["grasp"] = "piper_sim.insertion.sample_episode_spec (nominal PiPER grasp + per-episode jitter)"
         cfg_meta["anchor_fit"] = anchor_fit_info
         if is_cat and wm is not None:
             cfg_meta["symlog_bins_max_abs"] = [round(float(v), 4) for v in wm.bins[:, -1].detach().cpu().numpy()]
@@ -2049,6 +2077,12 @@ def main() -> None:
                     up_info["img_clean15"] = round(float(ib["clean_strict_15"].item()), 4)
                     up_info["img_ghost15"] = round(float(ib["ghost_15"].item()), 4)
                     up_info["img_ret"] = round(float(ib["mean_ret"].item()), 2)
+                    up_info["img_fail_force"] = round(float(ib["fail_force_rate"].item()), 4)
+                    up_info["img_timeout"] = round(float(ib["timeout_rate"].item()), 4)
+                    up_info["img_strict_end"] = round(float(ib["strict_end_rate"].item()), 4)
+                    up_info["img_rule1"] = round(float(ib["rule1_rate"].item()), 4)
+                    up_info["img_rule2"] = round(float(ib["rule2_rate"].item()), 4)
+                    up_info["img_ep_len"] = round(float(ib["ep_len"].item()), 1)
                     ppo_logs.append(up_info)
 
                 img_summary = {
@@ -2056,6 +2090,12 @@ def main() -> None:
                     "img_clean15_last": ppo_logs[-1]["img_clean15"],
                     "img_ghost15_last": ppo_logs[-1]["img_ghost15"],
                     "img_ret_last": ppo_logs[-1]["img_ret"],
+                    "img_fail_force_last": ppo_logs[-1]["img_fail_force"],
+                    "img_timeout_last": ppo_logs[-1]["img_timeout"],
+                    "img_strict_end_last": ppo_logs[-1]["img_strict_end"],
+                    "img_rule1_last": ppo_logs[-1]["img_rule1"],
+                    "img_rule2_last": ppo_logs[-1]["img_rule2"],
+                    "img_ep_len_last": ppo_logs[-1]["img_ep_len"],
                 }
 
                 online_free_rmse = None
@@ -2177,7 +2217,7 @@ def main() -> None:
 
             # Save deployment-only blind policy checkpoint (ZERO critic weights!)
             deploy_ck = {
-                "protocol": "dreamin_v2_cadfree",
+                "protocol": TRAIN_PROTOCOL,
                 "policy": {k: v.detach().cpu().clone() for k, v in policy.state_dict().items()},
                 "policy_type": policy_type,
                 "gru_hidden": int(args.gru_hidden) if policy_type == "gru" else 0,
@@ -2208,6 +2248,10 @@ def main() -> None:
                     "strict_rate": real_res["strict_rate"],
                     "det_strict_rate": real_res["det_strict_rate"],
                     "by_port": real_res["by_port"],
+                    **{k: real_res.get(k) for k in (
+                        "success_rate", "fail_force_rate", "timeout_rate", "strict_end_rate", "mean_steps",
+                        "rule1_rate", "rule2_rate", "ik_fails", "f_hat_vs_f", "f_max_n",
+                    )},
                     "n_errors": len(real_res["errors"]),
                     "errors": real_res["errors"][:10],
                 },
@@ -2223,7 +2267,7 @@ def main() -> None:
             _append_jsonl(rec_log, metrics_path)
 
             full_state = {
-                "protocol": "dreamin_v2_cadfree",
+                "protocol": TRAIN_PROTOCOL,
                 "mode": args.mode,
                 "seed": int(args.seed),
                 "min_p": float(args.min_p),
@@ -2254,7 +2298,10 @@ def main() -> None:
                 f"[R{r_idx:02d}/{args.rounds - 1:02d}] mode={args.mode} s={args.seed} "
                 f"real_st={real_res['strict_rate']} det_st={real_res['det_strict_rate']} "
                 f"ok={real_res['ok']}/{real_res['attempted']} err={len(real_res['errors'])} "
-                f"img_st={img_summary.get('img_strict_last')} ghost15={img_summary.get('img_ghost15_last')} "
+                f"img_st={img_summary.get('img_strict_last')} img_ff={img_summary.get('img_fail_force_last')} "
+                f"img_r2={img_summary.get('img_rule2_last')} img_len={img_summary.get('img_ep_len_last')} "
+                f"real_ff={real_res.get('fail_force_rate')} real_r2={real_res.get('rule2_rate')} "
+                f"ghost15={img_summary.get('img_ghost15_last')} "
                 f"wm_nll={wm_val_nll} std={ppo_logs[-1]['std_mean']} kl={ppo_logs[-1]['kl']} ks={int(ppo_logs[-1]['kl_stop'])} ({time.time() - t_rd:.1f}s)",
                 flush=True,
             )

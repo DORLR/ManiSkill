@@ -14,7 +14,10 @@ rule state (z_touch, retreating):
 The action is the cmd increment (as in v2: cmd_t+1 = limits(cmd_t + a_t)). The axial coordinate may be x (sim,
 imagination) or x_g (real robot): only differences of it are used, and eps is constant within an episode.
 
-Imagination force (rule 4): F_hat_t = k_ep * (cmd_t,ax - x_t,ax) * 1[d_t >= 0], d_t = x_t,ax + pin (face_rel).
+Imagination force (Handoff Section 7, replaces rule 4 of 1.3; Qingxin 2026-12-15):
+  F_hat_t = k_ep * max(0, c_t,ax - z_face) * 1[not entered],  z_face = -pin (H* frame), i.e. k_ep * max(0, c_ax + L).
+  c_t,ax = the current (executed) axial command; "entered" = the rule state BEFORE this step's update
+  (z_touch set and x_t,ax - z_touch >= 2 mm). A formula outside all networks.
 """
 from __future__ import annotations
 
@@ -72,8 +75,13 @@ def apply_rules_np(a: np.ndarray, f_ax: float, x_ax: float, st: RuleStateNP) -> 
     return a, {"touch_set": touch_set, "entered": bool(entered), "rule1": rule1, "rule2": bool(st.retreating)}
 
 
-def f_hat_np(x: np.ndarray, cmd: np.ndarray, pin_mm: float, k_n_per_mm: float) -> float:
-    return float(k_n_per_mm * (cmd[0] - x[0]) * (1.0 if x[0] + pin_mm >= 0.0 else 0.0))
+def entered_np(x_ax: float, st: RuleStateNP) -> bool:
+    return (not np.isnan(st.z_touch)) and (x_ax - st.z_touch >= ENTER_MM)
+
+
+def f_hat_np(x: np.ndarray, cmd: np.ndarray, pin_mm: float, k_n_per_mm: float, entered: bool) -> float:
+    """Section 7: k_ep * max(0, c_ax + L) * 1[not entered]."""
+    return 0.0 if entered else float(k_n_per_mm * max(0.0, float(cmd[0]) + float(pin_mm)))
 
 
 def apply_cmd_limits_np(cmd, a, x, eps, box, u_cap):
@@ -120,5 +128,12 @@ def apply_rules_t(a: torch.Tensor, f_ax: torch.Tensor, x_ax: torch.Tensor, st: d
     return a_exec, {"touch_set": touch_set, "entered": entered, "rule1": rule1, "rule2": retreating}
 
 
-def f_hat_t(x: torch.Tensor, cmd: torch.Tensor, pin_mm: torch.Tensor, k_n_per_mm: torch.Tensor) -> torch.Tensor:
-    return k_n_per_mm * (cmd[:, 0] - x[:, 0]) * ((x[:, 0] + pin_mm) >= 0.0).to(x.dtype)
+def entered_t(x_ax: torch.Tensor, st: dict) -> torch.Tensor:
+    z = st["z_touch"]
+    return (~torch.isnan(z)) & (x_ax - torch.nan_to_num(z, nan=0.0) >= ENTER_MM)
+
+
+def f_hat_t(x: torch.Tensor, cmd: torch.Tensor, pin_mm: torch.Tensor, k_n_per_mm: torch.Tensor,
+            entered: torch.Tensor) -> torch.Tensor:
+    """Section 7: k_ep * max(0, c_ax + L) * 1[not entered]. `x` unused (kept for call symmetry)."""
+    return k_n_per_mm * (cmd[:, 0] + pin_mm).clamp(min=0.0) * (~entered).to(cmd.dtype)

@@ -208,3 +208,21 @@ Status file: `STATUS_dreamin_piper.md` in the working directory, updated at each
    change beyond this file).
 3. You merge, resolve conflicts, run the unit checks, then the multi-agent review (independent reviewers + referee,
    Section 4 step 4) on the merged code; fix → re-review until clean; then smoke; then Section 5.
+
+## 7. Force inside imagination: new formula + acceptance check (Qingxin, 2026-12-15 ~00:40 Toronto) — replaces rule 4 of Section 1.3
+
+Reason: the validation gate showed the visible lead u = cmd − reading barely tracks force on the PiPER (R² 0.11 real,
+0.14 sim), so F̂ = k·u_ax·1[d ≥ 0] under-predicts. Force tracks the travel of the command past the touch point
+(R² 0.84 real, 0.86 sim).
+
+1. In imagination: **F̂_t = k_ep · max(0, c_t,ax − z_face) · 1[not entered]**, where c_t,ax is the axial command
+   (same frame as x), z_face is the axial command/pose value at which the pin tips reach the faceplate (x_ax = −L,
+   i.e. c_ax − z_face = c_ax + L in the H* frame), k_ep the episode stiffness, "entered" as in Section 1.3. Still a
+   formula outside all networks; force is still not an input or output of the WM, policy or critic.
+2. Acceptance check in the smoke run (sim rollouts, same steps): decide each rule from the true sim force and from F̂.
+   For rule 2 (retreat) and rule 1 (no-slide) separately: recall = share of true-force firing steps where F̂ also fires,
+   precision = share of F̂ firing steps where the true force also fires. Pass if both ≥ 0.8 for both rules. Report the
+   four numbers in STATUS. Expected bias: F̂ fires ~1–2 steps earlier than the true force (delay); count a fire within
+   ±2 steps as matched and report the exact-step numbers too.
+3. If it fails: stop before the full launch and ask Qingxin. The fallback (needs her yes) is a force output head on the
+   WM trained on the logged sim force.

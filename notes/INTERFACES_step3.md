@@ -45,3 +45,12 @@ stats, timing.
   only if needed. Never touch processes you did not start. Write only under R (storage3). Do not git commit.
 - No change to the model, reward, rules or success criterion beyond HANDOFF_dreamin_piper.md. If something seems
   to need one, stop and report it instead.
+
+## CHANGE 2026-12-15 ~00:45 (Handoff Section 7, Qingxin): imagination force formula
+`F_hat_t = k_ep * max(0, c_t,ax + L) * 1[not entered]` (c = current executed axial command, L = pin_mm, entered =
+rule state BEFORE this step's update). New signatures: `f_hat_t(x, cmd, pin, k, entered)`, `f_hat_np(x, cmd, pin, k,
+entered)`; helpers `entered_t(x_ax, st)` / `entered_np(x_ax, st)`. PiperEpisode logs `f_hat` with the new formula.
+Acceptance check (smoke, sim rollouts): per rule (rule 2: F>=3 & not entered; rule 1: F>=1 & not entered), decide
+from the sim force and from F_hat on the same steps: recall (true fires also fired by F_hat) and precision (F_hat fires
+also fired by true); pass if both >= 0.8 for both rules; count a fire within +-2 steps as matched and also report
+exact-step numbers.

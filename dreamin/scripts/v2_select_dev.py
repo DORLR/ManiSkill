@@ -61,8 +61,8 @@ def main() -> None:
     args = ap.parse_args()
 
     d = json.loads(Path(args.dev_json).read_text(encoding="utf-8"))
-    if d.get("protocol") != "dreamin_v2_cadfree":
-        raise ValueError("not a v2 eval json")
+    if d.get("protocol") not in ("dreamin_v2_cadfree", "dreamin_piper_v1"):   # PiPER: scripts/piper_eval.py
+        raise ValueError("not a v2 / PiPER eval json")
     if d.get("complete") is not True:
         raise ValueError("INCOMPLETE GUARD: dev eval JSON missing complete=True")
     if int(d.get("limit", 0)) != 0:

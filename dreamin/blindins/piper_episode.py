@@ -20,6 +20,7 @@ from blindins.contact_rules import (
     RuleStateNP,
     apply_cmd_limits_np,
     apply_rules_np,
+    entered_np,
     f_hat_np,
     limit_action_np,
 )
@@ -52,7 +53,7 @@ class PiperEpisode:
         if self.done:
             raise RuntimeError("step() after done")
         x, cmd = self.x, self.cmd
-        f_hat = f_hat_np(x, cmd, self.pin_mm, self.k_ep)
+        f_hat = f_hat_np(x, cmd, self.pin_mm, self.k_ep, entered_np(float(x[0]), self.rules))   # logged only (Section 7 check)
         a_lim = limit_action_np(a)
         a_exec, flags = apply_rules_np(a_lim, self.f_ax, float(x[0]), self.rules)
         cmd_cand = apply_cmd_limits_np(cmd, a_exec, x, self.eps, BOX.astype(np.float64), self.u_cap)
