@@ -62,3 +62,7 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
 - 2026-12-15 ~02:40 HANDOFF Section 8 read: no more questions on tuning-level choices (logged in
   notes/DECISIONS_auto.md); finish review loop, write notes/CHANGES_after_review.md, print CHANGE REPORT READY,
   then smoke + launch. Review round 1 running (4 reviewers: spec, v2 fidelity, physics, parity/leaks).
+- 2026-12-15 ~03:10 Review round 1 done (spec 0B/0M/5m; v2-fidelity 0B/1M/4m; physics 0B/1M/9m; parity 0B/3M/5m).
+  Majors: critic still sees pin (fr - x0); force-stop ends with value 0 and no penalty (incentive to trip it);
+  terminal bonus "remaining" is time-dependent while critic has no time input; strict-held success stop uses true pose
+  (no real-robot counterpart); sim lag along the 45-deg axis 15-55 ms slower than real. Referee running.
