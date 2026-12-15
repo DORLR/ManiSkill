@@ -108,3 +108,7 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   / 0.43 (Cat) = offline-WM over-prediction on face-pushing-with-R1 states (fixed after one online round: 0.92/0.90);
   Cat round 1 R2 recall 0.75 (noise ceiling 0.88). Sim force stops 1-2 % of online episodes, ALL lateral; imagination
   has no lateral force. Asked Qingxin.
+- 2026-12-15 Toronto: Qingxin answered the 9.5 smoke questions with HANDOFF Section 10 (no hand-written rules; reward
+  -0.02*|F|; WM force target |F|; only the cell's 14.7 N stop). Both pending questions void. Core done by integrator
+  (action_limits.py replaces contact_rules.py; PiperEpisode without rules; sim |F|). Two sub-agents: (a) collector /
+  eval / force_metrics / tests, (b) trainer / WM / core. Next: integrate, multi-agent review, smoke (10.5), launch.
