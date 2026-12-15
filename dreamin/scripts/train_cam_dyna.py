@@ -1760,7 +1760,7 @@ def main() -> None:
                 "online_free_resid_rmse_mm": online_free_rmse,
                 "online_dx_clamp_frac": online_dx_clamp_frac,
                 "online_bank_size": int(online_bank.size) if online_bank is not None else 0,
-                "gate0_actor": gate0_pol["policies"]["actor"],
+                "gate0_actor_noforce": gate0_pol["policies"]["actor"],   # diagnostic: v2 reward only, no force cost or stop
                 "gate0_scrub_ghost15": gate0_pol["face_scrub_2mm"]["ghost_15_rate"],
             }
             # Log metrics BEFORE committing train_state.pt so a crash can never skip a metrics row

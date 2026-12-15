@@ -34,7 +34,7 @@ class PiperEpisode:
         self.u_cap = float(spec.u_cap)
         self.pin_mm = float(env.pin_mm)
         self.k_ep = float(spec.k_ep_n_per_mm)
-        self.bota_sigma = float(spec.params.bota_sigma)   # per-episode Bota noise (imagination adds the same law)
+        self.bota_sigma = float(spec.params.bota_sigma)   # per-episode Bota noise on the readings (force-stop test)
         self.t = 0
         self.done = False
         self.success = False

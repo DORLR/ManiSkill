@@ -33,6 +33,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from blindins.action_limits import limit_action_t
+
 from blindins.core import (
     BOX,
     FREE_SPACE_GATE_MM,
@@ -1536,6 +1538,7 @@ def _run_gate0_impl(
             for _ in range(roll_horizon):
                 x_cur = hx[:, -1]
                 a, _ = pi.act(x_cur + eps, noise=False)  # policy observation x_g = x + eps (HANDOFF 9.7)
+                a = limit_action_t(a)                    # 0.9 mm translation limit as imagination / sim (Section 10)
                 cmd = apply_cmd_limits(cmd, a, x_cur, eps, box)
                 xn, rp = ens.step(hx[:, -4:], hxc_full[:, -3:], cmd, cd, pn, min_p=min_p)
                 ret = ret + reward(xn, rp, pn, rew_cfg)

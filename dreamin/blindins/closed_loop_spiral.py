@@ -1,7 +1,7 @@
 """Scripted blind baseline on the policy observation x_g = x + eps (HANDOFF 9.7).
 
 Same interface as `blindins.gru_policy.BlindGRUPolicy`: `reset(B)`, `act(xg (B, 6), noise) -> (a (B, 6), None)`,
-`act_scale`. No access to the true pose, eps, the port, or the force sensor (the rules act in the environment).
+`act_scale`. No access to the true pose, eps, the port, or the force sensor (no contact rules, HANDOFF Section 10).
 """
 from __future__ import annotations
 
