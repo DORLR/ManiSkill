@@ -1,0 +1,175 @@
+# HANDOFF: DreamIn v2 on the AgileX PiPER (sim-to-real version)
+
+Written 2026-12-14 (Toronto) by the laptop session after a long design discussion with Qingxin.
+Every decision below was made by Qingxin unless it is marked **PENDING**. Do not change any of them.
+Anything that would change the model, its inputs/outputs, the reward, the rules, or the success
+criterion beyond this document must be asked first (AskUserQuestion), not announced.
+
+Working directory: `/mnt/storage3/qingxin/dreamin_piper` (storage2 is 100 % full; use storage3 only).
+Inputs already copied to `inputs/`:
+
+| Path | What |
+|---|---|
+| `inputs/maniskill_branches.bundle` | DORLR/ManiSkill branches `automate-autodl` @ ab26708 (contains `mani_skill/envs/tasks/tabletop/wminsertion_v2` and `world_model/`; this is what the AutoDL container used as `third_party/ManiSkill`), `dreamin-v2-baselines` @ 180f0cb (DreamIn v2 code = `blindins/`, `scripts/`, baselines, docs, ext patches), `dreamin-v2` @ ef46421 (older package layout, reference only). Clone with `git clone inputs/maniskill_branches.bundle -b <branch>` after `git init`; rs2 has no GitHub access. |
+| `inputs/ramy_rs5_snapshot_2026-12-14/` | Read-only copy of Ramy's BRAID PiPER cell from rs5: `stacks/piper/**` (URDF/xacro, meshes, `piper_cell*.yaml`, calibration), `braid/**` (PiPER arm driver, Bota driver, force stop, skills), `braid_records/{contact_stiffness,table_force_check,free_motion_bota}_20261213/session_*/trace.jsonl`, `to_rs4.md`, `piper_lead_brief.txt`, `AGENTS.md`. |
+| `inputs/my_analysis_scripts/` | Laptop analysis of Ramy's records (`realside/`, `rev_data/` = independent re-fit, `rev_plan/`, `simside/` = Franka sim force analysis). Use them to re-derive the numbers below. |
+| `inputs/docs/` | DreamIn v2 paper draft (HTML) and the OLD sim2real draft (superseded by this file). |
+| `/mnt/storage3/qingxin/dreamin_v2_container_backup_2026-12-13/` | Full AutoDL container backup: `blind_insertion_v2/` (data_v2, results, T_hp_nominal.json, data/cam_eps_bank.npz, runs). Read only; copy what you need. |
+
+## 0. Hard rules (unchanged from the baseline handoff, plus new ones)
+
+1. rs2 is Ramy's account. Never kill, pause, renice or modify any process you did not start. Never touch
+   `~/.bashrc`, `~/.ssh`, `~/.npmrc`, `~/.claude`, other conda envs, `/mnt/storage2/qingxin/code/ManiSkill`
+   (another project's checkout, 195 dirty files) or env `paf`.
+2. **rs5 is strictly read-only** ("禁止动，只准查看"): if you ever need more from rs5, only read; never run,
+   edit, start or stop anything there. Ramy's agents drive the real arm.
+3. GPU: **GPU 0 only** (`CUDA_VISIBLE_DEVICES=0`). GPU 0 holds Ramy's `VLLM::EngineCore` (~14.4 GB) — never
+   disturb it; keep our GPU 0 memory ≤ 60 GB. GPU 1 runs our AutoMate `wm320_v2` training (pid 3909961): do
+   not touch it.
+4. RAM: all our processes together inside a hard limit (`systemd-run --user --scope -p MemoryMax=48G -p
+   MemorySwapMax=0 ...`). CPU ≤ 16 threads at `nice 19`. Start processes one at a time, ~1 min apart, check
+   `free -g` and `nvidia-smi` first. Ask before raising any cap.
+5. Disk: `/mnt/storage3` had 93 GB free on 2026-12-14. `df -h` before anything that writes > 5 GB.
+6. Long jobs in tmux sessions named `qingxin-*`; check liveness by pid, never `pgrep -f`.
+7. Code in a local git repo under the working directory; commit often, author `qingxin <dorl.robotics.2@gmail.com>`,
+   **no Co-Authored-By / AI trailers**. No push (the laptop pushes via bundles when asked).
+8. Docs and status files in English; messages to Qingxin in plain Chinese, conclusion first, every term
+   explained, formulas in plain text, times in Toronto time.
+9. Use mature libraries and the existing DreamIn code; hand-write only what is genuinely new.
+10. Never shrink agreed work (episode counts, pool size, rounds, seeds, eval sets). If something does not fit,
+    show numbers and ask.
+11. Order of work (standing rule): write → multi-agent code review → fix → re-review until reviewers have no
+    remaining issue → smoke → report to Qingxin → **stop**. No long run, no full collection, no training
+    launch without Qingxin's explicit go.
+
+## 1. What changes versus DreamIn v2 (Franka) — all decided
+
+### 1.1 Robot: PiPER, strictly per piper_sdk and Ramy's cell
+
+| Item | Value | Source |
+|---|---|---|
+| Model | PiPER arm + gripper + Bota MimX between flange and gripper | `stacks/piper/piper_description`, `piper_cell*.urdf.xacro`, `piper_cell_bota.yaml` |
+| Control | position mode: joint targets (SDK `JointCtrl`, `MotionCtrl_2(0x01,0x01,100,0x00)`) | `braid/.../piper_arm.py`, `connections/piper_bus.py` |
+| Timing | policy 20 Hz; each target linearly interpolated over 50 ms at 100 Hz (BRAID `Arm.send`); physics ≥ 100 Hz | `arm.py`, `servo_stream.py` |
+| Joint limits | URDF limits, plus Bota cable: j5 ≥ −23.5°, \|j6\| ≤ 92.8° | `piper_cell_bota.yaml` |
+| Tool speed cap | 18 mm/s (`max_speed_mps: 0.018`) | `piper_cell.yaml` |
+| Force stop | 14.7 N (software stop; in sim: episode ends as failure if exceeded) | `piper_cell.yaml`, `force_stop.py` |
+| Gripper | 69 mm max opening, 10 N per pad | `piper_cell.yaml` |
+
+Randomised per episode, from Ramy's 2026-12-13 records (re-derive from the traces and report if your fit
+disagrees; do not silently change ranges):
+
+| Quantity | Range | Meaning |
+|---|---|---|
+| Transport delay | U[45, 125] ms, on top of the 50 ms interpolation | measured free-air lag 94–124 ms horizontal incl. the 50 ms interpolation; motion stands still 95–145 ms then jumps |
+| Joint stick-slip | a joint moves only after its tracking error reaches ~1.5 mrad, then jumps 1.3–2.0 mrad (≈ 0.6–0.9 mm at the tool for j1–j3, 0.44–0.48 mm/mrad) | free-motion records |
+| Rest error | target vs encoder at rest: median 0.41, p90 0.72, max 1.20 mm — the sim must reproduce this distribution | free-motion records |
+| Axial contact stiffness k | U[3, 6] N/mm at the tool (Ramy: 8 axial presses 3.67–5.16 N/mm, mean 4.44 ± 0.53; force ≈ 3.95 N/mm × travel of the sent, delayed joint target past touch, R² 0.84) | `contact_stiffness_20261213` |
+| Bota noise | σ ∈ U[0.1, 0.4] N | `table_force_check`, `piper_cell_bota.yaml` |
+
+Rotational compliance: no real data exists. Use a wide range and state it in the report.
+How compliance, delay and stick-slip are realised in PhysX (drive gains, a command queue, a joint-level
+dead-band model) is your engineering choice, but it must be validated by **sim replicas of Ramy's three
+recordings** (Section 4, step 1) before anything else is built on it.
+
+### 1.2 Episode
+
+- **No look/hover phase in sim.** The episode starts directly with the hand inside a box in frame g
+  (axis 0 = insertion direction, hand pose relative to g):
+  - axial x_g0 ∈ U[−35, −25] mm (true tip-to-face gap = |x_g0| − L ± 1.5 mm: C 5–15, B 7–17, A 9–19, D 11–21 mm);
+  - lateral x_g1, x_g2 ∈ U[−2, +2] mm;
+  - rotation 0 relative to g.
+  Camera error ε on top, unchanged from v2: axial ±1.5 mm, lateral area-uniform disk r ≤ 5 mm (4-quadrant
+  balanced), rotation ≤ 0.75 mm at the 17 mm lever (2.53°).
+- Ports A–D (pins 16/18/20/14 mm, 0.5 mm clearance per side) as in WMInsertion-v2. Place the board where
+  every start pose and the inserted pose are reachable by IK within all PiPER limits (tool straight down only
+  reaches x ≈ 0.42 m); report the layout. Layout itself does not matter to the policy (it acts in g).
+- Grasp: one fixed nominal grasp feasible for the PiPER gripper, small jitter (±2° pitch, ±1 mm position, as
+  in v2). Report the nominal values.
+- **Per-step translation command limit 0.9 mm** (= 18 mm/s × 50 ms; interpret as the norm of the 3-D
+  translation change; rotation limit 0.08 per axis as before). Lead cap u_cap unchanged: U[1.25, 2.0] mm in
+  training, 2.0 mm at evaluation.
+- **Horizon 240 steps as a cap; the episode ends when seated**: strict pose (depth < 1.25 mm, lateral < 2 mm,
+  tilt < 4°) held for 10 consecutive steps → success, terminate. 240 steps without that → failure.
+- Force > 14.7 N at any step → terminate as failure (mirrors the real software stop).
+
+### 1.3 Contact rules (identical in sim rollouts, in imagination, and on the real robot)
+
+Symbols: F_t = force along the insertion axis (sim: PhysX contact force on the plug + Bota noise; real: Bota;
+imagination: F̂_t below). z_touch = axial position where F first reached 1 N in the current approach (reset
+after each retreat). Δ_t = x_t,ax − z_touch (advance since touch). "Entered" ⇔ Δ_t ≥ 2 mm.
+
+1. **No sliding on the face:** if F_t ≥ 1 N and not entered → lateral (y, z) and rotation components of the
+   action are set to 0 (axial only).
+2. **Forced retreat:** if F_t ≥ 3 N and not entered → the environment overrides the action with axial
+   −0.9 mm/step (lateral/rotation 0) until the axial position is ≤ z_touch − 1.5 mm; then the policy resumes.
+3. Force is **only** a protection: it is NOT an input to the policy, the critic or the world model.
+4. In imagination the rules use F̂_t = k_ep · u_t,ax · 1[d_t ≥ 0], where k_ep is the episode's stiffness,
+   u_t,ax the axial lead (cmd − x), d_t the signed tip-to-face distance (already in the WM state).
+   Log the true sim force during collection to check F̂ against it (report the agreement).
+5. Data for the world model must store the **executed** (post-rule) action/command, not the policy's raw one.
+
+### 1.4 World model and policy
+
+- WM condition vector: **remove port one-hot and both grasp parameters** (the whole 6-D `cond` of
+  `grasp_cond()` goes; the WM input becomes [x(6), face_rel(1), u_now(6)] unless the PENDING item below adds
+  inputs).
+- **No free-space linear law**: the WM predicts every step from the first (the existing "nogate" path,
+  `cat_ar_nogate_s0` ablation, shows how).
+- Policy inputs unchanged (o23 = xg, ug, da, cov; GRU hidden 192). Critic privileged state as v2 minus port/grasp
+  identity if present (report what you remove).
+- Everything else as DreamIn v2: offline pool size 1,280 × 120 = 153,600 steps, 18 rounds × 96 online
+  episodes, WM ensemble of 5, PPO in imagination, Cont and Cat heads, 3 seeds each, same eval suites. Retrain
+  from scratch (no warm start from Franka weights).
+
+### 1.5 Offline data
+
+Re-collect the whole offline pool in the PiPER sim. The old scripted collector sweeps and pushes on the
+faceplate; it must be redesigned to obey Section 1.3 (touch → retreat → shift → touch again, no sliding),
+with random offsets from the same ε distribution and starts from the Section 1.2 box. Log per-step force.
+
+## 2. PENDING decisions (implement behind a flag; do not train until Qingxin answers)
+
+1. **Terminal reward when the episode ends at seating.** Current reward per step:
+   r = −0.05·|x_pos| − 0.025·|x_rot| + 1·[strict pose] − 0.0025·|r_pred|. With early termination the
+   per-step +1 after seating disappears, so "seat earlier" earns less. Proposal: at the terminating step add
+   1 × (remaining steps). Flag `--terminal_bonus remaining` (default) / `none`.
+2. **Retreat penalty λ_b.** Proposal: do NOT add a new term at first (the existing −0.0025·|r_pred| contact
+   term already penalises pushing into things); measure how often rule 2 fires on dev; only then decide.
+   Implement the term behind `--retreat_penalty 0.0`.
+3. **In-flight commands as WM input.** With 2–3 steps of delay the one-step WM state may not be Markov.
+   Before changing anything, measure on smoke data the one-step WM error with and without the last 3 executed
+   commands as extra input, and report both. Do not adopt it without Qingxin's yes.
+
+## 3. Facts to keep in mind
+
+- In v2 the plug really moved ≤ 0.33 × 2 mm = 0.66 mm per step axially (median 0.42–0.54 mm/step during the
+  approach) although the command limit was 1.2 mm. Always state per-step numbers as actual motion, not
+  command limit; measure the PiPER-sim actual per-step motion and re-check whether 240 steps suffice
+  (v2 Cont: ~25 steps to first touch, 11–31 median search steps, ~18 steps to seat).
+- v2 sim force: seating impact median ≈ 60 N (Franka, stiff), face search 4–9 N; with PiPER compliance and
+  the lead cap the max force should be about k · u_cap ≤ 12 N — verify.
+- Real hand-eye (wrist D405) held-out error: 2.92 mm / 0.41° (2026-12-13 calibration; the old 8.4 mm figure
+  is from Nov 4 and obsolete). Real camera-on-socket error has never been measured; keep ε ranges.
+- Real deployment (later, not your task): per grasp, one teach-mode insertion calibrates the hand pose relative
+  to the camera's socket estimate; it only builds g and never enters the method.
+
+## 4. Work plan and stop point
+
+1. Set up: clone branches from the bundle into the working dir, make an own env (copy of the container's
+   `wmins` recipe: torch for Blackwell CUDA ≥ 12.8, sapien 3.0.0b1, mani_skill from the cloned
+   `automate-autodl`). Do not modify `paf`.
+2. PiPER sim + controller model. **Validation gate**, sim replicas of Ramy's recordings, compared in a table
+   with the real numbers: (a) axial press on a rigid surface → k and R² of force vs target travel; (b) free
+   motion at ~6 mm/s → lag, stand-still time, jump sizes; (c) rest error distribution; (d) actual per-step
+   motion under the 0.9 mm command limit. Stop and report if any is far off.
+3. Rules (1.3), episode (1.2), WM/policy changes (1.4), collector (1.5), pending flags (2).
+4. Multi-agent review: independent reviewers (spec fidelity line by line against this file; fidelity to the
+   original DreamIn v2 code for everything that should be unchanged, with a provenance table; physics vs
+   Ramy's data; sim/imagination/real rule parity and privileged-information leaks) + a referee. Fix, re-review
+   until clean.
+5. Smoke on GPU 0: a few collector episodes, short WM training, one short PPO round in imagination, a few eval
+   episodes; report rule-fire rates, F̂-vs-true-force agreement, per-step motion, memory/GPU use.
+6. Report to Qingxin (Chinese, tables) with the pending questions, then **stop**.
+
+Status file: `STATUS_dreamin_piper.md` in the working directory, updated at each step.
