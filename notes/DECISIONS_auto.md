@@ -14,3 +14,6 @@ Decisions Qingxin made herself are in STATUS_dreamin_piper.md and HANDOFF 7/7.4/
 | 7 | 12-15 | *_inj suites = same episodes as base + area-uniform 0..5 mm lateral offset added to eps (v2 semantics: injection on top of the error); base eps quadrant (i+i//4)%4 to decorrelate | no perception in sim | piper_eval.py |
 | 8 | 12-15 | collector mode mix search/hole_entry/free_air/rot = 35/30/20/15 % of trajectories; privileged hole targeting in hole_entry (as v2) | WM has no free-space law, needs free and contact data | piper_collect_offline.py |
 | 9 | 12-15 | critic keeps fr = x0 + pin (port length recoverable) | WM input face_rel is kept explicitly by the handoff; fr is the main value feature | train_cam_dyna.py |
+| 10 | 12-15 | restore v2's 7th training run cat_ar_mp15_s0 and v2's dev candidate rounds (s0: 3..17 odd; s1/s2: 7,11,13,15,17) | referee R16: v2_run_stage1/2.sh; rule 0.10 forbids shrinking; +1/6 compute | piper_pipeline.sh |
+| 11 | 12-15 | #7 revised: *_inj suites are independent scenes (ep_seed from [seed,code,i,1]) as in v2, not the base episodes | referee R15: v2_eval_cadfree.py:757-760 | piper_eval.py |
+| 12 | 12-15 | a step with both strict-held-10 and a force stop counts as force-stop failure (no bonus) | HANDOFF 1.2 force > 14.7 N terminates as failure | piper_episode.py, train_cam_dyna.py |

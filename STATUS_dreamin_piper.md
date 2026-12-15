@@ -66,3 +66,11 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   Majors: critic still sees pin (fr - x0); force-stop ends with value 0 and no penalty (incentive to trip it);
   terminal bonus "remaining" is time-dependent while critic has no time input; strict-held success stop uses true pose
   (no real-robot counterpart); sim lag along the 45-deg axis 15-55 ms slower than real. Referee running.
+- 2026-12-15 ~03:30 Referee round 1: 45 merged items -> 10 fix-now, 4 for Qingxin, 30 accept/document, 1 rejected.
+  Qingxin's answers (all recommended options):
+  * critic identity: KEEP fr (critic can infer pin = fr - x0); stated honestly (earlier "critic drops pin" was wrong).
+  * terminal bonus "remaining": unchanged; smoke reports critic explained variance, ask again if clearly poor.
+  * no force-stop penalty: unchanged; SMOKE GATE: imagined / sim-online / eval force-stop rate ~ 0, else stop and ask.
+  * sim lag along 45-deg axis 15-55 ms slower than real: keep U[0,40] ms, record (conservative direction).
+  Fix-now items being applied by a sub-agent (incl. restoring v2's cat_ar_mp15_s0 run and v2 dev candidate rounds,
+  independent *_inj scenes as v2, success not counted on a force-stop step, resume checks of reward/rule constants).
