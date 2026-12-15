@@ -24,6 +24,7 @@ included; stop: without the strict +1 term); time-limit truncation at H bootstra
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 import atexit
 import json
 import math
@@ -85,6 +86,8 @@ from blindins.core import (  # noqa: E402
     assert_test_split_integrity,
     imagined_w_obs,
     reading_stops,
+    ENTRY_DEPTHS,
+    insertion_depth,
     tick_reading_stops,
     wm_force_target,
     WM_F_DIM,
@@ -776,6 +779,7 @@ def _real_rollout_worker(job: tuple) -> dict:
 
             pi.reset(1)
             f_max = 0.0
+            depth_left_min = float("inf")   # TRUE depth left (sim truth), HANDOFF 16 entry-share log
             stop_ax = stop_lat = stop_torque = False
             n_steps = 0
             for t in range(steps):
@@ -794,6 +798,7 @@ def _real_rollout_worker(job: tuple) -> dict:
                 w_obs_now[t] = np.asarray(rec["w_obs"], dtype=np.float32)
                 f_peak_next[t] = float(rec["f_peak_next"])
                 f_max = max(f_max, abs(float(rec["fmax_ax"])), abs(float(rec["fmax_lat"])))
+                depth_left_min = min(depth_left_min, float(rec["depth_left_mm"]))
                 if ep.fail_force:  # any cell stop on this step: split into axial / lateral force and torque
                     stop_ax = bool(rec["fail_force_only"]) and abs(float(rec["fmax_ax"])) > float(F_STOP_N)
                     stop_lat = bool(rec["fail_force_only"]) and abs(float(rec["fmax_lat"])) > float(F_STOP_N)
@@ -828,6 +833,9 @@ def _real_rollout_worker(job: tuple) -> dict:
                     "fail_force": bool(ep.fail_force),  # any cell stop; if True, the stop is on the last step T_ep - 1
                     "stop_force": bool(stop_ax or stop_lat),  # cell FORCE stop (HANDOFF 15 residual log)
                     "pin": L_mm,
+                    "outcome": outcome,                                   # HANDOFF 16-L per-bin outcome log
+                    "eps_lat": float(np.linalg.norm(eps[1:3])),           # goal-estimate lateral error (mm)
+                    "depth_left_min": float(depth_left_min),               # TRUE minimum depth left (mm)
                 },
             })
 
@@ -1291,6 +1299,10 @@ def main() -> None:
     ap.add_argument("--wm-members", type=int, default=5)
     ap.add_argument("--wm-bins", type=int, default=101)
     ap.add_argument("--min-p", type=float, default=0.15)
+    ap.add_argument("--reward", choices=("v2", "insert_pose"), default="v2",
+                    help="HANDOFF 16-R: insert_pose = -w_e e_in - w_d |d| instead of -w_p |x[:3]|")
+    ap.add_argument("--entry-depth", choices=ENTRY_DEPTHS, default="tips_1mm",
+                    help="HANDOFF 16-R depth left at the insertion pose: tips_1mm = L - 1 mm (provisional), half = L / 2")
     ap.add_argument("--init-wm", default="", help="Optional WM bundle .pt (e.g. wm_r0.pt or converged wm_r18.pt for frozen-WM transfer)")
     ap.add_argument(
         "--init-log-std",
@@ -1366,7 +1378,7 @@ def main() -> None:
     min_fr_mm = -40.0
 
     eps_sampler = DiskErrorSampler(device=device)
-    rew_cfg = RewardCfg()
+    rew_cfg = RewardCfg(insert_pose=(args.reward == "insert_pose"), entry_depth=str(args.entry_depth))
 
     states_path = _resolve(args.states)
     with np.load(states_path, allow_pickle=False) as raw_z:
@@ -1578,6 +1590,9 @@ def main() -> None:
             raise ValueError(f"Resume limit_consts mismatch: checkpoint={ck.get('limit_consts')!r} vs {_LIMIT_CONSTS!r}")
         if ck.get("obs_consts") != _OBS_CONSTS:
             raise ValueError(f"Resume obs_consts mismatch: checkpoint={ck.get('obs_consts')!r} vs {_OBS_CONSTS!r}")
+        _rc_ck = ck.get("reward_cfg", asdict(RewardCfg()))   # pre-16 states: the old (default) reward
+        if _rc_ck != asdict(rew_cfg):
+            raise ValueError(f"Resume reward_cfg mismatch: checkpoint={_rc_ck!r} vs {asdict(rew_cfg)!r}")
         _check_policy_obs_dim(ck["policy"], f"resume {state_path}")
         for _sk in ("w_scale", "w_obs_scale"):
             check_w_scale(ck.get("wm_bundle", {}).get("state_dict", {}).get(_sk), where=f"resume {state_path} WM {_sk}",
@@ -1679,6 +1694,7 @@ def main() -> None:
                 min_p=float(args.min_p),
                 roll_horizon=int(args.horizon),
                 split_gids=split_gids,
+                rew_cfg=rew_cfg,
             )
             _atomic_torch_save(wm.state_dict_bundle(), out_dir / "wm_r0.pt")
             print(
@@ -1812,6 +1828,26 @@ def main() -> None:
                     grasp_stats_decay=float(args.grasp_stats_decay),
                 )
                 # HANDOFF 10.5 with the WM used in this round's imagination (before it sees these episodes)
+                # HANDOFF 16 / 16-R log: share of real episodes that ever reached the entry stage = TRUE depth left
+                # (sim truth, not the encoder x: pressing on the face moves the encoders 1-3 mm past it through the
+                # hidden compliance) at or below d_in (`rew_cfg.entry_depth`); time-out share = timeout_rate
+                _tel = real_res["tel_eps"]
+                real_res["entry_stage_share"] = round(float(np.mean([
+                    float(e["depth_left_min"]) <= float(insertion_depth(float(e["pin"]), rew_cfg.entry_depth))
+                    for e in _tel])), 4) if _tel else None
+                real_res["entry_stage_share_encoder"] = round(float(np.mean([
+                    bool(np.any(-np.asarray(e["x"], np.float64)[1:, 0]
+                                <= float(insertion_depth(float(e["pin"]), rew_cfg.entry_depth))))
+                    for e in _tel])), 4) if _tel else None   # what the WM state x shows (reward's d)
+                # HANDOFF 16-L: outcome split per goal-estimate lateral error bin |eps_y,z| (0-2, 2-3, 3-4, 4-5 mm)
+                _bins = {}
+                for _lo, _hi in ((0.0, 2.0), (2.0, 3.0), (3.0, 4.0), (4.0, 5.01)):
+                    _es = [e for e in _tel if _lo <= float(e["eps_lat"]) < _hi]
+                    _n = len(_es)
+                    _bins[f"{_lo:g}-{min(_hi, 5.0):g}"] = {"n": _n, **{
+                        o: (round(sum(e["outcome"] == o for e in _es) / _n, 4) if _n else None)
+                        for o in ("success", "fail_force", "timeout")}}
+                real_res["outcome_by_eps_lat"] = _bins
                 real_res["force_tel"] = force_telemetry(wm, real_res.pop("tel_eps"), float(args.min_p), device)
                 if real_res["trans"] is not None:
                     hx_o, hxc_o, cmd_o, cd_o, pn_o, dx_o, f_o = real_res["trans"]
@@ -1897,6 +1933,7 @@ def main() -> None:
                 min_p=float(args.min_p),
                 roll_horizon=int(args.horizon),
                 split_gids=split_gids,
+                rew_cfg=rew_cfg,
             )
             if not freeze_wm:
                 # Save post-round-(r_idx+1) WM without overwriting pure offline `wm_r0.pt`!
@@ -1941,6 +1978,7 @@ def main() -> None:
                         "success_rate", "fail_force_rate", "force_stop_rate", "force_stop_ax_rate",
                         "force_stop_lat_rate", "torque_stop_rate", "timeout_rate", "mean_steps", "ik_fails",
                         "strict_true_vs_enc", "f_max_n", "force_tel",
+                        "entry_stage_share", "entry_stage_share_encoder", "outcome_by_eps_lat",   # HANDOFF 16 / 16-L
                     )},
                     "n_errors": len(real_res["errors"]),
                     "errors": real_res["errors"][:10],
@@ -1950,7 +1988,7 @@ def main() -> None:
                 "online_free_resid_rmse_mm": online_free_rmse,
                 "online_dx_clamp_frac": online_dx_clamp_frac,
                 "online_bank_size": int(online_bank.size) if online_bank is not None else 0,
-                "gate0_actor_noforce": gate0_pol["policies"]["actor"],   # diagnostic: v2 reward only, no force cost or stop
+                "gate0_actor_noforce": gate0_pol["policies"]["actor"],   # diagnostic: the run's reward (rew_cfg), no force cost or stop
                 "gate0_scrub_ghost15": gate0_pol["face_scrub_2mm"]["ghost_15_rate"],
             }
             # Log metrics BEFORE committing train_state.pt so a crash can never skip a metrics row
@@ -1964,6 +2002,7 @@ def main() -> None:
                 "horizon": int(args.horizon),
                 "limit_consts": dict(_LIMIT_CONSTS),
                 "obs_consts": dict(_OBS_CONSTS),
+                "reward_cfg": asdict(rew_cfg),
                 "completed_round": int(r_idx),
                 "policy": deploy_ck["policy"],
                 "critic": {k: v.detach().cpu().clone() for k, v in critic.state_dict().items()},

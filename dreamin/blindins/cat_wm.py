@@ -1257,6 +1257,7 @@ def run_gate0_diagnostics(
     min_p: float = 0.15,
     roll_horizon: int = 128,
     split_gids: dict[str, set[int]] | None = None,
+    rew_cfg: RewardCfg | None = None,
 ) -> dict:
     """Run all closed-loop Gate-0 verification checks (strictly ZERO test peeking, RNG-isolated!).
 
@@ -1305,7 +1306,8 @@ def run_gate0_diagnostics(
     try:
         with torch.random.fork_rng(devices=fork_devs):
             torch.manual_seed(12345)
-            return _run_gate0_impl(ens, z, is_test, cond, val_mask, eval_start, policies, dev, rng, min_p, roll_horizon)
+            return _run_gate0_impl(ens, z, is_test, cond, val_mask, eval_start, policies, dev, rng, min_p, roll_horizon,
+                                   rew_cfg=rew_cfg)
     finally:
         if was_ens_train:
             ens.train()
@@ -1324,6 +1326,7 @@ def _run_gate0_impl(
     rng: np.random.Generator,
     min_p: float,
     roll_horizon: int,
+    rew_cfg: RewardCfg | None = None,
 ) -> dict:
 
     # 1. Held-out non-test trajectories open-loop E_1, E_8, E_16, E_32 & 8-step u_g RMSE
@@ -1537,7 +1540,7 @@ def _run_gate0_impl(
 
     # 3. Closed-loop Policy Rollout Gate (fixed `train`-only standoff starts + tilt telemetry)
     box = torch.tensor(BOX, dtype=torch.float32, device=dev)
-    rew_cfg = RewardCfg()
+    rew_cfg = RewardCfg() if rew_cfg is None else rew_cfg   # HANDOFF 16: the trainer's reward
     pol_report = {}
 
     def _reset_pi(p, batch_size: int) -> None:

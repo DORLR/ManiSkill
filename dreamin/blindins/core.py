@@ -92,6 +92,13 @@ class RewardCfg:
     w_c: float = 0.0025
     w_f: float = 0.02
     stop_pen: float = 1.0   # HANDOFF 14: cell-stop terminal = r_T/(1-gamma) - stop_pen/(1-gamma)
+    # HANDOFF 16-R (switch, default off = the old reward bit-identical): position term = error to the insertion
+    # pose P_in + depth: -w_e * e_in - w_d * |d|, e_in = sqrt(max(d - d_in, 0)^2 + lat^2), d = -x[0] depth left (mm),
+    # lat = |x[1:3]|, d_in = depth left at P_in: "tips_1mm" = L - 1 mm (provisional default) or "half" = L / 2
+    insert_pose: bool = False
+    w_e: float = 0.05
+    w_d: float = 0.05
+    entry_depth: str = "tips_1mm"
     gamma: float = 0.99
     lam: float = 0.95
 
@@ -121,7 +128,32 @@ def strict_pose(x: torch.Tensor, pin_mm: torch.Tensor) -> torch.Tensor:
     )
 
 
+ENTRY_DEPTHS = ("tips_1mm", "half")
+
+
+def insertion_depth(pin_mm, entry_depth: str):
+    """HANDOFF 16-R: depth left d_in at the insertion pose P_in (aligned at the hole mouth, pin tips just inside)."""
+    if entry_depth == "tips_1mm":
+        return pin_mm - 1.0
+    if entry_depth == "half":
+        return pin_mm / 2.0
+    raise ValueError(f"entry_depth must be one of {ENTRY_DEPTHS}, got {entry_depth!r}")
+
+
 def reward(x: torch.Tensor, r_pred: torch.Tensor, pin_mm: torch.Tensor, cfg: RewardCfg) -> torch.Tensor:
+    if cfg.insert_pose:   # HANDOFF 16-R: error to the insertion pose + depth
+        if not torch.is_tensor(pin_mm):
+            pin_mm = torch.as_tensor(pin_mm, dtype=x.dtype, device=x.device)
+        d = -x[..., 0]
+        d_in = insertion_depth(pin_mm, cfg.entry_depth)
+        e_in = torch.sqrt(torch.clamp(d - d_in, min=0.0) ** 2 + (x[..., 1] ** 2 + x[..., 2] ** 2))
+        return (
+            -cfg.w_e * e_in
+            - cfg.w_d * d.abs()   # |d| = d over the physical range (d >= 0); no gain for an imagined over-insertion
+            - cfg.w_r * torch.linalg.norm(x[..., 3:], dim=-1)
+            + cfg.bonus * strict_pose(x, pin_mm).float()
+            - cfg.w_c * torch.linalg.norm(r_pred, dim=-1)
+        )
     return (
         -cfg.w_p * torch.linalg.norm(x[..., :3], dim=-1)
         - cfg.w_r * torch.linalg.norm(x[..., 3:], dim=-1)

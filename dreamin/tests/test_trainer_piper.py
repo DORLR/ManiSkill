@@ -12,6 +12,7 @@ import importlib.util
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 import torch.nn as nn
 
@@ -716,3 +717,63 @@ def test_stop_terminal_penalty_section14():
     strict = strict_pose(wm.x_out[0], pin).float()
     want = (r_v2 - cfg.bonus * strict) / (1.0 - cfg.gamma) - 1.0 / (1.0 - cfg.gamma)
     assert torch.allclose(ib["rew"][0], want, atol=1e-4)
+
+
+def _old_reward(x, r_pred, pin, cfg):
+    """The pre-16 reward, written out (HANDOFF 16: the switch off must reproduce it bit for bit)."""
+    return (-cfg.w_p * torch.linalg.norm(x[..., :3], dim=-1) - cfg.w_r * torch.linalg.norm(x[..., 3:], dim=-1)
+            + cfg.bonus * strict_pose(x, pin).float() - cfg.w_c * torch.linalg.norm(r_pred, dim=-1))
+
+
+
+def test_reward_insert_pose_section16R():
+    """HANDOFF 16-R: r = -w_e e_in - w_d d - w_r tilt + bonus [success] - w_c |r_pred|, e_in = sqrt(max(d - d_in,
+    0)^2 + lat^2), d = -x[0]; d_in = L - 1 (tips_1mm) or L / 2 (half); default off = the old reward bit-identical."""
+    g = torch.Generator().manual_seed(0)
+    x = torch.randn((4096, 6), generator=g) * torch.tensor([10.0, 4.0, 4.0, 0.5, 0.5, 0.5]) - torch.tensor([8.0, 0, 0, 0, 0, 0])
+    x[:, 0] = x[:, 0].clamp(max=0.0)                          # physical range: d = -x[0] >= 0
+    x[:64, :3] = -torch.rand((64, 3), generator=g) * 0.5       # some strict successes
+    rp = torch.randn((4096, 6), generator=g) * 0.3
+    pin = torch.full((4096,), PIN)
+    off = RewardCfg()
+    assert off.insert_pose is False
+    assert torch.equal(reward(x, rp, pin, off), _old_reward(x, rp, pin, off))
+    for ed_name, d_in in (("tips_1mm", PIN - 1.0), ("half", PIN / 2.0)):
+        on = RewardCfg(insert_pose=True, entry_depth=ed_name)
+        r = reward(x, rp, pin, on)
+        d = -x[:, 0]
+        e_in = torch.sqrt((d - d_in).clamp(min=0.0) ** 2 + x[:, 1] ** 2 + x[:, 2] ** 2)
+        exp = (-0.05 * e_in - 0.05 * d - on.w_r * torch.linalg.norm(x[:, 3:], dim=-1)
+               + on.bonus * strict_pose(x, pin).float() - on.w_c * torch.linalg.norm(rp, dim=-1))
+        assert torch.allclose(r, exp, atol=1e-5), ed_name
+    with pytest.raises(ValueError):
+        reward(x, rp, pin, RewardCfg(insert_pose=True, entry_depth="bogus"))
+
+
+def test_reward_insert_pose_face_check_section16R():
+    """HANDOFF 16-R check on the face (L = 16, lat = 4, no tilt): old reward -0.82 and sideways 1 mm gains ~0.01;
+    new reward -1.01 and sideways 1 mm gains ~0.05."""
+    def r(cfg, lat):
+        x = torch.tensor([[-PIN, lat, 0.0, 0.0, 0.0, 0.0]])
+        return float(reward(x, torch.zeros(1, 6), torch.tensor([PIN]), cfg)[0])
+    old, new = RewardCfg(), RewardCfg(insert_pose=True)
+    assert PIN == 16.0
+    assert abs(r(old, 4.0) - (-0.82)) < 0.005
+    assert 0.009 < r(old, 3.0) - r(old, 4.0) < 0.013
+    assert abs(r(new, 4.0) - (-1.01)) < 0.005
+    assert abs((r(new, 3.0) - r(new, 4.0)) - 0.05) < 0.005
+
+
+def test_imagination_uses_insert_pose_reward_section16R():
+    """HANDOFF 16-R: imagination pays the configured reward (same terminal / stop rules)."""
+    cfg = RewardCfg(insert_pose=True)
+    wm = _StubWM("hole", k=0.5)
+    ib = _rollout(wm, _StubSampler([-3.0, -3.0, -3.0, -3.0], lat_mm=0.0), H=12, cfg=cfg)
+    _check_masks(ib)
+    assert torch.allclose(ib["rew"], _expected_rew(wm, ib, cfg), atol=1e-5)
+    wm2 = _StubWM("hole", k=0.5)
+    ib2 = _rollout(wm2, _StubSampler([-3.0, -3.0], lat_mm=1.5), H=12, cfg=cfg)
+    assert torch.allclose(ib2["rew"], _expected_rew(wm2, ib2, cfg), atol=1e-5)
+    wm3 = _StubWM("hole", k=0.5)
+    ib3 = _rollout(wm3, _StubSampler([-3.0, -3.0], lat_mm=1.5), H=12, cfg=RewardCfg())
+    assert not torch.allclose(ib3["rew"], ib2["rew"])
