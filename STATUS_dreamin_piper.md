@@ -74,3 +74,7 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   * sim lag along 45-deg axis 15-55 ms slower than real: keep U[0,40] ms, record (conservative direction).
   Fix-now items being applied by a sub-agent (incl. restoring v2's cat_ar_mp15_s0 run and v2 dev candidate rounds,
   independent *_inj scenes as v2, success not counted on a force-stop step, resume checks of reward/rule constants).
+- 2026-12-15 ~04:30 Review loop CLEAN (round 3: 0 blocker / 0 major). notes/CHANGES_after_review.md written.
+  Smoke so far: fresh collector pool (32 grasps x 8 trajs, seed 990001, 30,720 rows): 7.7 check PASS on collector data
+  (+-2 steps rule2 R/P 0.89/0.87, rule1 0.91/0.94; exact 0.47/0.57, 0.65/0.77); 0 force stops, 0 reset fails;
+  f_stop_hat > 14.7 on 214 rows though sim never stopped (watch imagined force-fail rate).
