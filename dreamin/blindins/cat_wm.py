@@ -47,7 +47,7 @@ from blindins.core import (
     strict_pose,
 )
 
-# Pure-Markov 19D input features per transition (zero copycat history shortcut!):
+# Pure-Markov 13D input features per transition (zero copycat history shortcut!):
 #   x(6) + face_rel(1) + u_now(6) = 13 (v2: + cond(6) = 19)
 # PiPER port (Handoff 1.4): the 6-D port/grasp `cond` is removed. The former cond slot is an optional "extra"
 # input of width `extra_dim` (0 in every training run -> 13-D input [x(6), face_rel(1), u_now(6)]; 18 only for the
@@ -409,7 +409,7 @@ class CatARWorldModelEnsemble(nn.Module):
         cond: torch.Tensor,
         pin: torch.Tensor,
     ) -> torch.Tensor:
-        """Pack exact Pure-Markov 19D feature vector `[x(6), face_rel(1), u_now(6)] (+ optional extra width, 0 in production; v2 had cond(6))`.
+        """Pack exact Pure-Markov 13D feature vector `[x(6), face_rel(1), u_now(6)] (+ optional extra width, 0 in production; v2 had cond(6))`.
 
         `hist_x[:, -1]` is the current 6D pose x[t]; past frames and `hist_xc` are intentionally
         excluded from the WM trunk to prevent Causal Confusion / Copycat Shortcuts while keeping

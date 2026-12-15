@@ -74,7 +74,8 @@ STATUS; decisions taken by the agent: `notes/DECISIONS_auto.md`.
 ## 8. Review findings and their resolution
 
 Round 1: four independent reviewers (`notes/review_r1_spec.md`, `_v2fidelity.md`, `_physics.md`, `_parity.md`) and a
-referee (`notes/review_r1_referee.md`, 45 merged items). Round 2: `notes/review_r2.md`.
+referee (`notes/review_r1_referee.md`, 45 merged items). Round 2: `notes/review_r2.md` (all 10 fixes verified; 2 new majors).
+Round 3: `notes/review_r3.md` -> CLEAN (0 blocker, 0 major).
 
 | id | finding | resolution |
 |---|---|---|
@@ -108,3 +109,9 @@ referee (`notes/review_r1_referee.md`, 45 merged items). Round 2: `notes/review_
 | R43 | executed cmd in o23 reveals rule firing | accepted: available on the robot |
 | R44 | imagined k_ep independent of WM | accepted (HANDOFF 7) |
 | R45 | sim strict (true pose) vs imagination strict (readings) | to be measured in smoke |
+| R2-1 | launcher accepted any "complete" pool meta (a smoke pool at the same path would silently replace the 153,600-row pool) | fixed: only the full pool (rows, grasps, trajs, steps, seed) counts; otherwise the launch stops |
+| R2-2 | critic explained variance (requested by Qingxin 8.1-2) not computed | fixed: `v_ev` per PPO update in metrics.jsonl (`ppo_last.v_ev`) |
+| R2-3 | eval inject_semantics label stale after R15 | fixed |
+| R2-4 / R3-1 | "19D" docstrings in cat_wm/cont_wm | fixed |
+| R2 notes | resume guard does not cover literal 1.5 mm / 2 mm rule numbers; pipeline does not self-check its scope; GPU memory of 3 parallel runs unmeasured; dev sweep / final eval restart from zero after a crash | accepted; GPU memory measured in smoke |
+| R3 notes | v_ev logged for the last PPO update per round only; pre-check message wording; narrow crash-between-writes case | accepted |
