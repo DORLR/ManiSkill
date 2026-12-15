@@ -78,3 +78,12 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   Smoke so far: fresh collector pool (32 grasps x 8 trajs, seed 990001, 30,720 rows): 7.7 check PASS on collector data
   (+-2 steps rule2 R/P 0.89/0.87, rule1 0.91/0.94; exact 0.47/0.57, 0.65/0.77); 0 force stops, 0 reset fails;
   f_stop_hat > 14.7 on 214 rows though sim never stopped (watch imagined force-fail rate).
+- 2026-12-15 ~05:40 Smoke (old design) results, then HOLD and Section 9 (simplified design) from Qingxin:
+  * cmd-history WM check (30,720 fresh rows): error ratio with/without last 3 cmds 0.84 (Cont) / 0.83 (Cat) >= 0.7 -> WM input unchanged.
+  * fresh collector data 7.7: PASS (+-2: rule2 0.89/0.87, rule1 0.91/0.94).
+  * training smoke 2 rounds each (Cont, Cat): exit 0, 96/96 episodes; GPU0 peak total 40 GB (incl. Ramy ~15-20 GB;
+    ours ~2.5 GB/run); imagined force-stop ~0; sim online force-stop Cont 1.0%/0%, Cat 4.2%/4.2%; critic v_ev ~0.000
+    in both rounds; trainer's F vs F_hat rule2 recall +-2 0.66/0.79 (Cont), 0.80/0.80 (Cat) -> below 0.8.
+    Diagnosis: misses come from the arm lag (F_hat follows the command instantly, real force lingers 1-2 steps after
+    a retreat); the alignment tolerance does not change recall.
+  * Qingxin: HOLD, then HANDOFF Section 9 (two rules, absorbing terminal reward, WM force output; delete F_hat etc.).

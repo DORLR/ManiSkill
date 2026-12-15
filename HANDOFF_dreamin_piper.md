@@ -276,3 +276,48 @@ precision ≥ 0.8 for both rules within ±2 steps; otherwise stop and ask.
 3. No force-stop penalty yet; smoke gate: force-stop rate ≈ 0 in imagination, sim and evaluation; if clearly > 0, stop
    and ask (candidate fix: terminal r_t/(1−γ)).
 4. Delay stays U[0,40] ms; document that the sim is 15–55 ms slower than the real arm along the 45° insertion axis.
+
+## 9. SIMPLIFIED DESIGN (Qingxin, 2026-12-15 Toronto) — supersedes 1.3, 2.1, 2.2, 5.2 (bonus/penalty defaults), 7, 7.4–7.7, 8.1 items 2–3
+
+Qingxin: "我特别反感你加了一堆补丁 ... 堆砌了一堆废物让系统看起来不够美观简洁". Root cause: hand-coded force rules
+running inside an imagination that has no force, patched again and again. New design, as small as possible:
+
+### 9.1 Two rules only (identical in sim, imagination and on the robot)
+F_t = axial force at the end of step t (sim / robot: Bota axial reading at the last tick; imagination: WM output + noise).
+- R1: F_t ≥ 1 N → the lateral and rotation components of the next action are set to 0 (axial only).
+- R2: F_t ≥ 3 N → the next actions are replaced by (−0.9, 0, 0, 0, 0, 0) mm until the axial position is 1.5 mm behind
+  the axial position at which R2 fired; then the policy resumes. No new R2 trigger while retreating.
+No z_touch, no "entered", no alignment test, no consecutive-reading filter, no x_g threshold.
+
+### 9.2 Episode end and reward
+- Success: the strict pose (depth < 1.25 mm, lateral < 2 mm, tilt < 4°, true pose) at the end of a step → terminate.
+  No 10-step hold.
+- Force stop: sim/robot any tick |F_ax| or |F_lat| > 14.7 N; imagination predicted F > 14.7 N → terminate (failure).
+  If both happen on one step, failure.
+- Terminal step reward = r_T / (1 − γ), where r_T is the ordinary per-step reward of that step (v2 formula; it already
+  contains +1 when strict). This treats the end as an absorbing state; one formula for success and force stop. No
+  "remaining steps" bonus, no retreat penalty term. Time-limit truncation at 240 bootstraps as in v2.
+
+### 9.3 World model: one extra output
+- Input unchanged (13-D: x, face_rel, u_now). Outputs: dx (as now) + F_{t+1}, the noise-free axial contact force at the end
+  of the step. Cont: one more regression output in the same MSE head (force normalised). Cat: one small regression
+  output on the shared trunk (MSE), dx head unchanged. Train on the logged sim force.
+- In imagination: use the same ensemble member choice as for dx (Cont TS1 member; Cat member mean), add N(0, σ_ep²)
+  Bota noise, then apply R1/R2/force stop exactly as in sim.
+- Delete: F_hat formula, per-pin alignment, latch, 0.8 mm tolerance, imagined-stop formula and their flags/tests.
+
+### 9.4 Everything else unchanged
+PiPER cell and randomisation (delay U[0,40] ms etc.), start box, 0.9 mm limit, WM/critic/policy inputs (Section 4 of the
+change report), pool size, 7 runs × 18 rounds, eval suites. Data: re-collect under the two rules (smoke data from the old
+rules is not reused for training).
+
+### 9.5 Acceptance in the smoke run (fresh data, collector episodes + the policy's own trajectories)
+- WM force: for R1 and R2 separately, firing from the WM-predicted force (one-step, given the true state, with noise)
+  vs from the true reading: recall and precision ≥ 0.8 (±2 steps), exact-step numbers also reported.
+- Force-stop rate ≈ 0 in imagination, sim online and evaluation; critic explained variance reported.
+- **If anything fails: do not add a patch.** Stop, write the root cause, and ask Qingxin.
+
+### 9.6 Process
+Implement with sub-agents (Section 6), delete the obsolete code instead of leaving flags, multi-agent review until clean,
+update notes/CHANGES_after_review.md (final, including what was deleted), then smoke. If the 9.5 gates pass, Section 5
+(launch without waiting) applies again.
