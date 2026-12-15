@@ -173,3 +173,23 @@ with random offsets from the same ε distribution and starts from the Section 1.
 6. Report to Qingxin (Chinese, tables) with the pending questions, then **stop**.
 
 Status file: `STATUS_dreamin_piper.md` in the working directory, updated at each step.
+
+## 5. Launch authorisation (Qingxin, 2026-12-14 ~23:55 Toronto) — replaces the stop point of Section 4 step 6
+
+"你审核过试跑完你直接运行，如果没有重要的事情就不用报告了，你就直接开始"
+
+1. After the multi-agent review loop is clean and the smoke run passes, **launch the full pipeline directly**
+   (offline pool collection 153,600 steps → Stage 1/2 training: Cont and Cat, 3 seeds each, 18 rounds × 96 online
+   episodes → dev selection → final evaluation on the same suites as v2). Do not wait for Qingxin.
+2. Pending items of Section 2 take these defaults: terminal bonus = remaining steps (`--terminal_bonus remaining`);
+   retreat penalty 0.0 (log how often rule 2 fires); WM input unchanged (no in-flight commands) — but measure the
+   one-step WM error with vs without the last 3 executed commands in the smoke run; if the gap is large (say the
+   error with them is < 0.7× the error without), that IS important: stop before the full launch and ask.
+3. Report to Qingxin (AskUserQuestion or a clear message on screen) only for important things: a hard rule would be
+   broken; a validation number is far off; a model / reward / rule change seems needed; a run crashes twice or shows
+   confirmed harm; any conflict with other people's processes or resources. Otherwise just keep STATUS current.
+4. The full run is long. Keep yourself awake: run jobs in tmux `qingxin-*`, and use a background watcher (by pid, not
+   pgrep -f) that wakes you on job exit; check periodic dev evaluations; stop early only on confirmed harm.
+5. Same resource caps as Section 0 (GPU 0 only, ≤ 60 GB there; ≤ 48 GB RAM hard limit; ≤ 16 threads, nice 19;
+   storage3, check df). Ask before raising them.
+6. When the final evaluation is done, write the results report (English file + Chinese summary on screen) and stop.

@@ -26,3 +26,10 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   for that term (the existing nogate path); critic drops cond(6) and pin (pin = port identity), keeps fr; WM still gets
   face_rel (decided in Handoff 1.4).
 - 2026-12-14 ~23:40 **Qingxin decided: transport delay U[0, 40] ms** (replaces U[45,125]). `piper_sim/cell.py: DELAY_RANGE`.
+- 2026-12-14 ~23:58 Handoff Section 5 (launch authorisation) read: after clean review + smoke, launch full pipeline
+  without waiting; defaults terminal_bonus=remaining, retreat_penalty=0, WM input unchanged; STOP and ask if WM error
+  with last-3 commands < 0.7x without. Report only important things.
+- Step 3 in progress: `piper_sim/insertion.py` (PiPER insertion episode: board at layout, ports A-D via
+  WMInsertion-v2 ports.py, hole offsets from v2 `sample_hole_offset(episode_seed)`, grasp jitter, box start,
+  k_ep -> hidden k_b via servo stiffness along the axis (k_s 36-67 N/mm), force stop 14.7 N axial or lateral per
+  100 Hz tick); `dreamin/blindins/contact_rules.py` (rules numpy + torch). Step 17 ms, reset 0.04 s.
