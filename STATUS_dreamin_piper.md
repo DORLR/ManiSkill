@@ -128,3 +128,6 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   0 force / torque stops; contact |M| p50 0.026 N m (~ sensor noise). Full pool collecting (tmux qingxin-pool, 14
   workers, ETA ~02:55); 4-round smoke Cont + Cat starts automatically after it; short review running. Qingxin: results
   by 08:30 have priority; fix problems myself and log them.
+- 2026-12-15 02:43 Toronto: 12.1 smoke OK (4 rounds; Cont success 0 -> 6 %, ff 49 % -> 0 %, v_ev 0.60; Cat success 1 -> 8 %,
+  ff 46 % -> 3 %, v_ev 0.82; no torque stops, no crash/NaN). FULL PIPELINE LAUNCHED: tmux qingxin-launch, bash pid
+  3114972, PAR=4 x 3 workers (DECISIONS 27), log runs_piper/logs/pipeline.log, status runs_piper/logs/pipeline_status.tsv.
