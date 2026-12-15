@@ -1,4 +1,4 @@
-# DIAG — why the final Cont policy times out (2026-12-15, ~18:30 Toronto)
+# DIAG — why the final Cont policy times out (2026-12-15, 18:10 Toronto)
 
 This is a measurement only. No training logic was changed and no training was started. The Section 15 runs were not
 touched.
