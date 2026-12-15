@@ -57,10 +57,11 @@ class CellParams:
     bota_sigma: float = 0.25             # N, U[0.1, 0.4]
 
 
-DELAY_RANGE_HANDOFF = (0.045, 0.125)   # Handoff 1.1 (decided); see notes/gate_report.md for the replica fit
+DELAY_RANGE_HANDOFF = (0.045, 0.125)   # Handoff 1.1 original (superseded)
+DELAY_RANGE = (0.0, 0.040)              # Qingxin 2026-12-14: U[0,40] ms after the replica fit (notes/gate_report.md)
 
 
-def sample_params(rng: np.random.Generator, delay_range=DELAY_RANGE_HANDOFF) -> CellParams:
+def sample_params(rng: np.random.Generator, delay_range=DELAY_RANGE) -> CellParams:
     return CellParams(
         delay_s=float(rng.uniform(*delay_range)),
         k_axial=float(rng.uniform(3000.0, 6000.0)),

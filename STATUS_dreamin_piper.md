@@ -25,3 +25,4 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
 - Decisions taken without asking (reported): reward keeps −0.0025|r_pred| with the per-round A_lin/B_lin anchor used only
   for that term (the existing nogate path); critic drops cond(6) and pin (pin = port identity), keeps fr; WM still gets
   face_rel (decided in Handoff 1.4).
+- 2026-12-14 ~23:40 **Qingxin decided: transport delay U[0, 40] ms** (replaces U[45,125]). `piper_sim/cell.py: DELAY_RANGE`.
