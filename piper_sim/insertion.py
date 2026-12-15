@@ -22,11 +22,10 @@ from dataclasses import dataclass, field, asdict
 import numpy as np
 import sapien
 from scipy.spatial.transform import Rotation as Rot
-from transforms3d.euler import euler2quat
 from transforms3d.quaternions import mat2quat
 
-from piper_sim.cell import ARM_JOINTS, CellParams, PiperCell, ServoConfig, sample_params
-from piper_sim.layout import GRIP_Z_M, T_GB_PLUG, tilt_rotation
+from piper_sim.cell import CellParams, PiperCell, ServoConfig, sample_params
+from piper_sim.layout import T_GB_PLUG, tilt_rotation
 
 GOAL_P_NOM = np.array([0.48, 0.0, 0.12])
 GOAL_PITCH_DOWN_DEG = 45.0
