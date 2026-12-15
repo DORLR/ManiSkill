@@ -55,7 +55,20 @@ class CellParams:
     stick_jump: list = field(default_factory=lambda: [1.52e-3, 1.33e-3, 1.47e-3, 1.88e-3, 1.83e-3, 2.00e-3])
     stick_jump_halfwidth: float = 0.15e-3
     bota_sigma: float = 0.25             # N, U[0.1, 0.4]
+    # HANDOFF 12.1: per-episode constant sensor offset (tool frame). Force U[-0.41, 0.41] N per axis (Ramy's measured
+    # offsets); torque U[-0.026, 0.026] N m per axis = the torque counterpart in the same records (piper_cell_bota.yaml
+    # tare comment: streamed free-air per-move medians 0.344-0.413 N and 0.0211-0.0258 N m).
+    bota_offset: list = field(default_factory=lambda: [0.0] * 6)
 
+
+# HANDOFF 12.1 sensor model of the 6-axis Bota wrench at the tool point (Ramy's cell reports the wrench there, in
+# the tool link's axes: braid force_sensor._at_tool). Torque noise sigma_M = BOTA_SIGMA_M_PER_F * sigma_F: ratio of the
+# 75 still-tare spreads in piper_cell_bota.yaml (p50 0.0053 N m / 0.139 N = 0.038 m).
+BOTA_SIGMA_M_PER_F = 0.038           # m
+BOTA_OFFSET_F_N = 0.41
+BOTA_OFFSET_M_NM = 0.026
+TORQUE_STOP_NM = 1.91                # cell torque_hard_stop_nm (piper_cell_bota.yaml), |torque| at the tool point
+WRENCH_LINK = "tool"                 # Ramy's tool point (rigid, upstream of the hidden compliance chain)
 
 DELAY_RANGE_HANDOFF = (0.045, 0.125)   # Handoff 1.1 original (superseded)
 DELAY_RANGE = (0.0, 0.040)              # Qingxin 2026-12-14: U[0,40] ms after the replica fit (notes/gate_report.md)
@@ -69,6 +82,8 @@ def sample_params(rng: np.random.Generator, delay_range=DELAY_RANGE) -> CellPara
         k_rot=float(np.exp(rng.uniform(np.log(20.0), np.log(200.0)))),
         stick_theta=list(rng.uniform(1.2e-3, 1.5e-3, 6)),
         bota_sigma=float(rng.uniform(0.1, 0.4)),
+        bota_offset=list(np.r_[rng.uniform(-BOTA_OFFSET_F_N, BOTA_OFFSET_F_N, 3),
+                               rng.uniform(-BOTA_OFFSET_M_NM, BOTA_OFFSET_M_NM, 3)]),
     )
 
 
@@ -207,6 +222,7 @@ class PiperCell:
         for k, n in enumerate(ARM_JOINTS):
             self.joints[n].set_drive_target(self.motor[k])
         self.last_force = np.zeros(3)
+        self.last_torque = np.zeros(3)
         self.last_force_tool_contacts = 0
 
     def true_joints(self):
@@ -326,6 +342,8 @@ class PiperCell:
 
     def _read_force(self):
         f = np.zeros(3)
+        tau = np.zeros(3)                                   # about the tool point, world axes
+        o = np.asarray(self.links[WRENCH_LINK].entity_pose.p, float)
         n = 0
         for c in self.system.get_contacts():
             b0, b1 = c.bodies
@@ -333,12 +351,28 @@ class PiperCell:
             s0, s1 = n0 in self.tool_side, n1 in self.tool_side
             if s0 == s1 or (n0 in self.robot_links and n1 in self.robot_links):
                 continue
-            imp = sum((p.impulse for p in c.points), np.zeros(3))
             # impulse acts on bodies[0] as +imp (sapien convention), on bodies[1] as -imp
-            f += (imp if s0 else -imp) / self.dt
+            for p in c.points:
+                fp = (np.asarray(p.impulse, float) if s0 else -np.asarray(p.impulse, float)) / self.dt
+                f += fp
+                tau += np.cross(np.asarray(p.position, float) - o, fp)
             n += 1
         self.last_force = f
+        self.last_torque = tau
         self.last_force_tool_contacts = n
+
+    def wrench_tool(self, noisy: bool = True) -> np.ndarray:
+        """6-axis wrench (Fx, Fy, Fz, Mx, My, Mz) on the tool side at the tool point, in the tool link's axes
+        (HANDOFF 12.1). noisy: + per-episode offset + per-tick N(0, diag(sigma_F^2 I3, sigma_M^2 I3))."""
+        Rt = self.links[WRENCH_LINK].entity_pose.to_transformation_matrix()[:3, :3]
+        w = np.r_[Rt.T @ self.last_force, Rt.T @ self.last_torque]
+        if noisy:
+            sf = self.params.bota_sigma
+            w = w + np.asarray(self.params.bota_offset, float) + self.rng.normal(0.0, 1.0, 6) * np.r_[[sf] * 3, [sf * BOTA_SIGMA_M_PER_F] * 3]
+        return w
+
+    def tool_rotation(self) -> np.ndarray:
+        return self.links[WRENCH_LINK].entity_pose.to_transformation_matrix()[:3, :3]
 
     def bota(self):
         """Force on the tool side (world frame) as the Bota reads it: last physics step + noise."""

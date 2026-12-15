@@ -141,3 +141,29 @@ one noisy free-air reading at reset) and records "f_obs" (input of step t) and "
 - Eval / online worker: obs = [x + eps, ep.f_obs]. Checkpoint guard: GRU input dim 7.
 - Scripted baseline (straight_push) uses obs[..., :6] only.
 - Offline npz: add `f_obs_next` (collector) for the record; WM training unchanged.
+
+## SECTION 12.1 CONTRACT (2026-12-15) — policy observation = [x_g (6), W_obs (6)]; replaces F_obs of Section 12
+Done by the integrator (piper_sim/cell.py, insertion.py, blindins/piper_episode.py):
+- W = 6-axis wrench (Fx, Fy, Fz, Mx, My, Mz) on the tool side at Ramy's tool point (URDF link `tool`, rigid, upstream of
+  the hidden compliance chain) in the tool link's axes (= braid force_sensor._at_tool). Insertion axis = tool -z
+  (pressing gives Fz < 0). Torque about the tool point from the contact points.
+- Sensor model: W_obs = W_true + b_ep + n_t; n_t ~ N(0, diag(sigma_F^2 I3, sigma_M^2 I3)) per tick, sigma_F ~ U[0.1,0.4]
+  N per episode (spec.params.bota_sigma), sigma_M = 0.038 m * sigma_F (cell.BOTA_SIGMA_M_PER_F, ratio of Ramy's tare
+  spreads); b_ep = spec.params.bota_offset (6): force U[-0.41, 0.41] N, torque U[-0.026, 0.026] N m per axis.
+- Stops (cell): any tick on the noisy reading: |F_ax| or |F_lat| (port axes) > 14.7 N, or |M| > 1.91 N m
+  (cell.TORQUE_STOP_NM). advance() returns w_obs (last tick), w_true (noise-free, last tick), tmax, stop_force,
+  stop_torque, stop; f_true_mag = |W_true[:3]| (reward force, unchanged).
+- PiperEpisode: self.w_obs (reset reading, free air = b_ep + n); record keys w_obs (input of step t), w_obs_next,
+  w_true_next (6), tmax, fail_force_only, fail_torque, fail_force (= any stop), f_mag_next (= |w_true_next[:3]|).
+  f_obs / f_obs_next are gone.
+- WM: force head outputs the noise-free wrench W (6) in the tool frame (target `w_true_next`), replacing |F|;
+  per-channel scale w_scale (6,) = std of W_true per channel on the offline pool (bundle key), loss = MSE on W/w_scale.
+- Imagination: per episode sigma_F ~ U[0.1,0.4], sigma_M = 0.038 sigma_F, b_ep as above; W_obs_0 = b_ep + n (free
+  air); W_obs_t+1 = W_hat_t+1 + b_ep + n. Reward unchanged: -0.02 * |W_hat[:3]|. Stops: |W_hat[:3]| > 14.7 N (force,
+  as Section 10) OR |W_hat[3:]| > 1.91 N m (torque) -> failure; both with strict -> failure, r_T without +1.
+- Policy: obs 12-D [x+eps, W_obs]; dims 0..5 v2 stats; dims 6..11 = W_obs / w_scale (per channel, from the WM bundle,
+  stored as a buffer in the policy / checkpoint). Critic unchanged (6-D x_g + privileged). No thresholds on W anywhere
+  except the two cell stops.
+- Collector npz: w_obs_next (6), w_true_next (6), tmax, fail_torque; f_mag_next kept (= |w_true_next[:3]|).
+- Telemetry / eval add: per-channel WM wrench RMSE on contact steps (|F| >= 1 N), torque-stop rate (sim, imagination,
+  eval), force-stop rate, mean contact |F|, sliding, v_ev, success — per round.

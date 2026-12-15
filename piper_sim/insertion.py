@@ -24,7 +24,7 @@ import sapien
 from scipy.spatial.transform import Rotation as Rot
 from transforms3d.quaternions import mat2quat
 
-from piper_sim.cell import CellParams, PiperCell, ServoConfig, sample_params
+from piper_sim.cell import TORQUE_STOP_NM, CellParams, PiperCell, ServoConfig, sample_params
 from piper_sim.layout import T_GB_PLUG, tilt_rotation
 
 GOAL_P_NOM = np.array([0.48, 0.0, 0.12])
@@ -234,11 +234,18 @@ class PiperInsertion:
         strict = abs(depth_mm) < STRICT_DEPTH_MM and lat_mm < STRICT_LAT_MM and ang < STRICT_DEG
         return {"depth_left_mm": depth_mm, "lateral_mm": lat_mm, "angle_deg": ang, "strict": bool(strict)}
 
+    def wrench(self, noisy: bool = True) -> np.ndarray:
+        """6-axis Bota wrench at the tool point in tool axes (HANDOFF 12.1): the policy's sensor input W_obs (noisy:
+        + per-episode offset + per-tick noise) or the noise-free W_true (WM target)."""
+        return self.cell.wrench_tool(noisy=noisy)
+
+    def force_port_from(self, w: np.ndarray) -> np.ndarray:
+        """Force part of a tool-frame wrench in port axes. Sign: +x = force pushing the plug back out of the board,
+        so F_ax >= 0 while pressing."""
+        return -(self.R.T @ (self.cell.tool_rotation() @ np.asarray(w[:3], float)))
+
     def force_port(self, noisy: bool = True) -> np.ndarray:
-        """Force on the tool side in port axes. Sign: +x component = force pushing the plug back out of the board,
-        so F_ax = force_port()[0] >= 0 while pressing."""
-        f = self.cell.bota() if noisy else self.cell.last_force
-        return -(self.R.T @ f)
+        return self.force_port_from(self.wrench(noisy=noisy))
 
     def command(self, cmd_x: np.ndarray) -> bool:
         """Send the commanded pose (x frame) as one 20 Hz joint target. False (and hold) when IK fails."""
@@ -258,22 +265,28 @@ class PiperInsertion:
         self.cell.send_command(self.q_cmd)
 
     def advance(self) -> dict:
-        """Run one 50 ms policy period (5 physics ticks). Returns the max |axial| and |lateral| force over the ticks
-        (noisy Bota, port axes) and the force at the last tick (the same noisy reading the force-stop max saw)."""
-        fmax_ax, fmax_lat = 0.0, 0.0
+        """Run one 50 ms policy period (5 physics ticks). One noisy Bota wrench reading per tick (tool point, tool
+        axes); the cell's stops on that reading: |F_ax| or |F_lat| (port axes) > 14.7 N, |torque| > 1.91 N m.
+        Returns the tick maxima, the last tick's reading W_obs and the noise-free W_true at the last tick."""
+        fmax_ax, fmax_lat, tmax = 0.0, 0.0, 0.0
         f_true_max = 0.0
         for _ in range(SIM_STEPS_PER_ACTION):
             self.cell.tick()
-            f_last = self.force_port(noisy=True)
+            w_last = self.wrench(noisy=True)
+            f_last = self.force_port_from(w_last)
             fmax_ax = max(fmax_ax, abs(float(f_last[0])))
             fmax_lat = max(fmax_lat, float(np.hypot(f_last[1], f_last[2])))
+            tmax = max(tmax, float(np.linalg.norm(w_last[3:])))
             f_true_max = max(f_true_max, float(np.linalg.norm(self.cell.last_force)))
+        w_true = self.wrench(noisy=False)
+        stop_force = bool(fmax_ax > FORCE_STOP_N or fmax_lat > FORCE_STOP_N)
+        stop_torque = bool(tmax > TORQUE_STOP_NM)
         return {"f_ax": float(f_last[0]), "f_lat": float(np.hypot(f_last[1], f_last[2])),
-                "f_true_ax": float(self.force_port(noisy=False)[0]),
-                "f_true_mag": float(np.linalg.norm(self.cell.last_force)),     # noise-free |F| at the last tick
-                "f_obs": float(np.linalg.norm(f_last)),     # policy sensor input (Section 12): |F_true + n| at the last tick
-                "fmax_ax": fmax_ax, "fmax_lat": fmax_lat, "f_true_max": f_true_max,
-                "stop": bool(fmax_ax > FORCE_STOP_N or fmax_lat > FORCE_STOP_N)}
+                "f_true_ax": float(self.force_port_from(w_true)[0]),
+                "f_true_mag": float(np.linalg.norm(w_true[:3])),     # noise-free |F| at the last tick (reward)
+                "w_obs": w_last.copy(), "w_true": w_true.copy(),
+                "fmax_ax": fmax_ax, "fmax_lat": fmax_lat, "tmax": tmax, "f_true_max": f_true_max,
+                "stop_force": stop_force, "stop_torque": stop_torque, "stop": stop_force or stop_torque}
 
 
 def sample_episode_spec(rng: np.random.Generator, port: str, hole_yz_m, eps: np.ndarray, u_cap: float,

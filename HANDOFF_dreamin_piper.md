@@ -396,3 +396,19 @@ Giving force only to the WM or the critic does not help: the policy still cannot
   (≥ 4 rounds Cont and Cat: report online success, force-stop rate, mean contact |F|, sliding, imagined-vs-sim stop
   agreement, critic explained variance per round), then launch the full training per Section 5 if the code is not
   broken (Section 11 items 2–4 still apply; Qingxin is awake again, ask only for design changes).
+
+### 12.1 FULL 6-AXIS WRENCH instead of |F| (Qingxin, 2026-12-15 Toronto) — replaces the F_obs definition of Section 12
+Reason: |F| only says "touching or not"; the direction to the hole is in the force direction and mostly in the torque
+(pins partly on the face, partly over the hole).
+- Policy observation = [x_g (6), W_obs (6)], W = Bota wrench (Fx, Fy, Fz, Mx, My, Mz) in the tool (sensor) frame at the
+  last tick of the step. GRU 192 and action output unchanged. Per-channel normalisation (scales from the offline pool).
+- Sim / robot: W_obs = W_true + b_ep + n_t. n_t ~ N(0, diag(σ_F²·I3, σ_M²·I3)) per tick (σ_F as the cell, U[0.1,0.4] N);
+  b_ep = per-episode constant sensor offset, force U[−0.41, 0.41] N per axis (Ramy's measured offsets). Take σ_M and the
+  torque offset range from Ramy's records/cell config; if absent use σ_M = σ_F × 0.02 m and offset 0, and log it.
+- WM: force output becomes the noise-free wrench (6) in the same frame, replacing |F|; WM outputs dx (6) + W (6).
+  Imagination: W_obs = Ŵ + b_ep + n_t with the same noise model.
+- Stops (environment facts of Ramy's cell): force stop as before (any tick |F_ax| or |F_lat| > 14.7 N) PLUS the cell's
+  torque stop (1.91 N·m, as in the cell config) in sim and imagination (imagination uses Ŵ). Terminate, failure.
+- Reward unchanged: −0.02·|F| with |F| = magnitude of the noise-free force part.
+- Still a sensor input only: no thresholds on W anywhere except the cell's own stops.
+- Smoke additionally reports per-channel WM wrench RMSE on contact steps and the torque-stop rate.
