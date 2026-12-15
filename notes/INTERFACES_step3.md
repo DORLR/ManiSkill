@@ -126,3 +126,18 @@ returns "f_true_mag" = noise-free |F| (vector magnitude) at the last tick.
   `stop_agreement(stop_true (T,), f_pred (T,), thr=14.7, tol=2)` recall / precision exact and +-tol (per sequence,
   mergeable), `contact_rmse(f_true, f_pred, min_f=1.0)`, `sliding_mm(x, f_mag, min_f=1.0)` = lateral travel (y,z) of x
   while |F| >= 1 N, `mean_contact_force(f_mag, min_f=1.0)`.
+
+## SECTION 12 CONTRACT (2026-12-15) — policy observation = [x_g (6), F_obs (1)]
+Done by the integrator: `insertion.advance()` returns "f_obs" = |noisy Bota vector| at the last tick (noise
+N(0, sigma_ep^2 I3), sigma_ep = spec.params.bota_sigma ~ U[0.1, 0.4]); PiperEpisode keeps `self.f_obs` (initial value =
+one noisy free-air reading at reset) and records "f_obs" (input of step t) and "f_obs_next".
+- Policy input at step t: obs_t = [x_t + eps, F_obs_t] (7-D). F_obs_t = reading at the end of step t-1 (t = 0: reset
+  reading). Normalisation: dims 0..5 as v2 (fixed stats from the first imagined rollout, `set_stats`), dim 6 = F_obs /
+  f_scale (the WM bundle's force scale), stored in the policy (buffer) and the checkpoint. GRU 192, action unchanged.
+- Imagination: per imagined episode sigma_ep ~ U[0.1, 0.4]; F_obs_0 = |n| (start in free air); after each WM step
+  F_obs_t+1 = |F_hat_t+1 * e_ax + n|, n ~ N(0, sigma_ep^2 I3), F_hat = WM noise-free |F| clamped at 0
+  (= sqrt((F_hat + n1)^2 + n2^2 + n3^2)). No thresholds / overrides from F_obs anywhere.
+- Critic unchanged (its observation part stays the 6-D x_g; privileged input unchanged).
+- Eval / online worker: obs = [x + eps, ep.f_obs]. Checkpoint guard: GRU input dim 7.
+- Scripted baseline (straight_push) uses obs[..., :6] only.
+- Offline npz: add `f_obs_next` (collector) for the record; WM training unchanged.

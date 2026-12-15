@@ -380,3 +380,19 @@ Nobody can answer questions until ~09:00 Toronto. Do NOT use AskUserQuestion and
 5. By 08:30 Toronto write notes/MORNING_REPORT.md (English): what was done, gate numbers, runs launched (PIDs, paths,
    progress, ETA in Toronto time), first learning-curve numbers (success rate on dev, force-stop rate, mean contact |F|,
    sliding), bugs fixed, decisions taken, open questions for Qingxin. Commit everything.
+
+## 12. POLICY GETS THE FORCE READING (Qingxin, 2026-12-15 ~02:00 Toronto) — amends 9.7 and Section 10
+Reason (smoke of Section 10): with no rules, no force input, no port info and the hidden compliance (encoder pose keeps
+advancing when the plug is blocked) the policy cannot sense contact at all: Cont online success 5 % -> 0 -> 0 while the
+force-stop rate fell 95 % -> 25 % -> 3 % (it learned to stay off the board); Cat force-stop 100 % -> 83 %.
+Giving force only to the WM or the critic does not help: the policy still cannot tell "pressing" from "free".
+- Policy observation per step = [x_g (6), F_obs (1)], GRU 192 unchanged, action output unchanged.
+  F_obs = magnitude of the noisy Bota force vector at the last tick of the step (sim and robot: |F_true + n|,
+  n ~ N(0, σ_ep² I3) as in the cell; imagination: |F̂·e_ax + n| with F̂ = the WM's predicted noise-free |F| and the same
+  noise model, e_ax = insertion axis). Normalise with the WM force scale. Same definition everywhere.
+- Force is a sensor input, NOT a rule: no thresholds, no overrides. Section 10 otherwise unchanged (reward −0.02·|F|,
+  cell 14.7 N stop, WM outputs dx + |F|, critic unchanged).
+- Stop the Section 10 extended smoke (it answered the question). Implement, multi-agent review until clean, smoke
+  (≥ 4 rounds Cont and Cat: report online success, force-stop rate, mean contact |F|, sliding, imagined-vs-sim stop
+  agreement, critic explained variance per round), then launch the full training per Section 5 if the code is not
+  broken (Section 11 items 2–4 still apply; Qingxin is awake again, ask only for design changes).

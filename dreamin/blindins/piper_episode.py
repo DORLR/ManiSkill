@@ -5,7 +5,8 @@
                                                  0.08 bounds the deterministic action, stochastic exploration unclipped)
   cmd    = apply_cmd_limits(cmd, a_exec, x, eps, BOX, u_cap)
   IK -> one 20 Hz joint target -> 5 physics ticks (BRAID interpolation, delay, servo, compliance, readings)
-  x_t+1 = FK(readings);  |F|_t+1 = noise-free contact force magnitude at the last tick (reward term, WM target)
+  x_t+1 = FK(readings);  |F|_t+1 = noise-free contact force magnitude at the last tick (reward term, WM target);
+  F_obs_t+1 = |noisy Bota vector| at the last tick (policy sensor input, Section 12; policy obs = [x_g, F_obs])
   end: the cell's force stop (any tick |F_ax| or |F_lat| > 14.7 N) = failure; else strict TRUE pose at the end of the
   step = success (no hold). Both on one step -> failure.
 
@@ -30,6 +31,7 @@ class PiperEpisode:
         self.spec = spec
         self.x = env.reset(spec)
         self.cmd = self.x.copy()
+        self.f_obs = float(np.linalg.norm(env.force_port(noisy=True)))   # F_obs before the first step (free air: |n|)
         self.eps = np.asarray(spec.eps, np.float64)
         self.u_cap = float(spec.u_cap)
         self.pin_mm = float(env.pin_mm)
@@ -71,13 +73,14 @@ class PiperEpisode:
             "t": self.t, "x": x.copy(), "cmd_prev": cmd.copy(), "cmd_exec": np.asarray(cmd_exec, float).copy(),
             "x_next": x_next.copy(), "a_policy": np.asarray(a, float).copy(), "a_exec": a_exec.copy(),
             "f_ax_next": fr["f_ax"], "f_true_ax_next": fr["f_true_ax"], "f_mag_next": fr["f_true_mag"],
+            "f_obs": self.f_obs, "f_obs_next": fr["f_obs"],
             "fmax_ax": fr["fmax_ax"], "fmax_lat": fr["fmax_lat"], "f_true_max": fr["f_true_max"],
             "strict_true": tr["strict"], "strict_enc": strict_enc, "depth_left_mm": tr["depth_left_mm"],
             "lateral_mm": tr["lateral_mm"], "angle_deg": tr["angle_deg"],
             "success": self.success, "fail_force": self.fail_force,
         }
         self.log.append(rec)
-        self.x, self.cmd = x_next, np.asarray(cmd_exec, float)
+        self.x, self.cmd, self.f_obs = x_next, np.asarray(cmd_exec, float), fr["f_obs"]
         self.t += 1
         self.done = self.success or self.fail_force
         return rec
