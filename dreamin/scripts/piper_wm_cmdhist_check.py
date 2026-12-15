@@ -40,7 +40,7 @@ from blindins.cat_wm import (  # noqa: E402
     workspace_mask_np,
 )
 from blindins.cont_wm import ContMSEWorldModelEnsemble  # noqa: E402
-from blindins.core import wrench_scales  # noqa: E402
+from blindins.core import wm_force_target, wrench_scales  # noqa: E402
 
 CONTACT_FR_MM = -1.0
 
@@ -142,7 +142,7 @@ def main() -> None:
     is_val = np.isin(traj, val_ids)
     ws = workspace_mask_np(x, pin, min_fr_mm=args.min_fr_mm) & workspace_mask_np(x + dx_all, pin, min_fr_mm=args.min_fr_mm)
     cond0 = np.zeros((len(x), 0), np.float32)
-    f_next = z["w_true_next"].astype(np.float32)         # WM wrench target (HANDOFF 12.1)
+    f_next = wm_force_target(z["w_true_next"], z["f_peak_next"])   # WM target [W, p] (HANDOFF 13)
     w_obs_next = z["w_obs_next"].astype(np.float32)
     fit = extract_1step_transitions(x, xc, dx_all, pin, cond0, traj, t_arr, (~is_val) & ws, f_next)
     val = extract_1step_transitions(x, xc, dx_all, pin, cond0, traj, t_arr, is_val & ws, f_next)

@@ -31,7 +31,7 @@ from blindins.cat_wm import (
     _resolve_device,
     check_w_scale,
 )
-from blindins.core import FREE_SPACE_GATE_MM, U_PHYS, V_PHYS
+from blindins.core import FREE_SPACE_GATE_MM, U_PHYS, V_PHYS, WM_F_DIM
 
 
 class ContMSEWorldModel(nn.Module):
@@ -56,11 +56,11 @@ class ContMSEWorldModel(nn.Module):
         self.out_head = nn.Sequential(
             nn.Linear(self.width, self.head_hidden),
             nn.SiLU(),
-            nn.Linear(self.head_hidden, 12),
+            nn.Linear(self.head_hidden, 6 + WM_F_DIM),
         )
 
     def forward_norm(self, feat_norm: torch.Tensor) -> torch.Tensor:
-        """(B, 12): columns 0..5 are dx / dx_sd, columns 6..11 are W_{t+1} / w_scale."""
+        """(B, 13): columns 0..5 are dx / dx_sd, columns 6..12 are [W_{t+1}, p_t] / w_scale (HANDOFF 13)."""
         h = self.in_proj(feat_norm)
         for blk in self.blocks:
             h = blk(h)
@@ -133,7 +133,7 @@ class ContMSEWorldModelEnsemble(nn.Module):
         self.register_buffer("sd", torch.ones(self.in_dim, dtype=torch.float32))
         self.register_buffer("dx_sd", dx_sd_t.clamp(min=1e-3))
         # Per-channel wrench scale (N, N m); 0 = not set yet (set_force_stats must be called before training).
-        self.register_buffer("w_scale", torch.zeros(6, dtype=torch.float32))
+        self.register_buffer("w_scale", torch.zeros(WM_F_DIM, dtype=torch.float32))
         # Per-channel std of the noisy reading W_obs (policy observation scale, DECISIONS 25)
         self.register_buffer("w_obs_scale", torch.zeros(6, dtype=torch.float32))
         self.register_buffer("u_feat_cap", torch.tensor(CAT_WM_U_FEAT_CAP, dtype=torch.float32))
@@ -183,10 +183,10 @@ class ContMSEWorldModelEnsemble(nn.Module):
 
     @torch.no_grad()
     def set_force_stats(self, w_scale, w_obs_scale) -> None:
-        """Set the per-channel wrench scales (6,) (N, N m) of the offline pool (HANDOFF 12.1, DECISIONS 25): `w_scale`
+        """Set the per-channel scales (w_scale (7,) for [W, p], w_obs_scale (6,)) (N, N m) of the offline pool (HANDOFF 12.1, DECISIONS 25): `w_scale`
         = WM loss / target scale (max(std W_true, noise floor)), `w_obs_scale` = std of the noisy reading W_obs (the
         policy's observation scale, stored here so it travels with the bundle)."""
-        self.w_scale.copy_(check_w_scale(w_scale, where="w_scale"))
+        self.w_scale.copy_(check_w_scale(w_scale, where="w_scale", dim=WM_F_DIM))
         self.w_obs_scale.copy_(check_w_scale(w_obs_scale, where="w_obs_scale"))
 
     def _check_force_stats(self) -> None:
@@ -393,7 +393,7 @@ class ContMSEWorldModelEnsemble(nn.Module):
         """1-step rollout via PETS/MBPO TS1 (`min_p < 1.0`) or ensemble mean (`min_p >= 1.0`).
 
         Returns (x_next, r_pred[, epistemic][, w_next]); with `return_force` the last element is the noise-free
-        wrench W at the end of the step, (B, 6) in N / N m (tool frame), from the same member choice as dx.
+        WM force output [W (6, N / N m, tool frame, end of step), p (per-step peak stop force, N)] (B, 7) (HANDOFF 13).
         """
         if return_force:
             self._check_force_stats()
@@ -409,10 +409,10 @@ class ContMSEWorldModelEnsemble(nn.Module):
             if return_mi:
                 out.append(torch.empty((0,), dtype=feat_n.dtype, device=feat_n.device))
             if return_force:
-                out.append(torch.empty((0, 6), dtype=feat_n.dtype, device=feat_n.device))
+                out.append(torch.empty((0, WM_F_DIM), dtype=feat_n.dtype, device=feat_n.device))
             return tuple(out)
 
-        preds_all = torch.stack([mem.forward_norm(feat_n) for mem in self.members], dim=0)  # (E, B, 12)
+        preds_all = torch.stack([mem.forward_norm(feat_n) for mem in self.members], dim=0)  # (E, B, 13)
         if float(min_p) >= 1.0 or self.n_members == 1:
             out_norm = preds_all.mean(dim=0)
         else:
@@ -455,7 +455,7 @@ class ContMSEWorldModelEnsemble(nn.Module):
         cond: torch.Tensor,
         pin: torch.Tensor,
     ) -> torch.Tensor:
-        """Ensemble-mean noise-free wrench W at the end of the step, (B, 6) in N / N m."""
+        """Ensemble-mean WM force output [W (6, N / N m, end of step), p (N, per-step peak)] (B, 7) (HANDOFF 13)."""
         self._check_force_stats()
         feat_n = self._norm_feat(hist_x, hist_xc, cmd, cond, pin)
         w_norm = sum(mem.forward_norm(feat_n)[:, 6:] for mem in self.members) / float(self.n_members)
@@ -524,7 +524,7 @@ class ContMSEWorldModelEnsemble(nn.Module):
                 f"Incompatible WM bundle feature_mode={cfg.get('feature_mode')!r} in_dim={cfg.get('in_dim')!r}"
             )
         sd = bundle["state_dict"]
-        check_w_scale(sd.get("w_scale"), where="WM bundle w_scale")
+        check_w_scale(sd.get("w_scale"), where="WM bundle w_scale", dim=WM_F_DIM)
         check_w_scale(sd.get("w_obs_scale"), where="WM bundle w_obs_scale")
         ens = cls(
             dx_sd=sd["dx_sd"],

@@ -12,10 +12,10 @@ R=/mnt/storage3/qingxin/dreamin_piper
 PY="$R/envs/wmins_piper/bin/python"
 export PYTHONPATH="$R:$R/dreamin"
 cd "$R/dreamin"
-DATA="$R/data"; RUNS="$R/runs_piper"; RES="$R/results_piper"; LOGS="$R/runs_piper/logs"
+DATA="$R/data"; RUNS="${RUNS_DIR:-$R/runs_piper}"; RES="${RES_DIR:-$R/results_piper}"; LOGS="$RUNS/logs"   # HANDOFF 13 rerun: RUNS_DIR/RES_DIR/STATES_NAME
 mkdir -p "$DATA" "$RUNS" "$RES" "$LOGS"
 STATUS="$LOGS/pipeline_status.tsv"
-STATES="$DATA/piper_train_states.npz"
+STATES="$DATA/${STATES_NAME:-piper_train_states.npz}"
 SEED_EVAL=20261208
 ROUNDS=18; LAST=$((ROUNDS - 1))
 TRAIN_WORKERS="${TRAIN_WORKERS:-4}"   # per training run; 3 concurrent runs -> 3 + 12 processes
@@ -37,6 +37,7 @@ pool_done() {  # the full offline pool without rules (HANDOFF 10) with the 6-axi
 assert m.get("complete") is True and m.get("total_rows") == 153600 and m.get("smoke_limit_grasps") == 0
 assert m.get("rules") == "none" and "force_stop" in m and "contact" in m and "rule_counts" not in m and "r2_fires_per_traj" not in m
 assert m.get("wrench") == "tool_point_6axis" and "torque_gt_1p91" in m["force_stop"]
+assert m.get("f_peak") == "per_step_noise_free_stop_quantity"
 assert m.get("trajs_per_grasp") == 40 and m.get("steps_per_traj") == 120 and m.get("n_train_grasps") == 32 and m.get("seed") == 20261214' "$1" 2>/dev/null
 }
 run_step() {  # run_step <name> <done-file> <cmd...>

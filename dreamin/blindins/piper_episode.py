@@ -77,6 +77,7 @@ class PiperEpisode:
             "w_obs": self.w_obs.copy(), "w_obs_next": fr["w_obs"], "w_true_next": fr["w_true"],
             "tmax": fr["tmax"], "fail_force_only": fr["stop_force"], "fail_torque": fr["stop_torque"],
             "fmax_ax": fr["fmax_ax"], "fmax_lat": fr["fmax_lat"], "f_true_max": fr["f_true_max"],
+            "f_peak_next": fr["f_peak"],
             "strict_true": tr["strict"], "strict_enc": strict_enc, "depth_left_mm": tr["depth_left_mm"],
             "lateral_mm": tr["lateral_mm"], "angle_deg": tr["angle_deg"],
             "success": self.success, "fail_force": self.fail_force,

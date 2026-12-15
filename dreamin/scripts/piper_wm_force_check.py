@@ -69,7 +69,7 @@ def wm_force(wm, hx, hxc, cmd, pin, extra_dim, min_p, device, chunk=8192) -> np.
         res = wm.step(T(hx[r]), T(hxc[r]), T(cmd[r]), torch.zeros((len(cmd[r]), extra_dim), device=device), T(pin[r]),
                       min_p=min_p, return_force=True)
         out.append(res[-1].float().cpu().numpy())
-    return np.concatenate(out).astype(np.float64).reshape(-1, 6)
+    return np.concatenate(out).astype(np.float64).reshape(-1, 7)[:, :6]   # HANDOFF 13: [W, p] -> W
 
 
 def to_sequences(traj: np.ndarray, *cols: np.ndarray):

@@ -84,6 +84,9 @@ from blindins.core import (  # noqa: E402
     apply_cmd_limits,
     assert_test_split_integrity,
     imagined_w_obs,
+    imagined_peak_stop,
+    wm_force_target,
+    WM_F_DIM,
     reward,
     sample_wrench_sensor,
     strict_pose,
@@ -435,7 +438,7 @@ def collect_imagined_rollout(
         alive = torch.ones((B,), dtype=torch.bool, device=device)
         succ_any = torch.zeros((B,), dtype=torch.bool, device=device)
         fail_any = torch.zeros((B,), dtype=torch.bool, device=device)
-        fstop_any = torch.zeros((B,), dtype=torch.bool, device=device)   # force stop (|W_hat[:3]| > 14.7 N)
+        fstop_any = torch.zeros((B,), dtype=torch.bool, device=device)   # force stop (max_k p_hat + n_k > 14.7 N, HANDOFF 13)
         tstop_any = torch.zeros((B,), dtype=torch.bool, device=device)   # torque stop (|W_hat[3:]| > 1.91 N m)
         f_contact_sum = torch.zeros((), dtype=torch.float32, device=device)  # |F| summed over contact steps
         n_contact = torch.zeros((), dtype=torch.float32, device=device)
@@ -465,9 +468,12 @@ def collect_imagined_rollout(
             a_exec = limit_action_t(u_act * act_scale)
             prev_cmd = cmd
             cmd_new = apply_cmd_limits(cmd, a_exec, x_cur, eps, box, u_cap=u_cap)
-            xn_new, rp, mi, w_hat = wm.step(hx[:, -4:], hxc[:, -3:], cmd_new, cond, pin, min_p=min_p,
+            xn_new, rp, mi, f_hat = wm.step(hx[:, -4:], hxc[:, -3:], cmd_new, cond, pin, min_p=min_p,
                                             return_mi=True, return_force=True)
-            fstop_t, tstop_t, f_mag = _wrench_stops(w_hat)
+            w_hat = f_hat[:, :W_DIM]                                     # end-of-step noise-free wrench
+            _fstop_end_unused, tstop_t, f_mag = _wrench_stops(w_hat)    # torque stop + |F| for the reward (unchanged)
+            # HANDOFF 13: force stop on the predicted per-step peak with per-tick sensor noise, as the cell tests it
+            fstop_t = imagined_peak_stop(f_hat[:, W_DIM], w_sigma, w_bias, float(F_STOP_N))
             fail_t = fstop_t | tstop_t
             strict_t = strict_pose(xn_new, pin)
             succ_t = strict_t & ~fail_t  # HANDOFF 9.2: both on one step -> failure
@@ -752,6 +758,7 @@ def _real_rollout_worker(job: tuple) -> dict:
             x_traj = np.zeros((steps + 1, 6), dtype=np.float32)
             xc_traj = np.zeros((steps, 6), dtype=np.float32)
             w_true_next = np.zeros((steps, W_DIM), dtype=np.float32)
+            f_peak_next = np.zeros((steps,), dtype=np.float32)   # HANDOFF 13 per-step noise-free peak
             x_traj[0] = ep.x.astype(np.float32)
 
             pi.reset(1)
@@ -771,6 +778,7 @@ def _real_rollout_worker(job: tuple) -> dict:
                 x_traj[t + 1] = np.asarray(rec["x_next"], dtype=np.float32)
                 xc_traj[t] = np.asarray(rec["cmd_exec"], dtype=np.float32)
                 w_true_next[t] = np.asarray(rec["w_true_next"], dtype=np.float32)
+                f_peak_next[t] = float(rec["f_peak_next"])
                 f_max = max(f_max, abs(float(rec["fmax_ax"])), abs(float(rec["fmax_lat"])))
                 if ep.fail_force:  # any cell stop on this step: split into axial / lateral force and torque
                     stop_ax = bool(rec["fail_force_only"]) and abs(float(rec["fmax_ax"])) > float(F_STOP_N)
@@ -799,6 +807,9 @@ def _real_rollout_worker(job: tuple) -> dict:
                     "x": x_traj[: T_ep + 1].copy(),
                     "xc": xc_traj[:T_ep].copy(),
                     "w_true_next": w_true_next[:T_ep].copy(),
+                    "f_peak_next": f_peak_next[:T_ep].copy(),
+                    "bota_sigma": float(spec.params.bota_sigma),                      # this episode's sensor model
+                    "bota_offset": np.asarray(spec.params.bota_offset, np.float32).copy(),  # (HANDOFF 13 stop agreement)
                     "fail_force": bool(ep.fail_force),  # any cell stop; if True, the stop is on the last step T_ep - 1
                     "pin": L_mm,
                 },
@@ -813,7 +824,7 @@ def _real_rollout_worker(job: tuple) -> dict:
                         out["cmd"].append(xc_traj[t0])
                         out["pin"].append(L_mm)
                         out["dx"].append(x_traj[t0 + 1] - x_traj[t0])
-                        out["f"].append(w_true_next[t0])
+                        out["f"].append(np.r_[w_true_next[t0], f_peak_next[t0]].astype(np.float32))   # [W, p]
             # Also record contact-free steps to validate & refit the linear free-space anchor (r_pred) online
             if T_ep >= 2:
                 for t0 in range(1, T_ep):
@@ -960,7 +971,7 @@ def collect_online_real_round(
             cmd_all.append(np.asarray(res["cmd"], dtype=np.float32))
             pin_all.append(np.asarray(res["pin"], dtype=np.float32))
             dx_all.append(np.asarray(res["dx"], dtype=np.float32))
-            f_all.append(np.asarray(res["f"], dtype=np.float32).reshape(-1, W_DIM))
+            f_all.append(np.asarray(res["f"], dtype=np.float32).reshape(-1, WM_F_DIM))
         if res.get("free_hx"):
             fhx_all.append(np.asarray(res["free_hx"], dtype=np.float32))
             fcmd_all.append(np.asarray(res["free_cmd"], dtype=np.float32))
@@ -1078,14 +1089,31 @@ def force_telemetry(
     finally:
         if was_tr:
             wm.train()
-    fstop_p, tstop_p, _ = _wrench_stops(w_pred_t)
+    # HANDOFF 13: predicted force stop = max_k (p_hat + n_k) > 14.7 N with each episode's own sensor model
+    # (sigma_F, offset); torque stop unchanged (|W_hat[3:]| > 1.91 N m)
+    sig_l, off_l = [], []
+    for e in eps_l:
+        T = len(e["xc"])
+        sf = float(e["bota_sigma"])
+        sig_l.append(np.tile(np.r_[[sf] * 3, [sf * BOTA_SIGMA_M_PER_F] * 3].astype(np.float32), (T, 1)))
+        off_l.append(np.tile(np.asarray(e["bota_offset"], np.float32).reshape(1, W_DIM), (T, 1)))
+    sig_t = torch.as_tensor(np.concatenate(sig_l), device=device)
+    off_t = torch.as_tensor(np.concatenate(off_l), device=device)
+    _fend_p, tstop_p, _ = _wrench_stops(w_pred_t[:, :W_DIM])
+    fstop_p = imagined_peak_stop(w_pred_t[:, W_DIM], sig_t, off_t, float(F_STOP_N))
+    fstop_p_nf = w_pred_t[:, W_DIM] > float(F_STOP_N)               # noise-free p_hat > 14.7 N (diagnostic only)
     stop_pred = (fstop_p | tstop_p).cpu().numpy()
-    w_pred = w_pred_t.cpu().numpy().astype(np.float64)
+    stop_pred_nf = (fstop_p_nf | tstop_p).cpu().numpy()
+    p_pred = w_pred_t[:, W_DIM].cpu().numpy().astype(np.float64)
+    w_pred = w_pred_t[:, :W_DIM].cpu().numpy().astype(np.float64)
     w_rm_l, f_rm_l, stop_l, mcf_l, slide_l, o = [], [], [], [], [], 0
+    p_rm_l, stop_nf_l = [], []
     for e in eps_l:
         T = len(e["xc"])
         wp = w_pred[o:o + T]
         sp = stop_pred[o:o + T]
+        sp_nf = stop_pred_nf[o:o + T]
+        pp = p_pred[o:o + T]
         o += T
         wt = np.asarray(e["w_true_next"], np.float64).reshape(T, W_DIM)
         ft = np.linalg.norm(wt[:, :3], axis=-1)
@@ -1094,6 +1122,8 @@ def force_telemetry(
         w_rm_l.append(wrench_contact_rmse(wt, wp))
         f_rm_l.append(contact_rmse(ft, np.linalg.norm(wp[:, :3], axis=-1)))
         stop_l.append(stop_agreement(stop_true, stop_pred=sp, tol=2))
+        stop_nf_l.append(stop_agreement(stop_true, stop_pred=sp_nf, tol=2))
+        p_rm_l.append(contact_rmse(np.asarray(e["f_peak_next"], np.float64).reshape(T), pp))
         mcf_l.append(mean_contact_force(ft))
         slide_l.append(sliding_mm(np.asarray(e["x"], np.float64)[1:], ft))  # |F|_t+1 is the force at x[t+1]
     wrm = merge_wrench_contact_rmse(w_rm_l)
@@ -1106,7 +1136,10 @@ def force_telemetry(
         "wm_w_bias_contact": wrm["bias"],
         "wm_f_rmse_contact_n": frm["rmse"],  # |F| = |W[:3]|
         "n_contact_steps": n_ct,
-        "wm_stop": merge_stop_agreement(stop_l),
+        "wm_stop": merge_stop_agreement(stop_l),              # HANDOFF 13 stop: max_k (p_hat + n_k) > 14.7 N or torque
+        "wm_stop_noisefree": merge_stop_agreement(stop_nf_l),  # diagnostic: p_hat > 14.7 N without tick noise
+        "wm_p_rmse_contact_n": merge_contact_rmse(p_rm_l)["rmse"],  # per-step peak p (HANDOFF 13)
+        "wm_p_bias_contact_n": merge_contact_rmse(p_rm_l).get("bias"),
         "wm_pred_stop_steps": int(stop_pred.sum()),
         "wm_pred_force_stop_steps": int(fstop_p.sum().item()),
         "wm_pred_torque_stop_steps": int(tstop_p.sum().item()),
@@ -1295,18 +1328,22 @@ def main() -> None:
             )
         if "cond" in raw_z:
             raise ValueError(f"{states_path} has a 'cond' array; the PiPER WM has no port/grasp condition")
-        for _wk in ("w_true_next", "w_obs_next"):
+        for _wk in ("w_true_next", "w_obs_next", "f_peak_next"):
             if _wk not in raw_z:
                 raise ValueError(f"{states_path} has no {_wk!r} (WM wrench target / obs scale, HANDOFF 12.1): "
                                  f"re-collect the pool")
         z = {k: raw_z[k] for k in ("x", "xc", "dx", "traj", "t", "grasp", "port", "pin_mm", "w_true_next",
-                                   "w_obs_next")}
+                                   "w_obs_next", "f_peak_next")}
     z["grasp"] = np.asarray(z["grasp"], dtype=np.int64)
     z["pin_mm"] = np.asarray(z["pin_mm"], dtype=np.float32)
     for _wk in ("w_true_next", "w_obs_next"):
         z[_wk] = np.asarray(z[_wk], dtype=np.float32)
         if z[_wk].shape != (len(z["x"]), W_DIM) or not bool(np.isfinite(z[_wk]).all()):
             raise ValueError(f"{states_path}: {_wk} must be finite ({len(z['x'])}, {W_DIM}), got {z[_wk].shape}")
+    z["f_peak_next"] = np.asarray(z["f_peak_next"], dtype=np.float32).reshape(-1)
+    if z["f_peak_next"].shape != (len(z["x"]),) or not bool(np.isfinite(z["f_peak_next"]).all()):
+        raise ValueError(f"{states_path}: f_peak_next must be finite ({len(z['x'])},), got {z['f_peak_next'].shape}")
+    z["wm_f"] = wm_force_target(z["w_true_next"], z["f_peak_next"])   # WM force target [W, p] (HANDOFF 13)
     cond = np.zeros((len(z["x"]), 0), dtype=np.float32)  # PiPER: zero-width WM condition slot
     is_test = ~np.isin(z["grasp"], list(split_gids["train"]))
     assert_test_split_integrity(z, is_test, split_gids=split_gids)
@@ -1331,10 +1368,10 @@ def main() -> None:
     fit_mask = (~is_test) & (~val_mask) & ws
     val_tr_mask = (~is_test) & val_mask & ws
     hx_f, hxc_f, cmd_f, cd_f, pn_f, dx_f, f_f = extract_1step_transitions(
-        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], fit_mask, f=z["w_true_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], fit_mask, f=z["wm_f"]
     )
     hx_v, hxc_v, cmd_v, cd_v, pn_v, dx_v, f_v = extract_1step_transitions(
-        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], val_tr_mask, f=z["w_true_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], val_tr_mask, f=z["wm_f"]
     )
     if len(hx_f) < 1000 or len(hx_v) < 100:
         raise RuntimeError(f"Insufficient transitions: fit={len(hx_f)}, val={len(hx_v)}")
@@ -1345,10 +1382,10 @@ def main() -> None:
     free_fit_mask = (~is_test) & (~val_mask) & (fr_all < -float(FREE_SPACE_GATE_MM)) & finite_fs
     free_val_mask = (~is_test) & val_mask & (fr_all < -float(FREE_SPACE_GATE_MM)) & finite_fs
     hx_fs, _hxc_fs, cmd_fs, _cd_fs, pn_fs, dx_fs, _f_fs = extract_1step_transitions(
-        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], free_fit_mask, f=z["w_true_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], free_fit_mask, f=z["wm_f"]
     )
     hx_fsv, _hxc_fsv, cmd_fsv, _cd_fsv, pn_fsv, dx_fsv, _f_fsv = extract_1step_transitions(
-        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], free_val_mask, f=z["w_true_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], free_val_mask, f=z["wm_f"]
     )
     A_lin, B_lin = fit_free_space_anchor(hx_fs, cmd_fs, dx_fs, pin_mm=pn_fs)
     _free_fit = ((hx_fs[:, -1, 0] + pn_fs) < -float(FREE_SPACE_GATE_MM)) & ((hx_fs[:, -1, 0] + pn_fs + dx_fs[:, 0]) < -1.0)
@@ -1489,7 +1526,8 @@ def main() -> None:
             raise ValueError(f"Resume obs_consts mismatch: checkpoint={ck.get('obs_consts')!r} vs {_OBS_CONSTS!r}")
         _check_policy_obs_dim(ck["policy"], f"resume {state_path}")
         for _sk in ("w_scale", "w_obs_scale"):
-            check_w_scale(ck.get("wm_bundle", {}).get("state_dict", {}).get(_sk), where=f"resume {state_path} WM {_sk}")
+            check_w_scale(ck.get("wm_bundle", {}).get("state_dict", {}).get(_sk), where=f"resume {state_path} WM {_sk}",
+                              dim=WM_F_DIM if _sk == "w_scale" else W_DIM)
         saved_gids = {int(k) for k in ck.get("grasp_stats", {}).keys()}
         if not saved_gids.issubset(split_gids["train"]):
             raise ValueError(f"LEAKAGE VIOLATION in saved grasp_stats: {sorted(saved_gids - split_gids['train'])}")
@@ -1554,7 +1592,8 @@ def main() -> None:
                 if bundle_gate != use_free_space_gate:
                     raise ValueError(f"--init-wm use_free_space_gate={bundle_gate} != {use_free_space_gate}")
                 for _sk in ("w_scale", "w_obs_scale"):
-                    check_w_scale(bundle["state_dict"].get(_sk), where=f"--init-wm {init_p} {_sk}")
+                    check_w_scale(bundle["state_dict"].get(_sk), where=f"--init-wm {init_p} {_sk}",
+                              dim=WM_F_DIM if _sk == "w_scale" else W_DIM)
                 wm.load_state_dict(bundle["state_dict"], strict=True)
                 wm.eval()
                 A_lin = wm.A_lin.detach().cpu().numpy().astype(np.float32)

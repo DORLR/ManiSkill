@@ -1,6 +1,6 @@
 """Per-round learning-curve table of PiPER runs (MORNING_REPORT): online success, sim force-stop (ax / lat) and
 torque-stop rates, imagination force/torque-stop and strict rates, mean contact |F| (sim), sliding per episode,
-critic explained variance. Usage: piper_round_table.py <runs_dir> [run ...]"""
+WM one-step stop recall / precision (exact, +-2 steps; HANDOFF 13), critic explained variance. Usage: piper_round_table.py <runs_dir> [run ...]"""
 from __future__ import annotations
 
 import json
@@ -20,6 +20,8 @@ def rows(path: Path):
             "ff_ax": ro.get("force_stop_ax_rate"), "ff_lat": ro.get("force_stop_lat_rate"),
             "tf": ro.get("torque_stop_rate"), "img_succ": p.get("img_strict_rate"),
             "img_ff": p.get("img_force_stop_rate"), "img_tf": p.get("img_torque_stop_rate"),
+            "rec": (ft.get("wm_stop") or {}).get("recall_exact"), "pre": (ft.get("wm_stop") or {}).get("precision_exact"),
+            "rec2": (ft.get("wm_stop") or {}).get("recall_tol"), "pre2": (ft.get("wm_stop") or {}).get("precision_tol"),
             "F": ft.get("sim_f_contact_mean_n"), "slide": ft.get("sim_sliding_mm_per_ep"), "v_ev": p.get("v_ev"),
         }
 
@@ -34,11 +36,11 @@ def main():
     for n in names:
         print(f"\n#### {n}\n")
         print("| round | success | force stop (ax/lat) | torque stop | img success | img force stop | img torque stop | "
-              "mean contact F (N) | sliding mm/ep | critic EV |")
-        print("|---|---|---|---|---|---|---|---|---|---|")
+              "stop recall/prec exact | stop recall/prec +-2 | mean contact F (N) | sliding mm/ep | critic EV |")
+        print("|---|---|---|---|---|---|---|---|---|---|---|---|")
         for r in rows(root / n / "metrics.jsonl"):
             print(f"| {r['round']} | {fmt(r['succ'])} | {fmt(r['ff'])} ({fmt(r['ff_ax'])}/{fmt(r['ff_lat'])}) | "
-                  f"{fmt(r['tf'])} | {fmt(r['img_succ'])} | {fmt(r['img_ff'])} | {fmt(r['img_tf'])} | {fmt(r['F'], 1)} | "
+                  f"{fmt(r['tf'])} | {fmt(r['img_succ'])} | {fmt(r['img_ff'])} | {fmt(r['img_tf'])} | {fmt(r['rec'])}/{fmt(r['pre'])} | {fmt(r['rec2'])}/{fmt(r['pre2'])} | {fmt(r['F'], 1)} | "
                   f"{fmt(r['slide'], 1)} | {fmt(r['v_ev'])} |")
 
 

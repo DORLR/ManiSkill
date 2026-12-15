@@ -45,11 +45,13 @@ from blindins.core import (
     V_PHYS,
     apply_cmd_limits,
     W_DIM,
+    WM_F_DIM,
     assert_test_split_integrity,
     imagined_w_obs,
     reward,
     sample_wrench_sensor,
     strict_pose,
+    wm_force_target,
 )
 
 # Pure-Markov 13D input features per transition (zero copycat history shortcut!):
@@ -62,13 +64,14 @@ CAT_WM_IN_DIM = CAT_WM_BASE_DIM
 CAT_WM_FEATURE_MODE = "markov13"
 
 
-def check_w_scale(w_scale, where: str = "w_scale") -> torch.Tensor:
-    """Per-channel wrench scale (HANDOFF 12.1): (6,) finite > 0, returned as a float32 CPU tensor."""
+def check_w_scale(w_scale, where: str = "w_scale", dim: int = W_DIM) -> torch.Tensor:
+    """Per-channel scale (HANDOFF 12.1 / 13): (dim,) finite > 0 (6 = W_obs scale, 7 = WM target [W, p] scale),
+    returned as a float32 CPU tensor."""
     if w_scale is None:
         raise ValueError(f"{where}: no wrench scale w_scale")
     t = torch.as_tensor(w_scale).detach().to(device="cpu", dtype=torch.float32).clone()
-    if t.shape != (W_DIM,) or not bool(torch.isfinite(t).all().item()) or not bool((t > 0).all().item()):
-        raise ValueError(f"{where}: wrench scale must be finite > 0 with shape ({W_DIM},), got {w_scale!r}")
+    if t.shape != (int(dim),) or not bool(torch.isfinite(t).all().item()) or not bool((t > 0).all().item()):
+        raise ValueError(f"{where}: wrench scale must be finite > 0 with shape ({int(dim)},), got {w_scale!r}")
     return t
 
 
@@ -292,7 +295,7 @@ class CatARWorldModel(nn.Module):
             ]
         )
         # Small regression head on the shared trunk: W_{t+1} / w_scale (6 channels)
-        self.force_head = nn.Sequential(nn.Linear(width, head_hidden), nn.SiLU(), nn.Linear(head_hidden, W_DIM))
+        self.force_head = nn.Sequential(nn.Linear(width, head_hidden), nn.SiLU(), nn.Linear(head_hidden, WM_F_DIM))
 
     def force_norm(self, h: torch.Tensor) -> torch.Tensor:
         """Normalised wrench prediction (B, 6) from trunk features `h`."""
@@ -409,7 +412,7 @@ class CatARWorldModelEnsemble(nn.Module):
         self.register_buffer("symlog_alpha", a_t)
         self.register_buffer("bin_idx", torch.arange(self.n_bins, dtype=torch.int64))
         # Per-channel wrench scale (N, N m); 0 = not set yet (set_force_stats must be called before training).
-        self.register_buffer("w_scale", torch.zeros(W_DIM, dtype=torch.float32))
+        self.register_buffer("w_scale", torch.zeros(WM_F_DIM, dtype=torch.float32))
         # Per-channel std of the noisy reading W_obs (policy observation scale, DECISIONS 25)
         self.register_buffer("w_obs_scale", torch.zeros(W_DIM, dtype=torch.float32))
         self.register_buffer("u_feat_cap", torch.tensor(CAT_WM_U_FEAT_CAP, dtype=torch.float32))
@@ -469,10 +472,10 @@ class CatARWorldModelEnsemble(nn.Module):
 
     @torch.no_grad()
     def set_force_stats(self, w_scale, w_obs_scale) -> None:
-        """Set the per-channel wrench scales (6,) (N, N m) of the offline pool (HANDOFF 12.1, DECISIONS 25): `w_scale`
+        """Set the per-channel scales (w_scale (7,) for [W, p], w_obs_scale (6,)) (N, N m) of the offline pool (HANDOFF 12.1, DECISIONS 25): `w_scale`
         = WM loss / target scale (max(std W_true, noise floor)), `w_obs_scale` = std of the noisy reading W_obs (the
         policy's observation scale, stored here so it travels with the bundle)."""
-        self.w_scale.copy_(check_w_scale(w_scale, where="w_scale"))
+        self.w_scale.copy_(check_w_scale(w_scale, where="w_scale", dim=WM_F_DIM))
         self.w_obs_scale.copy_(check_w_scale(w_obs_scale, where="w_obs_scale"))
 
     def _check_force_stats(self) -> None:
@@ -718,7 +721,7 @@ class CatARWorldModelEnsemble(nn.Module):
                    `min_p = 0.15` gives stochastic mode sampling with zero 40-step wall-leak roulette.
             return_mi: if True, also returns `(B,)` epistemic Shannon Mutual Information `H[mean p_m] - mean H[p_m]`
                    (Depeweg et al., ICML 2018), which vanishes on bimodal true holes and spikes on OOD seams.
-            return_force: if True, the last returned element is the noise-free wrench W at the end of the step, (B, 6) in
+            return_force: if True, the last returned element is the WM force output [W (6), p (1)] (HANDOFF 13), (B, 7) in
                    N / N m (tool frame), the member mean of the wrench head (the same member pooling as the dx decode).
         """
         if return_force:
@@ -735,7 +738,7 @@ class CatARWorldModelEnsemble(nn.Module):
             if return_mi:
                 out.append(torch.empty((0,), dtype=feat_n.dtype, device=feat_n.device))
             if return_force:
-                out.append(torch.empty((0, W_DIM), dtype=feat_n.dtype, device=feat_n.device))
+                out.append(torch.empty((0, WM_F_DIM), dtype=feat_n.dtype, device=feat_n.device))
             return tuple(out)
         hs = [mem.encode_trunk(feat_n) for mem in self.members]
 
@@ -815,7 +818,7 @@ class CatARWorldModelEnsemble(nn.Module):
         cond: torch.Tensor,
         pin: torch.Tensor,
     ) -> torch.Tensor:
-        """Ensemble-mean noise-free wrench W at the end of the step, (B, 6) in N / N m."""
+        """Ensemble-mean WM force output [W (6, N / N m, end of step), p (N, per-step peak)] (B, 7) (HANDOFF 13)."""
         self._check_force_stats()
         feat_n = self._norm_feat(hist_x, hist_xc, cmd, cond, pin)
         w_norm = sum(mem.force_norm(mem.encode_trunk(feat_n)) for mem in self.members) / float(self.n_members)
@@ -890,7 +893,7 @@ class CatARWorldModelEnsemble(nn.Module):
                 f"expected feature_mode={CAT_WM_FEATURE_MODE!r} in_dim={CAT_WM_BASE_DIM}+extra_dim."
             )
         sd = bundle["state_dict"]
-        check_w_scale(sd.get("w_scale"), where="WM bundle w_scale")
+        check_w_scale(sd.get("w_scale"), where="WM bundle w_scale", dim=WM_F_DIM)
         check_w_scale(sd.get("w_obs_scale"), where="WM bundle w_obs_scale")
         ens = cls(
             bins=sd["bins"],
@@ -944,8 +947,8 @@ def extract_1step_transitions(
     if mask_b.ndim != 1 or len(mask_b) != N:
         raise ValueError(f"mask must be 1D length {N}, got shape={mask_b.shape}")
     f_arr = np.asarray(f)
-    if f_arr.shape != (N, W_DIM):
-        raise ValueError(f"f must have shape ({N}, {W_DIM}), got {f_arr.shape}")
+    if f_arr.shape != (N, WM_F_DIM):
+        raise ValueError(f"f must have shape ({N}, {WM_F_DIM}), got {f_arr.shape}")
     dx_arr = np.asarray(dx)
     if dx_arr.shape != (N, 6):
         raise ValueError(f"dx must have shape ({N}, 6), got {dx_arr.shape}")
@@ -956,7 +959,7 @@ def extract_1step_transitions(
         np.zeros((0, cond.shape[1]), np.float32),
         np.zeros((0,), np.float32),
         np.zeros((0, 6), np.float32),
-        np.zeros((0, W_DIM), np.float32),
+        np.zeros((0, WM_F_DIM), np.float32),
     )
     if N < hist_back + 1:
         return empty
@@ -1011,7 +1014,7 @@ class TransitionBank:
         self.cond = torch.empty((cap, cond_dim), dtype=torch.float32, device=self.device)
         self.pin = torch.empty((cap,), dtype=torch.float32, device=self.device)
         self.dx = torch.empty((cap, 6), dtype=torch.float32, device=self.device)
-        self.f = torch.empty((cap, W_DIM), dtype=torch.float32, device=self.device)  # noise-free wrench W
+        self.f = torch.empty((cap, WM_F_DIM), dtype=torch.float32, device=self.device)  # WM target [W, p]
         self.round_id = torch.full((cap,), -1, dtype=torch.int64, device=self.device)
         self.quad_idx: list[torch.Tensor] = []
         self.face_strata_idx: list[torch.Tensor] = []
@@ -1033,8 +1036,8 @@ class TransitionBank:
         n = len(hx)
         if n == 0:
             return
-        if np.shape(f) != (n, W_DIM):
-            raise ValueError(f"TransitionBank.push_np: f must have shape ({n}, {W_DIM}), got {np.shape(f)}")
+        if np.shape(f) != (n, WM_F_DIM):
+            raise ValueError(f"TransitionBank.push_np: f must have shape ({n}, {WM_F_DIM}), got {np.shape(f)}")
         for name, arr in (("hx", hx), ("hxc", hxc), ("cmd", cmd), ("cond", cond), ("pin", pin), ("dx", dx), ("f", f)):
             if not bool(np.all(np.isfinite(arr))):
                 raise ValueError(f"TransitionBank.push_np received non-finite values in {name!r}")
@@ -1152,7 +1155,7 @@ class TransitionBank:
             raise ValueError(f"Bad pin shape: {sd['pin'].shape}")
         if tuple(sd["dx"].shape) != (n, 6):
             raise ValueError(f"Bad dx shape: {sd['dx'].shape}")
-        if tuple(sd["f"].shape) != (n, W_DIM):
+        if tuple(sd["f"].shape) != (n, WM_F_DIM):
             raise ValueError(f"Bad f shape: {sd['f'].shape}")
         if tuple(sd["round_id"].shape) != (n,):
             raise ValueError(f"Bad round_id shape: {sd['round_id'].shape}")
@@ -1473,7 +1476,7 @@ def _run_gate0_impl(
     # 2b. Held-out non-test VAL Hole-Sealing Canary: true faceplate drop-in recall vs solid-steel stop rate
     val_dropin_canary = {}
     hx_v, _hxc_v, cmd_v, cd_v, pn_v, dx_v, _f_v = extract_1step_transitions(
-        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], in_val, z["w_true_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], in_val, wm_force_target(z["w_true_next"], z["f_peak_next"])
     )
     if len(hx_v) > 0:
         vx0 = hx_v[:, -1]
@@ -1562,8 +1565,8 @@ def _run_gate0_impl(
                 a, _ = pi.act(torch.cat([x_cur + eps, w_obs], dim=-1), noise=False)  # [x_g, W_obs]
                 a = limit_action_t(a)                    # 0.9 mm translation limit as imagination / sim (Section 10)
                 cmd = apply_cmd_limits(cmd, a, x_cur, eps, box)
-                xn, rp, w_hat = ens.step(hx[:, -4:], hxc_full[:, -3:], cmd, cd, pn, min_p=min_p, return_force=True)
-                w_obs = imagined_w_obs(w_hat, w_sigma, w_bias)  # sensor input only: no force cost / stop here
+                xn, rp, f_hat = ens.step(hx[:, -4:], hxc_full[:, -3:], cmd, cd, pn, min_p=min_p, return_force=True)
+                w_obs = imagined_w_obs(f_hat[:, :W_DIM], w_sigma, w_bias)  # sensor input only: no force cost / stop here
                 ret = ret + reward(xn, rp, pn, rew_cfg)
                 fr = xn[:, 0] + pn
                 lat = torch.linalg.norm(xn[:, 1:3], dim=-1)

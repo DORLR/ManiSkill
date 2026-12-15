@@ -1,6 +1,6 @@
-"""Unit checks for scripts/train_cam_dyna.py under HANDOFF 9.7 / 10 / 12.1 (no contact rules): GAE with termination,
-imagination with the WM wrench output W_hat (6) (reward r_t(v2) - w_f |W_hat[:3]|_t, cell stops |W_hat[:3]| > 14.7 N
-or |W_hat[3:]| > 1.91 N m -> failure, success at the end of a step, terminal reward r_T / (1 - gamma) incl. the force
+"""Unit checks for scripts/train_cam_dyna.py under HANDOFF 9.7 / 10 / 12.1 / 13 (no contact rules): GAE with
+termination, imagination with the WM force output [W_hat (6), p_hat (1)] (reward r_t(v2) - w_f |W_hat[:3]|_t, cell
+stops: force max_k (p_hat + n_k) > 14.7 N over the 5 ticks (HANDOFF 13) or torque |W_hat[3:]| > 1.91 N m -> failure, success at the end of a step, terminal reward r_T / (1 - gamma) incl. the force
 term, no strict +1 on a stop, frozen finished envs, truncation bootstrap), 12-D policy observation [x_g, W_obs] with
 the 12.1 imagined reading (per episode sigma_F ~ U[0.1, 0.4], sigma_M = 0.038 sigma_F, offset b_ep; W_obs_0 = b_ep +
 n, W_obs_t+1 = W_hat + b_ep + n), 6-D x_g + 25-D critic state, the 10.5 / 12.1 telemetry, PPO update, guards.
@@ -20,7 +20,9 @@ tcd = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tcd)
 
 from blindins.action_limits import F_STOP_N, limit_action_t  # noqa: E402
-from blindins.core import ACT_SCALE, BOX, HIST, RewardCfg, apply_cmd_limits, reward, strict_pose  # noqa: E402
+from blindins.core import (  # noqa: E402
+    ACT_SCALE, BOX, HIST, TICKS_PER_STEP, RewardCfg, apply_cmd_limits, imagined_peak_stop, reward, strict_pose,
+)
 from piper_sim.cell import (  # noqa: E402
     BOTA_OFFSET_F_N, BOTA_OFFSET_M_NM, BOTA_SIGMA_M_PER_F, TORQUE_STOP_NM,
 )
@@ -89,13 +91,15 @@ class _StubWM(nn.Module):
             command and the blocked plug.
     'stuck': the plug never moves; F = k * max(0, cmd_ax - x_ax).
     W = (0, 0, -F, 0, 0, 0); w_const (6,): if given, the wrench output is this constant instead.
-    Records the state and command of every call (all envs, alive or not); f_out = |W[:3]|, w_out = W."""
+    Force output (HANDOFF 13) [W, p] (7): the per-step peak p = |W[:3]| unless p_const is given.
+    Records the state and command of every call (all envs, alive or not); f_out = |W[:3]|, w_out = W, p_out = p."""
 
-    def __init__(self, mode, k=4.0, w_const=None):
+    def __init__(self, mode, k=4.0, w_const=None, p_const=None):
         super().__init__()
         self.mode, self.k = mode, float(k)
         self.w_const = None if w_const is None else torch.as_tensor(w_const, dtype=torch.float32)
-        self.x_in, self.cmd_in, self.x_out, self.f_out, self.w_out = [], [], [], [], []
+        self.p_const = None if p_const is None else float(p_const)
+        self.x_in, self.cmd_in, self.x_out, self.f_out, self.w_out, self.p_out = [], [], [], [], [], []
 
     def step(self, hx, hxc, cmd, cond, pin, min_p=0.15, return_mi=False, return_force=False):
         assert hx.shape[1:] == (4, 6) and hxc.shape[1:] == (3, 6) and cond.shape[1] == 0
@@ -113,13 +117,16 @@ class _StubWM(nn.Module):
         self.x_in.append(x.clone())
         self.cmd_in.append(cmd.clone())
         self.x_out.append(xn.clone())
+        f_mag = torch.linalg.norm(w[:, :3], dim=-1)
+        p = f_mag.clone() if self.p_const is None else torch.full((x.shape[0],), self.p_const)
         self.w_out.append(w.clone())
-        self.f_out.append(torch.linalg.norm(w[:, :3], dim=-1))
+        self.f_out.append(f_mag)
+        self.p_out.append(p.clone())
         out = [xn, torch.zeros_like(x)]
         if return_mi:
             out.append(torch.zeros(x.shape[0]))
         if return_force:
-            out.append(w)
+            out.append(torch.cat([w, p[:, None]], dim=1))  # (B, 7) = [W, p]
         return tuple(out)
 
 
@@ -191,15 +198,22 @@ def _check_masks(ib):
     assert torch.all(ib["last_val"][done_any] == 0) and torch.all(ib["last_val"][~done_any] == 1)
 
 
+def _zero_sensor(B, device):
+    """Noise-free imagined sensor (sigma_F = 0, b_ep = 0): the force stop is exactly p_hat > 14.7 N."""
+    return torch.zeros((B, 6), device=device), torch.zeros((B, 6), device=device)
+
+
 def _expected_rew(wm, ib, cfg):
     """Per-step reward from the stub's outputs: v2 reward - w_f * |W[:3]|, minus the strict +1 on a cell stop (force
-    or torque), x 1 / (1 - gamma) on the done step, 0 after it."""
+    or torque), x 1 / (1 - gamma) on the done step, 0 after it. The force stop is taken as p > 14.7 N (exact without
+    sensor noise; with noise only valid when p is far from the threshold, as in the tests that use it)."""
     H, B = ib["rew"].shape
     pin = torch.full((B,), PIN)
     w = torch.stack([wm.w_out[t] for t in range(H)])
     f = torch.linalg.norm(w[..., :3], dim=-1)
     r = torch.stack([reward(wm.x_out[t], torch.zeros(B, 6), pin, cfg) for t in range(H)]) - cfg.w_f * f
-    stop = (f > F_STOP_N) | (torch.linalg.norm(w[..., 3:], dim=-1) > TORQUE_STOP_NM)
+    p = torch.stack([wm.p_out[t] for t in range(H)])
+    stop = (p > F_STOP_N) | (torch.linalg.norm(w[..., 3:], dim=-1) > TORQUE_STOP_NM)
     strict = torch.stack([strict_pose(wm.x_out[t], pin) for t in range(H)])
     r = torch.where(stop, r - cfg.bonus * strict.float(), r)
     r = torch.where(ib["done"] > 0.5, r / (1.0 - cfg.gamma), r)
@@ -285,7 +299,7 @@ def test_face_push_pays_force_cost_each_step_no_rules():
     assert torch.allclose(ibn["rew"], r_v2n - 0.02 * 5.0, atol=1e-6) and float(ibn["timeout_rate"]) == 1.0
 
 
-def test_hard_push_force_stop_is_failure_without_bonus():
+def test_hard_push_force_stop_is_failure_without_bonus(monkeypatch):
     cfg = RewardCfg()
     # stiff and stuck at the face: the first push gives |F|_1 = 30 * ~0.8 > 14.7 N -> force stop on step 0
     wm = _StubWM("stuck", k=30.0)
@@ -306,7 +320,14 @@ def test_hard_push_force_stop_is_failure_without_bonus():
     r_v2 = reward(wm2.x_out[0], torch.zeros(2, 6), torch.full((2,), PIN), cfg)
     assert torch.allclose(ib2["rew"][0], (r_v2 - cfg.bonus - cfg.w_f * wm2.f_out[0]) / (1.0 - cfg.gamma), atol=1e-5)
     assert torch.allclose(ib2["rew"], _expected_rew(wm2, ib2, cfg), atol=1e-5)
-    # the threshold is on the noise-free prediction |W_hat[:3]| (any direction): 14.69 N never stops, 14.71 N always
+    # with the real per-episode sensor model (sigma_F <= 0.4 N, |offset| <= 0.41 N) a peak far below / above 14.7 N
+    # never / always stops (HANDOFF 13: max over the 5 ticks of p_hat + n_k)
+    for pc, stop in ((11.5, False), (17.8, True)):
+        ib4 = _rollout(_StubWM("stuck", w_const=[0, 0, -pc, 0, 0, 0]), _StubSampler([-30.0] * 256), H=5, cfg=cfg)
+        assert float(ib4["force_stop_rate"]) == float(stop) == float(ib4["fail_force_rate"]), pc
+    # without sensor noise the threshold is exactly on p_hat (= |W_hat[:3]| in the stub, any direction):
+    # 14.69 N never stops, 14.71 N always
+    monkeypatch.setattr(tcd, "sample_wrench_sensor", _zero_sensor)
     for wc, stop in (([0, 0, -14.69, 0, 0, 0], False), ([0, 0, -14.71, 0, 0, 0], True),
                      ([14.69 * 0.6, -14.69 * 0.8, 0, 0, 0, 0], False), ([14.71 * 0.6, 0, -14.71 * 0.8, 0, 0, 0], True)):
         ib3 = _rollout(_StubWM("stuck", w_const=wc), _StubSampler([-30.0] * 64), H=5, cfg=cfg)
@@ -314,6 +335,63 @@ def test_hard_push_force_stop_is_failure_without_bonus():
         assert float(ib3["timeout_rate"]) == float(not stop) and float(ib3["torque_stop_rate"]) == 0.0
         if stop:
             assert torch.all(ib3["done"][0] == 1)
+
+
+def test_imagined_force_stop_uses_peak_not_end_wrench():
+    """HANDOFF 13: the imagined force stop tests p_hat = f_hat[:, 6], not |W_hat[:3]| (which only sets the reward)."""
+    cfg = RewardCfg()
+    # large end-of-step |W[:3]| = 30 N, small peak p = 2 N: no force stop, the reward still pays 0.02 * 30 per step
+    wm = _StubWM("stuck", w_const=[0, 0, -30.0, 0, 0, 0], p_const=2.0)
+    ib = _rollout(wm, _StubSampler([-30.0] * 32), H=6, cfg=cfg)
+    _check_masks(ib)
+    assert float(ib["force_stop_rate"]) == 0.0 and float(ib["fail_force_rate"]) == 0.0
+    assert float(ib["timeout_rate"]) == 1.0
+    assert abs(float(ib["f_contact_mean"]) - 30.0) < 1e-4
+    assert torch.allclose(ib["rew"], _expected_rew(wm, ib, cfg), atol=1e-5)
+    # small |W[:3]| = 2 N, large peak p = 30 N: force stop (failure) on the first step for every env
+    wm2 = _StubWM("stuck", w_const=[0, 0, -2.0, 0, 0, 0], p_const=30.0)
+    ib2 = _rollout(wm2, _StubSampler([-30.0] * 32), H=6, cfg=cfg)
+    _check_masks(ib2)
+    assert float(ib2["force_stop_rate"]) == 1.0 and float(ib2["fail_force_rate"]) == 1.0
+    assert float(ib2["torque_stop_rate"]) == 0.0 and torch.all(ib2["done"][0] == 1)
+    assert torch.allclose(ib2["rew"], _expected_rew(wm2, ib2, cfg), atol=1e-5)
+
+
+def test_imagined_peak_stop():
+    """core.imagined_peak_stop: max over 5 ticks of p_hat + n_k > thr, n_k = -b_ep[:, 2] + N(0, sigma_F^2)."""
+    torch.manual_seed(0)
+    thr = float(F_STOP_N)
+    assert TICKS_PER_STEP == 5
+    B = 4096
+    # sigma = 0, b_ep = 0: exactly p_hat > thr
+    p = torch.rand(B) * 30.0
+    p[:4] = torch.tensor([thr - 1e-3, thr + 1e-3, thr, 0.0])
+    z6 = torch.zeros((B, 6))
+    out = imagined_peak_stop(p, z6, z6, thr)
+    assert out.dtype == torch.bool and out.shape == (B,)
+    assert torch.equal(out, p > thr)
+    # known axial offset b_ep[:, 2] = -0.4 N (pressing reads Fz < 0, so the stop force gains +0.4 N); other
+    # channels of the offset do not matter
+    b = torch.zeros((2, 6))
+    b[:, 2] = -0.4
+    b[:, 0] = 5.0
+    b[:, 3:] = -1.0
+    assert imagined_peak_stop(torch.tensor([14.5, 14.2]), torch.zeros((2, 6)), b, thr).tolist() == [True, False]
+    b[:, 2] = 0.4  # the opposite offset lowers the reading
+    assert imagined_peak_stop(torch.tensor([14.9, 15.2]), torch.zeros((2, 6)), b, thr).tolist() == [False, True]
+    # sigma > 0, p_hat slightly below thr: the max over 5 ticks stops more often than one tick
+    n = 200_000
+    s = 0.3
+    sig = torch.full((n, 6), s)
+    sig[:, 3:] = s * BOTA_SIGMA_M_PER_F
+    pb = torch.full((n,), thr - 0.2)
+    zb = torch.zeros((n, 6))
+    r5 = float(imagined_peak_stop(pb, sig, zb, thr).float().mean())
+    r1 = float(imagined_peak_stop(pb, sig, zb, thr, ticks=1).float().mean())
+    q1 = 0.5 * (1.0 - float(torch.erf(torch.tensor(0.2 / s / 2 ** 0.5))))  # P(n > 0.2), n ~ N(0, 0.3^2)
+    assert abs(r1 - q1) < 0.006, (r1, q1)
+    assert abs(r5 - (1.0 - (1.0 - q1) ** 5)) < 0.006, (r5, q1)
+    assert r5 > r1 + 0.3
 
 
 def test_torque_stop_is_failure_without_bonus():
@@ -444,9 +522,10 @@ def test_ppo_update_on_imagined_batch_with_real_networks():
 
 
 def test_force_telemetry_history_rmse_and_stop_agreement():
-    """10.5 / 12.1 telemetry: WM history built as in imagination (start-pose padding); a perfect wrench prediction
-    gives per-channel RMSE 0 on contact steps and stop recall / precision 1 against the episode's stop step (force or
-    torque stop, predicted on W_hat as imagination); sliding and mean contact |F| from the sim."""
+    """10.5 / 12.1 / 13 telemetry: WM history built as in imagination (start-pose padding); a perfect wrench / peak
+    prediction gives per-channel RMSE 0 on contact steps and stop recall / precision 1 against the episode's stop step
+    (force stop on p_hat with the episode's sensor model, or torque stop on W_hat, as imagination); sliding and mean
+    contact |F| from the sim."""
     T = 12
     x = np.zeros((T + 1, 6), np.float32)
     x[:, 0] = -PIN
@@ -457,15 +536,32 @@ def test_force_telemetry_history_rmse_and_stop_agreement():
     w[:, 2] = -f
     x_slide = x.copy()
     x_slide[1:, 1] = 0.1 * np.arange(T)  # lateral travel of 0.1 mm per step
-    tel = [{"x": x, "xc": xc, "w_true_next": w, "fail_force": True, "pin": PIN},
-           {"x": x_slide, "xc": xc, "w_true_next": w, "fail_force": True, "pin": PIN}]
+    sens0 = {"bota_sigma": 0.0, "bota_offset": np.zeros(6, np.float32)}  # noise-free sensor: exact stop on p_hat
+    tel = [{"x": x, "xc": xc, "w_true_next": w, "f_peak_next": f.copy(), "fail_force": True, "pin": PIN, **sens0},
+           {"x": x_slide, "xc": xc, "w_true_next": w, "f_peak_next": f.copy(), "fail_force": True, "pin": PIN, **sens0}]
     wm = _StubWM("stuck", k=4.0)
     out = tcd.force_telemetry(wm, tel, 0.15, CPU, chunk=7)
     assert out["n_steps"] == 2 * T and max(out["wm_w_rmse_contact"]) < 1e-5 and out["wm_f_rmse_contact_n"] < 1e-5
     assert len(out["wm_w_rmse_contact"]) == 6
+    assert out["wm_p_rmse_contact_n"] < 1e-5 and abs(out["wm_p_bias_contact_n"]) < 1e-5  # stub p = |W[:3]| = sim p
     st = out["wm_stop"]
     assert st["n_true"] == 2 and st["recall_exact"] == 1.0 and st["precision_exact"] == 1.0
+    assert out["wm_stop_noisefree"] == st
     assert out["wm_pred_force_stop_steps"] == 2 and out["wm_pred_torque_stop_steps"] == 0
+    # HANDOFF 13: the predicted stop uses each episode's own sensor model; an axial offset b[2] = -0.4 N lifts the
+    # step before the last (p = 14.55 N) over 14.7 N, the noise-free diagnostic does not see it
+    assert F_STOP_N - 0.4 < f[-2] < F_STOP_N
+    off = np.zeros(6, np.float32)
+    off[2] = -0.4
+    tel_o = [{**tel[0], "bota_offset": off}]
+    out_o = tcd.force_telemetry(_StubWM("stuck", k=4.0), tel_o, 0.15, CPU)
+    assert out_o["wm_pred_force_stop_steps"] == 2 and out_o["wm_stop"]["precision_exact"] == 0.5
+    assert out_o["wm_stop"]["recall_exact"] == 1.0 and out_o["wm_stop_noisefree"]["precision_exact"] == 1.0
+    # p error: a stub peak 1 N above the sim's on contact steps -> p RMSE = bias = 1 N, wrench errors unchanged
+    tel_p = [{**tel[0], "f_peak_next": f - 1.0}]
+    out_p = tcd.force_telemetry(_StubWM("stuck", k=4.0), tel_p, 0.15, CPU)
+    assert abs(out_p["wm_p_rmse_contact_n"] - 1.0) < 1e-4 and abs(out_p["wm_p_bias_contact_n"] - 1.0) < 1e-4
+    assert max(out_p["wm_w_rmse_contact"]) < 1e-5
     c = f >= 1.0
     assert abs(out["sim_f_contact_mean_n"] - f[c].mean()) < 1e-3 and out["n_contact_steps"] == 2 * int(c.sum())
     n_pairs = int((c[1:] & c[:-1]).sum())
@@ -474,7 +570,8 @@ def test_force_telemetry_history_rmse_and_stop_agreement():
     assert torch.allclose(hx[:T, 0], torch.full((T,), -PIN))
     # torque: a constant predicted torque above 1.91 N m flags a stop on every step; the sim stopped on the last one
     wc = np.array([0, 0, -3.0, 0, 2.0, 0], np.float32)
-    tel_t = [{"x": x, "xc": xc, "w_true_next": np.tile(wc, (T, 1)), "fail_force": True, "pin": PIN}]
+    tel_t = [{"x": x, "xc": xc, "w_true_next": np.tile(wc, (T, 1)), "f_peak_next": np.full(T, 3.0, np.float32),
+              "fail_force": True, "pin": PIN, "bota_sigma": 0.25, "bota_offset": np.full(6, 0.01, np.float32)}]
     out_t = tcd.force_telemetry(_StubWM("stuck", w_const=wc), tel_t, 0.15, CPU)
     assert out_t["wm_pred_torque_stop_steps"] == T and out_t["wm_stop"]["recall_exact"] == 1.0
     assert out_t["wm_stop"]["precision_exact"] == round(1.0 / T, 4) and max(out_t["wm_w_rmse_contact"]) < 1e-6

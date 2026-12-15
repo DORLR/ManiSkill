@@ -40,6 +40,8 @@ U_CAP = 2.0
 NOISE_STD = 0.1
 OBS_DIM = 6                   # x_g = x + eps: pose part of the policy observation and the critic's observation
 W_DIM = 6                     # Bota wrench (Fx, Fy, Fz, Mx, My, Mz), tool frame (HANDOFF 12.1)
+WM_F_DIM = W_DIM + 1          # WM force target / output: [W (6), p] with p = per-step peak stop force (HANDOFF 13)
+TICKS_PER_STEP = 5            # 100 Hz cell ticks per 20 Hz policy step (piper_sim SIM_STEPS_PER_ACTION)
 BOTA_SIGMA_F_RANGE = (0.1, 0.4)  # N, per-episode force noise std sigma_F ~ U[0.1, 0.4] (cell.sample_params bota_sigma)
 TILT_RAD_4DEG = math.radians(4.0)  # 4 deg tilt limit in radians (times ROT_LEVER_MM -> mm)
 TILT_MM_PER_PIN = TILT_RAD_4DEG    # Back-compat alias
@@ -143,14 +145,14 @@ def sample_wrench_sensor(B: int, device) -> tuple[torch.Tensor, torch.Tensor]:
 
 # WM wrench loss / target scale floor (DECISIONS 25): mean sigma_F of U[0.1, 0.4] = 0.25 N for the force channels and
 # 0.25 N x BOTA_SIGMA_M_PER_F for the torque channels, so channels far below the sensor noise are not blown up.
-W_SCALE_FLOOR = np.array([0.25] * 3 + [0.25 * BOTA_SIGMA_M_PER_F] * 3, np.float32)
+W_SCALE_FLOOR = np.array([0.25] * 3 + [0.25 * BOTA_SIGMA_M_PER_F] * 3 + [0.25], np.float32)   # + p (HANDOFF 13)
 W_SCALE_FLOOR.setflags(write=False)
 
 
 def wrench_scales(w_true: np.ndarray, w_obs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Per-channel wrench scales of the offline pool (HANDOFF 12.1, DECISIONS 25), both (6,) float32:
-    w_scale = max(std(W_true), W_SCALE_FLOOR) (WM loss / target scale), w_obs_scale = std(W_obs) (policy obs scale)."""
-    wt = np.asarray(w_true, np.float64).reshape(-1, W_DIM)
+    """Per-channel scales of the offline pool (HANDOFF 12.1 / 13, DECISIONS 25): w_scale (7,) = max(std(WM target
+    [W_true, p]), W_SCALE_FLOOR) (WM loss / target scale), w_obs_scale (6,) = std(W_obs) (policy obs scale)."""
+    wt = np.asarray(w_true, np.float64).reshape(-1, WM_F_DIM)
     wo = np.asarray(w_obs, np.float64).reshape(-1, W_DIM)
     if len(wt) < 2 or len(wo) < 2:
         raise ValueError(f"wrench_scales needs >= 2 rows, got {len(wt)} / {len(wo)}")
@@ -167,6 +169,27 @@ def imagined_w_obs(w_hat: torch.Tensor, sigma: torch.Tensor, b_ep: torch.Tensor)
     `w_hat` (B, 6) is the WM's noise-free wrench (zeros = free air: W_obs_0 = b_ep + n); `sigma`, `b_ep` from
     `sample_wrench_sensor`. Same law as the sim / robot reading W_true + b_ep + n_t."""
     return w_hat + b_ep.to(w_hat.dtype) + torch.randn_like(w_hat) * sigma.to(w_hat.dtype)
+
+
+def wm_force_target(w_true: np.ndarray, f_peak: np.ndarray) -> np.ndarray:
+    """WM force target (N, 7) = [W_true (6), p (1)] (HANDOFF 13), float32."""
+    w = np.asarray(w_true, np.float32).reshape(-1, W_DIM)
+    p = np.asarray(f_peak, np.float32).reshape(-1, 1)
+    if len(w) != len(p):
+        raise ValueError(f"wm_force_target: {len(w)} wrench rows vs {len(p)} peak rows")
+    return np.concatenate([w, p], axis=1)
+
+
+def imagined_peak_stop(p_hat: torch.Tensor, sigma: torch.Tensor, b_ep: torch.Tensor,
+                       thr: float, ticks: int = TICKS_PER_STEP) -> torch.Tensor:
+    """Imagined cell force stop (HANDOFF 13): max_k (p_hat + n_k) > thr over the `ticks` ticks of the step, with
+    n_k = the per-tick force noise on the insertion axis: per-episode offset of that axis + N(0, sigma_F^2).
+    The insertion axis is tool -z (pressing gives Fz < 0 and F_ax = -Fz >= 0), so the offset term is -b_ep[:, 2].
+    p_hat (B,), sigma / b_ep (B, 6) from `sample_wrench_sensor`. Returns (B,) bool."""
+    p = p_hat.reshape(-1, 1)
+    n = -b_ep[:, 2:3].to(p.dtype) + torch.randn((p.shape[0], int(ticks)), dtype=p.dtype, device=p.device) \
+        * sigma[:, 0:1].to(p.dtype)
+    return (p + n).amax(dim=-1) > float(thr)
 
 
 def assert_test_split_integrity(

@@ -334,7 +334,7 @@ class Script:
 
 # ------------------------------------------------------------------------------------------------ one job
 ROW_KEYS_EP = ("pin_mm", "k_ep", "u_cap", "bota_sigma")          # per episode, repeated per row
-ROW_KEYS_F32 = ("f_ax_next", "f_true_ax_next", "f_mag_next", "fmax_ax", "fmax_lat", "tmax")
+ROW_KEYS_F32 = ("f_ax_next", "f_true_ax_next", "f_mag_next", "fmax_ax", "fmax_lat", "tmax", "f_peak_next")
 ROW_KEYS_W = ("w_obs_next", "w_true_next")                       # (n, 6) wrench Fx, Fy, Fz, Mx, My, Mz (HANDOFF 12.1)
 ROW_KEYS_BOOL = ("strict_true", "fail_torque")
 
@@ -634,6 +634,7 @@ def main() -> None:
         "complete": True,
         "rules": "none",                      # HANDOFF 10: no contact rules (pipeline refuses rule-era pools)
         "wrench": "tool_point_6axis",         # HANDOFF 12.1: w_true_next / w_obs_next (pipeline refuses older pools)
+        "f_peak": "per_step_noise_free_stop_quantity",   # HANDOFF 13: f_peak_next (pipeline refuses older pools)
         "smoke_limit_grasps": int(args.limit_grasps) if smoke else 0,
         "rot_lever_mm": float(ROT_LEVER_MM),
         "act_scale": ACT_SCALE.tolist(),
@@ -709,6 +710,8 @@ def main() -> None:
             "w_true_mean_contact": [round(float(v), 5) for v in w_true[contact].mean(0)] if contact.any() else None,
             "torque_mag_contact": _pct(np.linalg.norm(w_true[contact, 3:], axis=1)),
             "tmax_per_traj": _pct([i["tmax"] for i in infos]),
+            "f_peak_contact": _pct(arr["f_peak_next"][contact]) if contact.any() else None,   # HANDOFF 13
+            "f_peak_minus_fmag_contact": _pct((arr["f_peak_next"] - arr["f_mag_next"])[contact]) if contact.any() else None,
         },
         "motion": {
             "free_rows": int(free.sum()),

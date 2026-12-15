@@ -270,8 +270,11 @@ class PiperInsertion:
         Returns the tick maxima, the last tick's reading W_obs and the noise-free W_true at the last tick."""
         fmax_ax, fmax_lat, tmax = 0.0, 0.0, 0.0
         f_true_max = 0.0
+        f_peak = 0.0     # HANDOFF 13: max over ticks of max(|F_ax|, |F_lat|) of the noise-free force (what the stop tests)
         for _ in range(SIM_STEPS_PER_ACTION):
             self.cell.tick()
+            f_clean = self.force_port_from(self.wrench(noisy=False))
+            f_peak = max(f_peak, abs(float(f_clean[0])), float(np.hypot(f_clean[1], f_clean[2])))
             w_last = self.wrench(noisy=True)
             f_last = self.force_port_from(w_last)
             fmax_ax = max(fmax_ax, abs(float(f_last[0])))
@@ -286,6 +289,7 @@ class PiperInsertion:
                 "f_true_mag": float(np.linalg.norm(w_true[:3])),     # noise-free |F| at the last tick (reward)
                 "w_obs": w_last.copy(), "w_true": w_true.copy(),
                 "fmax_ax": fmax_ax, "fmax_lat": fmax_lat, "tmax": tmax, "f_true_max": f_true_max,
+                "f_peak": f_peak,
                 "stop_force": stop_force, "stop_torque": stop_torque, "stop": stop_force or stop_torque}
 
 
