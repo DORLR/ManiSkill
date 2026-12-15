@@ -125,3 +125,19 @@ Round 3: `notes/review_r3.md` -> CLEAN (0 blocker, 0 major).
 | R2-4 / R3-1 | "19D" docstrings in cat_wm/cont_wm | fixed |
 | R2 notes | resume guard does not cover literal 1.5 mm / 2 mm rule numbers; pipeline does not self-check its scope; GPU memory of 3 parallel runs unmeasured; dev sweep / final eval restart from zero after a crash | accepted; GPU memory measured in smoke |
 | R3 notes | v_ev logged for the last PPO update per round only; pre-check message wording; narrow crash-between-writes case | accepted |
+
+### Section 9 review (3 reviewers: `notes/review_s9_spec.md`, `_parity.md`, `_v2wm.md`; re-review `notes/review_s9_r2.md` -> CLEAN)
+
+| id | finding | resolution |
+|---|---|---|
+| P1 | success judged on the true pose (sim/eval) vs WM-predicted encoder pose (imagination); 2 of 6 replayed sim successes not yet strict on the encoder pose | Qingxin (9.8.1): keep; mismatch reported as `strict_true_vs_enc` (online worker, eval) |
+| S9-02 / P3 | a force stop at the strict pose paid the strict +1 / (1 - gamma) (~ +97) | Qingxin (9.8.2): force-stop r_T excludes the strict +1 |
+| P2 / S9V-1 | offline WM data dropped the terminal (success / force-stop) step of every trajectory | fixed: stored dx used, terminal row kept; workspace checked on pose and next pose (R2-1) |
+| S9-01 | rules got a fresh noise draw instead of the last tick's reading | fixed (insertion.py) |
+| P5 | the two WM-force checks scored the first 3 steps differently | fixed: shared `padded_wm_history` |
+| S9V-2 | force loss weight unspecified | DECISIONS #15 (weight 1; held-out dx not worse) |
+| S9V-3 | earlier force-check numbers were in-sample | the 9.5 check uses a WM trained on the training pool and a collector npz with another seed |
+| S9-03 / S9-04 | change report / INTERFACES stale | updated |
+| S9-05 + notes | dead v2 code, no-op flags, init-policy path, reset_state branch | deleted |
+| P4 | imagination stops only on end-of-step axial force; sim on any tick, axial or lateral | per 9.2; DECISIONS #16; lateral / axial split reported |
+| R2-2 | noise stream changed by S9-01: pools from before cc9f52e differ | all smoke and production pools collected after the fix |

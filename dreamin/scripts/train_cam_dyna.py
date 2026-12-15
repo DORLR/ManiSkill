@@ -1261,7 +1261,9 @@ def main() -> None:
                 f"{pin_by_gid[r['gid']]:.3f} mm (max |diff| {dev_pin:.4f} mm)"
             )
 
-    ws = workspace_mask_np(z["x"], z["pin_mm"], min_fr_mm=min_fr_mm)
+    # workspace on the pose AND on the next pose x + dx (as v2 and the online worker)
+    ws = workspace_mask_np(z["x"], z["pin_mm"], min_fr_mm=min_fr_mm) & workspace_mask_np(
+        z["x"] + z["dx"], z["pin_mm"], min_fr_mm=min_fr_mm)
     fit_mask = (~is_test) & (~val_mask) & ws
     val_tr_mask = (~is_test) & val_mask & ws
     hx_f, hxc_f, cmd_f, cd_f, pn_f, dx_f, f_f = extract_1step_transitions(
