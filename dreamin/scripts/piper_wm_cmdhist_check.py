@@ -141,7 +141,7 @@ def main() -> None:
     is_val = np.isin(traj, val_ids)
     ws = workspace_mask_np(x, pin, min_fr_mm=args.min_fr_mm) & workspace_mask_np(x + dx_all, pin, min_fr_mm=args.min_fr_mm)
     cond0 = np.zeros((len(x), 0), np.float32)
-    f_next = z["f_true_ax_next"].astype(np.float32)
+    f_next = z["f_mag_next"].astype(np.float32)          # WM force target (HANDOFF 10.3)
     fit = extract_1step_transitions(x, xc, dx_all, pin, cond0, traj, t_arr, (~is_val) & ws, f_next)
     val = extract_1step_transitions(x, xc, dx_all, pin, cond0, traj, t_arr, is_val & ws, f_next)
     if args.max_rows and len(fit[0]) > args.max_rows:

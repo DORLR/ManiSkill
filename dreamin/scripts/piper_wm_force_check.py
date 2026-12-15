@@ -1,15 +1,13 @@
-"""HANDOFF 9.5 acceptance, collector part: one-step WM force vs the true Bota reading on fresh collector data.
+"""HANDOFF 10.5, collector part: one-step WM |F| prediction vs the sim on fresh collector data (report only).
 
 For every row of every trajectory of a collector npz (history x[t-3..t], xc[t-3..t-1], command xc[t], i.e. the
 true state history, padded before t = 0 with the start pose exactly as imagination: cat_wm.padded_wm_history), the WM
-bundle predicts the axial force at the end of step t with
-`step(..., min_p, return_force=True)` (the same member choice as imagination: Cont TS1 member, Cat member mean),
-then Bota noise N(0, bota_sigma_row^2) is added (fixed seed). R1 (>= 1 N) and R2 (>= 3 N) firing from this noisy
-prediction is compared with firing from the true reading `f_ax_next` (blindins.force_agreement: recall / precision,
-exact step and +-tol steps within the trajectory). Also reported: force RMSE of the noise-free prediction against
-`f_true_ax_next` on contact rows (true force >= 1 N) and on all rows.
-
-PASS if recall and precision within +-tol are >= --pass-line for both rules (4 numbers). Exit code 1 on FAIL.
+bundle predicts |F| at the end of step t with `step(..., min_p, return_force=True)` (the same call and member choice
+as imagination: Cont TS1 member, Cat member mean; no noise). Reported (blindins.force_metrics):
+  - |F| RMSE and bias against the noise-free `f_mag_next` on contact rows (|F| >= 1 N) and on all rows;
+  - stop agreement: predicted |F| > 14.7 N vs the sim's force-stop step (the last row of a trajectory whose episode
+    ended by the cell's force stop, `<npz>_trajs.json` fail_force), recall / precision exact and +-tol steps, with the
+    counts (stops can be rare). No pass / fail.
 """
 from __future__ import annotations
 
@@ -28,9 +26,9 @@ for _p in (str(CODE_ROOT.parent), str(CODE_ROOT)):
         sys.path.insert(0, _p)
 
 from blindins.cat_wm import CatARWorldModelEnsemble, padded_wm_history  # noqa: E402
-from blindins.contact_rules import F_R1_N  # noqa: E402
 from blindins.cont_wm import ContMSEWorldModelEnsemble  # noqa: E402
-from blindins.force_agreement import rule_fire_agreement  # noqa: E402
+from blindins.force_metrics import CONTACT_F_N, contact_rmse, stop_agreement  # noqa: E402
+from blindins.action_limits import F_STOP_N  # noqa: E402
 
 WM_CLASSES = {"cat_ar_resmlp_ens": CatARWorldModelEnsemble, "cont_mse_resmlp_ens": ContMSEWorldModelEnsemble}
 
@@ -84,10 +82,6 @@ def to_sequences(traj: np.ndarray, *cols: np.ndarray):
     return valid, outs
 
 
-def rmse(a: np.ndarray, b: np.ndarray, sel: np.ndarray):
-    return round(float(np.sqrt(np.mean((a[sel] - b[sel]) ** 2))), 4) if sel.any() else None
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--wm", required=True, help="WM bundle .pt (e.g. <run>/wm_r0.pt from train_cam_dyna.py)")
@@ -95,8 +89,7 @@ def main() -> None:
     ap.add_argument("--min-p", type=float, default=0.15,
                     help="as the training run (< 1: Cont TS1 member; Cat force is the member mean for any min_p)")
     ap.add_argument("--tol", type=int, default=2)
-    ap.add_argument("--pass-line", type=float, default=0.8)
-    ap.add_argument("--seed", type=int, default=0, help="Bota noise and TS1 member draws")
+    ap.add_argument("--seed", type=int, default=0, help="TS1 member draws")
     ap.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--out", default="")
     args = ap.parse_args()
@@ -107,50 +100,52 @@ def main() -> None:
     z = np.load(args.npz, allow_pickle=False)
     if str(z["protocol"]) != "dreamin_piper_v1":
         raise ValueError(f"unexpected protocol {z['protocol']}")
+    if "f_mag_next" not in z.files:
+        raise ValueError(f"{args.npz}: no f_mag_next (rule-era pool?); re-collect (HANDOFF 10.4)")
     x, xc, pin = z["x"].astype(np.float32), z["xc"].astype(np.float32), z["pin_mm"].astype(np.float32)
     traj, t_arr = z["traj"].astype(np.int64), z["t"].astype(np.int64)
-    f_read, f_true, sigma = (z[k].astype(np.float64) for k in ("f_ax_next", "f_true_ax_next", "bota_sigma"))
+    f_true = z["f_mag_next"].astype(np.float64)
     hx, hxc = history_all_rows(x, xc, traj, t_arr)
+
+    # sim force stop per row: last row of a trajectory that ended by the cell's force stop
+    infos = json.loads(Path(args.npz).with_name(f"{Path(args.npz).stem}_trajs.json").read_text(encoding="utf-8"))
+    stop_true = np.zeros(len(traj), bool)
+    stop_ax = stop_lat = 0
+    for i in infos:
+        if i["fail_force"]:
+            rows = np.flatnonzero(traj == int(i["traj"]))
+            if len(rows) != int(i["n"]):
+                raise ValueError(f"trajectory {i['traj']}: {len(rows)} rows vs n={i['n']} in the trajs json")
+            stop_true[rows[-1]] = True
+            stop_ax += int(i["stop_axial"])
+            stop_lat += int(i["stop_lateral"])
 
     torch.manual_seed(args.seed)
     f_wm = wm_force(wm, hx, hxc, xc, pin, extra_dim, float(args.min_p), device)
-    noise = np.random.default_rng(args.seed).standard_normal(len(x)) * sigma
-    f_pred = f_wm + noise
-
-    valid, (s_read, s_pred) = to_sequences(traj, f_read, f_pred)
-    agr = rule_fire_agreement(s_read, s_pred, tol=args.tol, valid=valid)
-    contact = f_true >= F_R1_N
+    valid, (s_stop, s_pred) = to_sequences(traj, stop_true.astype(np.float64), f_wm)
+    agr = stop_agreement(s_stop > 0.5, s_pred, thr=F_STOP_N, tol=args.tol, valid=valid)
+    rm_c = contact_rmse(f_true, f_wm, min_f=CONTACT_F_N)
+    rm_a = contact_rmse(f_true, f_wm, min_f=0.0)
     res = {
         "wm": str(args.wm), "wm_type": wm_type, "npz": str(args.npz), "min_p": float(args.min_p), "seed": int(args.seed),
         "rows_checked": int(len(traj)),
         "trajs": int(valid.shape[0]),
-        "agreement_vs_f_ax_next": agr,
-        "force_rmse_n": {
-            "contact_rows": int(contact.sum()),
-            "wm_vs_true_contact": rmse(f_wm, f_true, contact),
-            "wm_vs_true_all": rmse(f_wm, f_true, np.ones(len(f_true), bool)),
-            "wm_plus_noise_vs_reading_contact": rmse(f_pred, f_read, contact),
-            "wm_bias_contact": round(float(np.mean(f_wm[contact] - f_true[contact])), 4) if contact.any() else None,
-        },
+        "sim_force_stops": {"trajs": int(stop_true.sum()), "axial": stop_ax, "lateral": stop_lat},
+        "stop_agreement": agr,
+        "f_mag_rmse_n": {"contact": rm_c, "all": rm_a},
+        "pred_rows_gt_stop": int((f_wm > F_STOP_N).sum()),
+        "true_rows_gt_stop": int((f_true > F_STOP_N).sum()),
+        "elapsed_s": round(time.time() - t0, 1),
     }
-    gates = {f"{r}_{m}_tol": agr[r][f"{m}_tol"] for r in ("R1", "R2") for m in ("recall", "precision")}
-    passed = all(v is not None and v >= args.pass_line for v in gates.values())
-    res["gates"] = gates
-    res["pass_line"] = float(args.pass_line)
-    res["pass"] = bool(passed)
-    res["elapsed_s"] = round(time.time() - t0, 1)
-    for r in ("R1", "R2"):
-        a = agr[r]
-        print(f"[{r}] n_true={a['n_true']} n_pred={a['n_pred']} recall exact={a['recall_exact']} "
-              f"+-{args.tol}={a['recall_tol']} | precision exact={a['precision_exact']} +-{args.tol}={a['precision_tol']}")
-    print(f"[force] rmse contact={res['force_rmse_n']['wm_vs_true_contact']} N "
-          f"(n={res['force_rmse_n']['contact_rows']}) all={res['force_rmse_n']['wm_vs_true_all']} N "
-          f"bias contact={res['force_rmse_n']['wm_bias_contact']} N")
-    print(("PASS" if passed else "FAIL") + f" (+-{args.tol} recall/precision >= {args.pass_line} for R1 and R2: {gates})")
+    print(f"[stop] sim stops={res['sim_force_stops']} predicted rows > {F_STOP_N} N: {res['pred_rows_gt_stop']} "
+          f"(true |F| rows > {F_STOP_N} N: {res['true_rows_gt_stop']})")
+    print(f"[stop] n_true={agr['n_true']} n_pred={agr['n_pred']} recall exact={agr['recall_exact']} "
+          f"+-{args.tol}={agr['recall_tol']} | precision exact={agr['precision_exact']} +-{args.tol}={agr['precision_tol']}")
+    print(f"[|F|] rmse contact={rm_c['rmse']} N (n={rm_c['n']}, bias {rm_c['bias']}) "
+          f"all={rm_a['rmse']} N (n={rm_a['n']}, bias {rm_a['bias']})")
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(res, indent=1), encoding="utf-8")
-    sys.exit(0 if passed else 1)
 
 
 if __name__ == "__main__":

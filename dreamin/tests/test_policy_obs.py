@@ -133,13 +133,14 @@ def _eval_end_to_end(tmp: Path, ckpt: Path):
     assert d["complete"] and s["error_summary"]["total"] == 2 and s["error_summary"]["n_exceptions"] == 0
     for c in ("rnd", "sp"):
         cs = s["controllers"][c]
-        for k in ("micro", "force_fail_rate", "force_fail_ax_rate", "force_fail_lat_rate", "rule1_step_rate",
-                  "rule2_step_rate", "micro_ci95_cluster", "by_eps_lat_bin"):
+        for k in ("micro", "force_fail_rate", "force_fail_ax_rate", "force_fail_lat_rate",
+                  "mean_f_mag_per_contact_step", "sliding_mm_per_episode", "micro_ci95_cluster", "by_eps_lat_bin"):
             assert k in cs, (c, k)
         for ep in s["episodes"]:
             roll = ep["roll"][c]
             assert roll["strict"] == roll["success"] and 1 <= roll["steps"] <= 240
             assert roll["fail_force"] >= (roll["fail_force_ax"] or roll["fail_force_lat"])
+            assert roll["sliding_mm"] >= 0.0 and roll["contact_f"]["n"] <= roll["steps"]
     print(r.stdout[-1500:])
 
 

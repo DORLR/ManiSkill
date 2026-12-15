@@ -1,7 +1,7 @@
 """Stage 3: online Dyna co-training of the blind GRU policy inside the world model (DreamIn v2, PiPER port).
 
 Modes (`--mode`):
-  - `cat_ar_gru`          : 13-D `CatAR-WM` (E=5, 512x4, 101 symlog bins, + axial force output) + `BlindGRUPolicy(192)`
+  - `cat_ar_gru`          : 13-D `CatAR-WM` (E=5, 512x4, 101 symlog bins, + |F| output) + `BlindGRUPolicy(192)`
                             + `AsymGRUValue(priv_dim=25)` online Dyna co-training (main method).
   - `cont_mse_gru`        : matched-architecture 13-D `Cont-MSE` WM (+ force output) + the same policy / critic.
   - `cat_ar_frozen_gru`, `cont_mse_frozen_gru`: round-0 offline WM frozen throughout policy training.
@@ -9,13 +9,13 @@ Modes (`--mode`):
 Zero leakage as v2: `dev` / `test` grasps are blocked everywhere (WM fitting, imagined starts, Gate-0, online workers);
 deployed `ckpt_r{r}.pt` holds only the actor.
 
-PiPER (HANDOFF_dreamin_piper.md 1.2, 1.4, 9, 9.7): policy observation per step = x_g = x + eps (6 numbers, normalised
-as v2); critic = the same 6-D observation + 25-D privileged state (`pack_priv`). WM input 13-D (zero-width `cond`),
-outputs dx and the noise-free axial force F_t+1. Each imagined step mirrors `blindins.piper_episode.PiperEpisode.step`:
-0.9 mm limit -> rules R1 / R2 on F_t -> cmd limits -> WM step; F_t+1 = WM force + N(0, sigma_ep^2) (sigma_ep ~
-U[0.1, 0.4] N per env, F_0 = free-air noise); force stop if F_t+1 > 14.7 N (failure), else success if the strict pose
-holds at the end of the step. The terminating step pays r_T / (1 - gamma) (r_T = v2 per-step reward of that step,
-without the strict +1 term on a force stop); time-limit truncation at H bootstraps as v2.
+PiPER (HANDOFF_dreamin_piper.md 1.2, 1.4, 9.7, 10): policy observation per step = x_g = x + eps (6 numbers,
+normalised as v2); critic = the same 6-D observation + 25-D privileged state (`pack_priv`). WM input 13-D (zero-width
+`cond`), outputs dx and |F|_t+1, the noise-free contact force magnitude at the end of the step. No contact rules. Each
+imagined step mirrors `blindins.piper_episode.PiperEpisode.step`: 0.9 mm limit -> cmd limits -> WM step; force stop
+if the predicted |F|_t+1 > 14.7 N (failure), else success if the strict pose holds at the end of the step (both ->
+failure). Reward r_t = r_t(v2) - w_f * |F|_t (WM prediction, no noise); the terminating step pays r_T / (1 - gamma)
+(force term included; force stop: without the strict +1 term); time-limit truncation at H bootstraps as v2.
 """
 from __future__ import annotations
 
@@ -79,9 +79,16 @@ from blindins.core import (  # noqa: E402
     reward,
     strict_pose,
 )
-import blindins.contact_rules as contact_rules  # noqa: E402
-from blindins.contact_rules import F_STOP_N, apply_rules_t, init_rule_state_t, limit_action_t  # noqa: E402
-from blindins.force_agreement import agreement_rates, merge_agreement, rule_fire_agreement  # noqa: E402
+from blindins.action_limits import F_STOP_N, TRANS_STEP_MAX_MM, limit_action_t  # noqa: E402
+from blindins.force_metrics import (  # noqa: E402
+    contact_rmse,
+    mean_contact_force,
+    merge_contact_rmse,
+    merge_mean_contact_force,
+    merge_stop_agreement,
+    sliding_mm,
+    stop_agreement,
+)
 from blindins.gru_policy import AsymGRUValue, BlindGRUPolicy  # noqa: E402
 from blindins.piper_grasps import load_split_grasps  # noqa: E402
 from blindins.v2_sim import DiskErrorSampler  # noqa: E402
@@ -89,12 +96,11 @@ from piper_sim.insertion import port_spec  # noqa: E402
 
 MODES = ("cat_ar_gru", "cont_mse_gru", "cat_ar_frozen_gru", "cont_mse_frozen_gru")
 TRAIN_PROTOCOL = "dreamin_piper_v1"
-# Rule constants (HANDOFF 9.1) stored in train_state.pt and checked on resume (a run must not resume under other rules)
-_RULE_CONSTS = {k: float(getattr(contact_rules, k)) for k in (
-    "F_R1_N", "F_R2_N", "RETREAT_CLEAR_MM", "RETREAT_STEP_MM", "TRANS_STEP_MAX_MM", "F_STOP_N")}
+# Step limit, force stop and force cost (HANDOFF 10) stored in train_state.pt and checked on resume
+_LIMIT_CONSTS = {"TRANS_STEP_MAX_MM": float(TRANS_STEP_MAX_MM), "F_STOP_N": float(F_STOP_N),
+                 "w_f": float(RewardCfg().w_f)}
 # PiPER: v2 pack_priv_32 minus pin(1) and cond(6) (port / grasp identity) = 25
 PRIV_DIM = 25  # Stationary infinite-horizon PEB critic (Pardo et al., ICML 2018; no t_frac)
-BOTA_SIGMA_RANGE = (0.1, 0.4)  # N, per-episode Bota noise sd (HANDOFF 1.1; = piper_sim.cell.sample_params)
 U_CAP_MIN = 1.25
 U_CAP_MAX = 2.00
 LOG_STD_MIN = math.log(0.04)
@@ -239,8 +245,8 @@ class TrainStandoffSampler:
     """PiPER start-box sampler strictly over the 32 `train` grasps (Handoff 1.2).
 
     Start pose in the policy frame g: axial `xg0[0] ~ U[-35, -25]` mm, lateral `xg0[1:3] ~ U[-2, 2]` mm each,
-    rotation 0; true pose `x0 = xg0 - eps`. Per imagined episode also the lead cap and the Bota noise sd
-    `bota_sigma ~ U[0.1, 0.4]` N (HANDOFF 9.3). No WM condition vector (zero-width `cond`).
+    rotation 0; true pose `x0 = xg0 - eps`. Per imagined episode also the lead cap. No WM condition vector
+    (zero-width `cond`).
     """
 
     def __init__(
@@ -286,7 +292,6 @@ class TrainStandoffSampler:
         xg0[:, 0] = ax_lo + (ax_hi - ax_lo) * torch.rand((B,), device=self.device)
         xg0[:, 1:3] = (torch.rand((B, 2), device=self.device) * 2.0 - 1.0) * float(XG0_LAT_HALF_MM)
         x0 = xg0 - eps
-        bota_sigma = torch.empty((B,), dtype=torch.float32, device=self.device).uniform_(*BOTA_SIGMA_RANGE)
 
         hist_x = x0[:, None, :].expand(B, HIST + 1, 6).contiguous()
         hist_xc = x0[:, None, :].expand(B, HIST + 1, 6).contiguous()
@@ -303,7 +308,6 @@ class TrainStandoffSampler:
             "gid": gid_b,
             "port_id": port_b,
             "u_cap": u_cap,
-            "bota_sigma": bota_sigma,
         }
 
 
@@ -352,13 +356,13 @@ def collect_imagined_rollout(
     explore_random: bool = False,
     log_std_max: float = LOG_STD_MAX,
 ) -> dict[str, torch.Tensor]:
-    """Roll out `B` parallel `H`-step imagined episodes inside `wm` (HANDOFF 9.1-9.3, 9.7).
+    """Roll out `B` parallel `H`-step imagined episodes inside `wm` (HANDOFF 9.7, 10).
 
-    Each step mirrors `blindins.piper_episode.PiperEpisode.step`: observation x_g = x + eps; 0.9 mm limit -> R1 / R2
-    on the reading F_t -> cmd limits -> WM step (dx and the noise-free force, same member choice); reading
-    F_t+1 = WM force + N(0, sigma_ep^2); force stop if F_t+1 > 14.7 N (failure; wins over success), else success if the
-    strict pose holds at the end of the step. The terminating step pays r_T / (1 - gamma) (force stop: r_T without the
-    strict +1 term). Finished envs are frozen;
+    Each step mirrors `blindins.piper_episode.PiperEpisode.step` (no contact rules): observation x_g = x + eps;
+    a_exec = 0.9 mm limit of the policy action -> cmd limits -> WM step (dx and the noise-free |F| at the end of the
+    step, same member choice). Force stop if the predicted |F| > 14.7 N (failure; wins over success), else success if
+    the strict pose holds at the end of the step. r_t = r_t(v2) - w_f * |F|_t; the terminating step pays
+    r_T / (1 - gamma) (force term included; force stop: without the strict +1 term). Finished envs are frozen;
     `alive[t]` marks real steps and `done[t]` the terminating step.
     """
     was_pi_tr = policy.training
@@ -374,7 +378,6 @@ def collect_imagined_rollout(
         pin = st["pin"]
         cond = st["cond"]
         u_cap = st["u_cap"]
-        sigma = st["bota_sigma"]
         box = torch.tensor(BOX, dtype=torch.float32, device=device)
         act_scale = policy.act_scale.to(device=device)
         std = torch.exp(log_std.clamp(LOG_STD_MIN, log_std_max)).to(device=device)
@@ -394,14 +397,11 @@ def collect_imagined_rollout(
 
         mi_prev = torch.zeros((B,), dtype=torch.float32, device=device)
         g_15 = torch.zeros((B,), dtype=torch.bool, device=device)
-        rule_st = init_rule_state_t(B, device)
-        f_rd = sigma * torch.randn((B,), device=device)  # F_0: free-air reading (noise only)
         alive = torch.ones((B,), dtype=torch.bool, device=device)
         succ_any = torch.zeros((B,), dtype=torch.bool, device=device)
         fail_any = torch.zeros((B,), dtype=torch.bool, device=device)
-        n_rule1 = torch.zeros((B,), dtype=torch.float32, device=device)
-        n_rule2 = torch.zeros((B,), dtype=torch.float32, device=device)
-        n_r2_fire = torch.zeros((B,), dtype=torch.float32, device=device)
+        f_contact_sum = torch.zeros((), dtype=torch.float32, device=device)  # |F| summed over contact steps
+        n_contact = torch.zeros((), dtype=torch.float32, device=device)
 
         for t in range(H):
             x_cur = hx[:, -1]
@@ -421,22 +421,18 @@ def collect_imagined_rollout(
                 u_act = mu + std * torch.randn_like(mu)
                 lp = dist.log_prob(u_act).sum(dim=-1)
 
-            # PiPER step (same order as PiperEpisode.step; the rule override is environment dynamics, PPO keeps u_act)
-            a = limit_action_t(u_act * act_scale)
-            rule_prev = {k: v.clone() for k, v in rule_st.items()}
-            a_exec, rflags = apply_rules_t(a, f_rd, x_cur[:, 0], rule_st)
-            for k in rule_st:  # frozen (finished) envs keep their rule state
-                rule_st[k] = torch.where(alive, rule_st[k], rule_prev[k])
+            # PiPER step (same order as PiperEpisode.step; PPO keeps u_act, the step limit is environment dynamics)
+            a_exec = limit_action_t(u_act * act_scale)
             prev_cmd = cmd
             cmd_new = apply_cmd_limits(cmd, a_exec, x_cur, eps, box, u_cap=u_cap)
             xn_new, rp, mi, f_wm = wm.step(hx[:, -4:], hxc[:, -3:], cmd_new, cond, pin, min_p=min_p,
                                            return_mi=True, return_force=True)
-            f_next = f_wm + sigma * torch.randn_like(f_wm)
-            fail_t = f_next > float(F_STOP_N)
+            f_mag = f_wm.clamp(min=0.0)  # |F| is a magnitude: a negative regression output means no contact
+            fail_t = f_mag > float(F_STOP_N)
             strict_t = strict_pose(xn_new, pin)
             succ_t = strict_t & ~fail_t  # HANDOFF 9.2: both on one step -> failure
             done_t = alive & (succ_t | fail_t)
-            r_t = reward(xn_new, rp, pin, rew_cfg)
+            r_t = reward(xn_new, rp, pin, rew_cfg) - float(rew_cfg.w_f) * f_mag  # HANDOFF 10.2
             # force-stop terminal: r_T without the strict +1 term (Qingxin 2026-12-15)
             r_t = torch.where(fail_t, r_t - float(rew_cfg.bonus) * strict_t.float(), r_t)
             r_t = torch.where(done_t, r_t * term_scale, r_t)  # absorbing end: r_T / (1 - gamma)
@@ -450,17 +446,16 @@ def collect_imagined_rollout(
             val_seq[t] = v_t
             alive_seq[t] = alive_f
             done_seq[t] = done_t.float()
-            n_rule1 += rflags["rule1"].float() * alive_f
-            n_rule2 += rflags["rule2"].float() * alive_f
-            n_r2_fire += rflags["r2_fire"].float() * alive_f
+            contact_t = alive & (f_mag >= 1.0)
+            f_contact_sum += (f_mag * contact_t.float()).sum()
+            n_contact += contact_t.float().sum()
             succ_any |= alive & succ_t
             fail_any |= alive & fail_t
 
-            # Freeze finished envs: state, command, reading and histories stop changing
+            # Freeze finished envs: state, command and histories stop changing
             am = alive[:, None]
             xn = torch.where(am, xn_new, x_cur)
             cmd = torch.where(am, cmd_new, prev_cmd)
-            f_rd = torch.where(alive, f_next, f_rd)
             mi_prev = torch.where(alive, mi, mi_prev)
 
             fr = xn[:, 0] + pin
@@ -491,9 +486,8 @@ def collect_imagined_rollout(
             "strict_rate": succ_any.float().mean(),  # PiPER: "strict" = success
             "fail_force_rate": fail_any.float().mean(),
             "timeout_rate": alive.float().mean(),
-            "rule1_rate": n_rule1.sum() / n_alive,
-            "rule2_rate": n_rule2.sum() / n_alive,
-            "r2_fire_per_ep": n_r2_fire.mean(),
+            "contact_step_rate": n_contact / n_alive,
+            "f_contact_mean": f_contact_sum / n_contact.clamp(min=1.0),  # mean |F| per contact step (|F| >= 1 N)
             "ep_len": alive_seq.sum(dim=0).mean(),
             "clean_strict_15": (succ_any & ~g_15).float().mean(),
             "ghost_15": g_15.float().mean(),
@@ -650,10 +644,10 @@ def _real_rollout_worker(job: tuple) -> dict:
     """Run PiPER sim episodes strictly on ONE `train` grasp (one `PiperInsertion` per worker process).
 
     Every episode draws its own spec (`sample_episode_spec`: start box, grasp jitter, cell parameters) from the
-    episode seed; `PiperEpisode.step` applies the 0.9 mm limit, R1 / R2, the cmd limits and IK. The episode ends on
-    success (strict true pose at the end of a step), force stop or H. Returns WM transitions (force target =
-    noise-free axial force at the end of the step) and, per episode, the trajectory needed for the main-process
-    WM-force check (HANDOFF 9.5).
+    episode seed; `PiperEpisode.step` applies the 0.9 mm limit, the cmd limits and IK (no contact rules). The episode
+    ends on success (strict true pose at the end of a step), force stop or H. Returns WM transitions (force target =
+    noise-free |F| at the end of the step, `f_mag_next`) and, per episode, the trajectory needed for the
+    main-process force telemetry (HANDOFF 10.5).
     """
     grasp_rec, ep_specs, policy_sd_cpu, hidden_dim, log_std_np, steps, allowed_train_gids, min_fr_mm, log_std_max = job
     _setup_worker()
@@ -705,12 +699,10 @@ def _real_rollout_worker(job: tuple) -> dict:
 
             x_traj = np.zeros((steps + 1, 6), dtype=np.float32)
             xc_traj = np.zeros((steps, 6), dtype=np.float32)
-            f_true_next = np.zeros((steps,), dtype=np.float32)
-            f_read_next = np.zeros((steps,), dtype=np.float32)
+            f_mag_next = np.zeros((steps,), dtype=np.float32)
             x_traj[0] = ep.x.astype(np.float32)
 
             pi.reset(1)
-            n_rule1 = n_rule2 = n_r2_fire = 0
             f_max = 0.0
             stop_ax = stop_lat = False
             n_steps = 0
@@ -721,16 +713,11 @@ def _real_rollout_worker(job: tuple) -> dict:
                     mu_np = np.tanh(pre_t.numpy()[0].astype(np.float64))
                 u_act = mu_np + std_np * rng.standard_normal(6) if stochastic else mu_np
 
-                rec = ep.step(u_act * act_scale_np)  # limit -> R1 / R2 (reading F_t) -> cmd limits -> IK -> 5 ticks
+                rec = ep.step(u_act * act_scale_np)  # 0.9 mm limit -> cmd limits -> IK -> 5 ticks
                 n_steps = t + 1
                 x_traj[t + 1] = np.asarray(rec["x_next"], dtype=np.float32)
                 xc_traj[t] = np.asarray(rec["cmd_exec"], dtype=np.float32)
-                f_true_next[t] = float(rec["f_true_ax_next"])
-                f_read_next[t] = float(rec["f_ax_next"])
-
-                n_rule1 += int(bool(rec["rule1"]))
-                n_rule2 += int(bool(rec["rule2"]))
-                n_r2_fire += int(bool(rec["r2_fire"]))
+                f_mag_next[t] = float(rec["f_mag_next"])
                 f_max = max(f_max, abs(float(rec["fmax_ax"])), abs(float(rec["fmax_lat"])))
                 if ep.fail_force:
                     stop_ax = abs(float(rec["fmax_ax"])) > float(F_STOP_N)
@@ -747,21 +734,17 @@ def _real_rollout_worker(job: tuple) -> dict:
                 "stop_ax": bool(stop_ax),
                 "stop_lat": bool(stop_lat),
                 "steps": T_ep,
-                "rule1": int(n_rule1),
-                "rule2": int(n_rule2),
-                "r2_fire": int(n_r2_fire),
                 "f_max": round(float(f_max), 3),
                 "ik_fails": int(ep.ik_fails),
                 "strict_true_vs_enc": dict(ep.strict_true_vs_enc),
                 "stochastic": bool(stochastic),
-                # HANDOFF 9.5 check (main process, current WM): true trajectory, readings, per-episode noise sd
+                # HANDOFF 10.5 telemetry (main process, current WM): true trajectory, |F|, force-stop step
                 "tel": {
                     "x": x_traj[: T_ep + 1].copy(),
                     "xc": xc_traj[:T_ep].copy(),
-                    "f_read_next": f_read_next[:T_ep].copy(),
-                    "f_true_next": f_true_next[:T_ep].copy(),
+                    "f_mag_next": f_mag_next[:T_ep].copy(),
+                    "fail_force": bool(ep.fail_force),  # if True, the stop is on the last step T_ep - 1
                     "pin": L_mm,
-                    "bota_sigma": float(ep.bota_sigma),
                 },
             })
 
@@ -774,7 +757,7 @@ def _real_rollout_worker(job: tuple) -> dict:
                         out["cmd"].append(xc_traj[t0])
                         out["pin"].append(L_mm)
                         out["dx"].append(x_traj[t0 + 1] - x_traj[t0])
-                        out["f"].append(f_true_next[t0])
+                        out["f"].append(f_mag_next[t0])
             # Also record contact-free steps to validate & refit the linear free-space anchor (r_pred) online
             if T_ep >= 2:
                 for t0 in range(1, T_ep):
@@ -872,7 +855,7 @@ def collect_online_real_round(
     total_det_strict = 0
     outcomes = {"success": 0, "fail_force": 0, "timeout": 0}
     n_stop_ax = n_stop_lat = 0
-    tot_steps = tot_rule1 = tot_rule2 = tot_r2_fire = tot_ik_fails = 0
+    tot_steps = tot_ik_fails = 0
     strict_tve = {"n_true_only": 0, "n_enc_only": 0, "n_both": 0}
     f_max_list: list[float] = []
 
@@ -896,9 +879,6 @@ def collect_online_real_round(
             n_stop_ax += int(ep["stop_ax"])
             n_stop_lat += int(ep["stop_lat"])
             tot_steps += int(ep["steps"])
-            tot_rule1 += int(ep["rule1"])
-            tot_rule2 += int(ep["rule2"])
-            tot_r2_fire += int(ep["r2_fire"])
             tot_ik_fails += int(ep["ik_fails"])
             for k in strict_tve:
                 strict_tve[k] += int(ep["strict_true_vs_enc"][k])
@@ -976,16 +956,13 @@ def collect_online_real_round(
         "det_strict_rate": _rate(total_det_strict, total_det_ok) if total_det_ok > 0 else None,
         "by_port": {p: _rate(v["strict"], v["ok"]) if v["ok"] > 0 else None for p, v in by_port.items()},
         "errors": errors,
-        # PiPER episode outcomes / rule telemetry ("strict" above = success)
+        # PiPER episode outcomes ("strict" above = success)
         "success_rate": _rate(outcomes["success"], total_ok),
         "fail_force_rate": _rate(outcomes["fail_force"], total_ok),
         "force_stop_ax_rate": _rate(n_stop_ax, total_ok),
         "force_stop_lat_rate": _rate(n_stop_lat, total_ok),
         "timeout_rate": _rate(outcomes["timeout"], total_ok),
         "mean_steps": round(float(tot_steps) / float(total_ok), 2),
-        "rule1_rate": _rate(tot_rule1, tot_steps),
-        "rule2_rate": _rate(tot_rule2, tot_steps),
-        "r2_fire_per_ep": round(float(tot_r2_fire) / float(total_ok), 3),
         "ik_fails": int(tot_ik_fails),
         # steps where strict on the true pose != strict on the encoder x_next (success stays on the true pose)
         "strict_true_vs_enc": strict_tve,
@@ -998,34 +975,30 @@ def collect_online_real_round(
 
 
 @torch.no_grad()
-def wm_force_rule_check(
+def force_telemetry(
     wm: nn.Module,
     tel_eps: list[dict],
     min_p: float,
     device: torch.device,
-    seed: int,
     chunk: int = 8192,
 ) -> dict:
-    """HANDOFF 9.5 on the policy's own sim episodes: one-step WM force given the TRUE state history (same member
-    choice as imagination: `wm.step(..., return_force=True)`) + N(0, episode bota_sigma^2) vs the true reading
-    f_ax_next; R1 / R2 firing agreement exact and +-2 steps (`blindins.force_agreement`). The WM history at step t
-    is built exactly as in imagination: x[t-3..t], cmd[t-3..t-1], padded with the start pose (cmd_0 = x_0)."""
-    if not tel_eps:
+    """HANDOFF 10.5 on the policy's own sim episodes with the WM used in this round's imagination. One-step WM |F|
+    given the TRUE state history (same member choice as imagination: `wm.step(..., return_force=True)`, clamped at 0
+    as there) vs the sim's noise-free `f_mag_next`: RMSE / bias on contact steps (true |F| >= 1 N) and the 14.7 N stop
+    agreement (predicted |F| > 14.7 vs the episode's `fail_force` step, exact and +-2 steps). Sim-only reports: mean
+    |F| per contact step and lateral sliding while |F| >= 1 N (`blindins.force_metrics`). The WM history at step t is
+    built exactly as in imagination: x[t-3..t], cmd[t-3..t-1], padded with the start pose (cmd_0 = x_0)."""
+    eps_l = [e for e in tel_eps if len(e["xc"]) > 0]
+    if not eps_l:
         return {}
-    hx_l, hxc_l, cmd_l, pin_l, seg = [], [], [], [], []
-    for e in tel_eps:
+    hx_l, hxc_l, cmd_l, pin_l = [], [], [], []
+    for e in eps_l:
         x, xc = np.asarray(e["x"], np.float32), np.asarray(e["xc"], np.float32)
-        T = len(xc)
-        if T == 0:
-            continue
         hx_e, hxc_e = padded_wm_history(x, xc)
         hx_l.append(hx_e)
         hxc_l.append(hxc_e)
         cmd_l.append(xc)
-        pin_l.append(np.full((T,), float(e["pin"]), np.float32))
-        seg.append(T)
-    if not seg:
-        return {}
+        pin_l.append(np.full((len(xc),), float(e["pin"]), np.float32))
     hx = torch.as_tensor(np.concatenate(hx_l), device=device)
     hxc = torch.as_tensor(np.concatenate(hxc_l), device=device)
     cmd = torch.as_tensor(np.concatenate(cmd_l), device=device)
@@ -1039,22 +1012,34 @@ def wm_force_rule_check(
             wm.step(hx[i:i + chunk], hxc[i:i + chunk], cmd[i:i + chunk], cond[i:i + chunk], pin[i:i + chunk],
                     min_p=min_p, return_force=True)[-1]
             for i in range(0, N, chunk)
-        ]).float().cpu().numpy()
+        ]).clamp(min=0.0).float().cpu().numpy()
     finally:
         if was_tr:
             wm.train()
-    rng = np.random.default_rng(int(seed) & 0xFFFFFFFF)
-    per_ep, abs_err, o = [], [], 0
-    for e, T in zip((e for e in tel_eps if len(e["xc"]) > 0), seg):
+    rmse_l, stop_l, mcf_l, slide_l, o = [], [], [], [], 0
+    for e in eps_l:
+        T = len(e["xc"])
         fp = f_pred[o:o + T]
         o += T
-        abs_err.append(np.abs(fp - np.asarray(e["f_true_next"], np.float64)))
-        noisy = fp + float(e["bota_sigma"]) * rng.standard_normal(T)
-        per_ep.append(rule_fire_agreement(np.asarray(e["f_read_next"], np.float64), noisy, tol=2))
+        ft = np.asarray(e["f_mag_next"], np.float64)
+        stop_true = np.zeros((T,), bool)
+        stop_true[-1] = bool(e["fail_force"])
+        rmse_l.append(contact_rmse(ft, fp))
+        stop_l.append(stop_agreement(stop_true, fp, thr=float(F_STOP_N), tol=2))
+        mcf_l.append(mean_contact_force(ft))
+        slide_l.append(sliding_mm(np.asarray(e["x"], np.float64)[1:], ft))  # |F|_t+1 is the force at x[t+1]
+    rm = merge_contact_rmse(rmse_l)
+    mcf = merge_mean_contact_force(mcf_l)
+    n_ct = int(mcf["n"])
     return {
-        **agreement_rates(merge_agreement(per_ep)),
         "n_steps": int(N),
-        "f_mae_vs_true_n": round(float(np.concatenate(abs_err).mean()), 4),
+        "wm_f_rmse_contact_n": rm["rmse"],
+        "wm_f_bias_contact_n": rm["bias"],
+        "n_contact_steps": n_ct,
+        "wm_stop": merge_stop_agreement(stop_l),
+        "sim_f_contact_mean_n": mcf["mean"],
+        "sim_sliding_mm_per_ep": round(float(np.mean(slide_l)), 4),
+        "sim_sliding_mm_per_contact_step": round(float(np.sum(slide_l)) / n_ct, 4) if n_ct else None,
     }
 
 
@@ -1237,12 +1222,12 @@ def main() -> None:
             )
         if "cond" in raw_z:
             raise ValueError(f"{states_path} has a 'cond' array; the PiPER WM has no port/grasp condition")
-        if "f_true_ax_next" not in raw_z:
-            raise ValueError(f"{states_path} has no 'f_true_ax_next' (WM force target, HANDOFF 9.3): re-collect the pool")
-        z = {k: raw_z[k] for k in ("x", "xc", "dx", "traj", "t", "grasp", "port", "pin_mm", "f_true_ax_next")}
+        if "f_mag_next" not in raw_z:
+            raise ValueError(f"{states_path} has no 'f_mag_next' (WM |F| target, HANDOFF 10.3): re-collect the pool")
+        z = {k: raw_z[k] for k in ("x", "xc", "dx", "traj", "t", "grasp", "port", "pin_mm", "f_mag_next")}
     z["grasp"] = np.asarray(z["grasp"], dtype=np.int64)
     z["pin_mm"] = np.asarray(z["pin_mm"], dtype=np.float32)
-    z["f_true_ax_next"] = np.asarray(z["f_true_ax_next"], dtype=np.float32)
+    z["f_mag_next"] = np.asarray(z["f_mag_next"], dtype=np.float32)
     cond = np.zeros((len(z["x"]), 0), dtype=np.float32)  # PiPER: zero-width WM condition slot
     is_test = ~np.isin(z["grasp"], list(split_gids["train"]))
     assert_test_split_integrity(z, is_test, split_gids=split_gids)
@@ -1267,10 +1252,10 @@ def main() -> None:
     fit_mask = (~is_test) & (~val_mask) & ws
     val_tr_mask = (~is_test) & val_mask & ws
     hx_f, hxc_f, cmd_f, cd_f, pn_f, dx_f, f_f = extract_1step_transitions(
-        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], fit_mask, f=z["f_true_ax_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], fit_mask, f=z["f_mag_next"]
     )
     hx_v, hxc_v, cmd_v, cd_v, pn_v, dx_v, f_v = extract_1step_transitions(
-        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], val_tr_mask, f=z["f_true_ax_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], val_tr_mask, f=z["f_mag_next"]
     )
     if len(hx_f) < 1000 or len(hx_v) < 100:
         raise RuntimeError(f"Insufficient transitions: fit={len(hx_f)}, val={len(hx_v)}")
@@ -1281,10 +1266,10 @@ def main() -> None:
     free_fit_mask = (~is_test) & (~val_mask) & (fr_all < -float(FREE_SPACE_GATE_MM)) & finite_fs
     free_val_mask = (~is_test) & val_mask & (fr_all < -float(FREE_SPACE_GATE_MM)) & finite_fs
     hx_fs, _hxc_fs, cmd_fs, _cd_fs, pn_fs, dx_fs, _f_fs = extract_1step_transitions(
-        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], free_fit_mask, f=z["f_true_ax_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], free_fit_mask, f=z["f_mag_next"]
     )
     hx_fsv, _hxc_fsv, cmd_fsv, _cd_fsv, pn_fsv, dx_fsv, _f_fsv = extract_1step_transitions(
-        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], free_val_mask, f=z["f_true_ax_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], free_val_mask, f=z["f_mag_next"]
     )
     A_lin, B_lin = fit_free_space_anchor(hx_fs, cmd_fs, dx_fs, pin_mm=pn_fs)
     _free_fit = ((hx_fs[:, -1, 0] + pn_fs) < -float(FREE_SPACE_GATE_MM)) & ((hx_fs[:, -1, 0] + pn_fs + dx_fs[:, 0]) < -1.0)
@@ -1416,9 +1401,8 @@ def main() -> None:
             raise ValueError(f"Resume horizon mismatch: checkpoint={ck.get('horizon')!r} vs args={args.horizon!r}")
         if not math.isclose(float(ck.get("min_p", -1.0)), float(args.min_p), rel_tol=0.0, abs_tol=1e-6):
             raise ValueError(f"Resume min_p mismatch: checkpoint={ck.get('min_p')!r} vs args={args.min_p!r}")
-        for k, v in (("rule_consts", _RULE_CONSTS), ("bota_sigma_range", list(BOTA_SIGMA_RANGE))):
-            if ck.get(k) != v:
-                raise ValueError(f"Resume {k} mismatch: checkpoint={ck.get(k)!r} vs {v!r}")
+        if ck.get("limit_consts") != _LIMIT_CONSTS:
+            raise ValueError(f"Resume limit_consts mismatch: checkpoint={ck.get('limit_consts')!r} vs {_LIMIT_CONSTS!r}")
         saved_gids = {int(k) for k in ck.get("grasp_stats", {}).keys()}
         if not saved_gids.issubset(split_gids["train"]):
             raise ValueError(f"LEAKAGE VIOLATION in saved grasp_stats: {sorted(saved_gids - split_gids['train'])}")
@@ -1521,7 +1505,7 @@ def main() -> None:
                 f"[R0 WM] mode={args.mode} seed={args.seed} val_nll={wm_val_r0['val_nll']} val_f_mae={wm_val_r0['val_f_mae_n']} N "
                 f"drop_p50={g0_r0['val_dropin_canary'].get('drop_p_enter_p50')} "
                 f"steel={g0_r0['val_dropin_canary'].get('steel_p_enter_mean')} "
-                f"scrub_ghost15_norules={g0_r0['face_scrub_2mm'].get('ghost_15_rate')} "
+                f"scrub_ghost15={g0_r0['face_scrub_2mm'].get('ghost_15_rate')} "
                 f"v2fast_r4={g0_r0['v2_fast_standoff']['r_4.0mm'].get('ghost_15_rate')} "
                 f"({time.time() - t_r0:.1f}s)",
                 flush=True,
@@ -1558,9 +1542,9 @@ def main() -> None:
         cfg_meta["box_mm"] = [float(v) for v in BOX]
         cfg_meta["rot_lever_mm"] = float(ROT_LEVER_MM)
         cfg_meta["xg0_box_mm"] = {"axial": [float(v) for v in XG0_AX_RANGE_MM], "lat_half": float(XG0_LAT_HALF_MM)}
-        cfg_meta["rule_consts"] = dict(_RULE_CONSTS)
-        cfg_meta["bota_sigma_range_n"] = list(BOTA_SIGMA_RANGE)
-        cfg_meta["terminal_reward"] = "r_T / (1 - gamma) on the success / force-stop step (force stop: no strict +1); truncation at H bootstraps"
+        cfg_meta["limit_consts"] = dict(_LIMIT_CONSTS)
+        cfg_meta["reward"] = ("r_t = r_t(v2) - w_f * |F|_t (WM |F|, no noise); r_T / (1 - gamma) on the success / "
+                              "force-stop step (force stop: no strict +1); truncation at H bootstraps")
         cfg_meta["obs_dim"] = OBS_DIM
         cfg_meta["wm_force_scale_n"] = round(float(np.std(f_f)), 5)
         cfg_meta["use_free_space_gate"] = bool(use_free_space_gate)
@@ -1617,7 +1601,7 @@ def main() -> None:
                     log_std_max=log_std_max,
                 )
                 for k_img in ("strict_rate", "clean_strict_15", "ghost_15", "fail_force_rate", "timeout_rate",
-                              "rule1_rate", "rule2_rate", "r2_fire_per_ep", "ep_len", "mean_ret"):
+                              "contact_step_rate", "f_contact_mean", "ep_len", "mean_ret"):
                     up_info[f"img_{k_img}"] = round(float(ib[k_img].item()), 4)
                 ppo_logs.append(up_info)
             img_summary = {k: v for k, v in ppo_logs[-1].items() if k.startswith("img_")}
@@ -1641,10 +1625,8 @@ def main() -> None:
                     log_std_max=log_std_max,
                     grasp_stats_decay=float(args.grasp_stats_decay),
                 )
-                # HANDOFF 9.5 with the WM used in this round's imagination (before it sees these episodes)
-                real_res["wm_force_rules"] = wm_force_rule_check(
-                    wm, real_res.pop("tel_eps"), float(args.min_p), device, seed=int(args.seed) * 7919 + r_idx
-                )
+                # HANDOFF 10.5 with the WM used in this round's imagination (before it sees these episodes)
+                real_res["force_tel"] = force_telemetry(wm, real_res.pop("tel_eps"), float(args.min_p), device)
                 if real_res["trans"] is not None:
                     hx_o, hxc_o, cmd_o, cd_o, pn_o, dx_o, f_o = real_res["trans"]
                     if is_cat:
@@ -1768,8 +1750,7 @@ def main() -> None:
                     "by_port": real_res["by_port"],
                     **{k: real_res.get(k) for k in (
                         "success_rate", "fail_force_rate", "force_stop_ax_rate", "force_stop_lat_rate",
-                        "timeout_rate", "mean_steps", "rule1_rate", "rule2_rate", "r2_fire_per_ep", "ik_fails",
-                        "strict_true_vs_enc", "f_max_n", "wm_force_rules",
+                        "timeout_rate", "mean_steps", "ik_fails", "strict_true_vs_enc", "f_max_n", "force_tel",
                     )},
                     "n_errors": len(real_res["errors"]),
                     "errors": real_res["errors"][:10],
@@ -1779,8 +1760,8 @@ def main() -> None:
                 "online_free_resid_rmse_mm": online_free_rmse,
                 "online_dx_clamp_frac": online_dx_clamp_frac,
                 "online_bank_size": int(online_bank.size) if online_bank is not None else 0,
-                "gate0_actor_norules": gate0_pol["policies"]["actor"],
-                "gate0_scrub_ghost15_norules": gate0_pol["face_scrub_2mm"]["ghost_15_rate"],
+                "gate0_actor": gate0_pol["policies"]["actor"],
+                "gate0_scrub_ghost15": gate0_pol["face_scrub_2mm"]["ghost_15_rate"],
             }
             # Log metrics BEFORE committing train_state.pt so a crash can never skip a metrics row
             _append_jsonl(rec_log, metrics_path)
@@ -1791,8 +1772,7 @@ def main() -> None:
                 "seed": int(args.seed),
                 "min_p": float(args.min_p),
                 "horizon": int(args.horizon),
-                "rule_consts": dict(_RULE_CONSTS),
-                "bota_sigma_range": list(BOTA_SIGMA_RANGE),
+                "limit_consts": dict(_LIMIT_CONSTS),
                 "completed_round": int(r_idx),
                 "policy": deploy_ck["policy"],
                 "critic": {k: v.detach().cpu().clone() for k, v in critic.state_dict().items()},
@@ -1814,15 +1794,18 @@ def main() -> None:
                 }
             _atomic_torch_save(full_state, state_path)
 
-            wfr = real_res.get("wm_force_rules") or {}
+            ftel = real_res.get("force_tel") or {}
+            fstop = ftel.get("wm_stop") or {}
             print(
                 f"[R{r_idx:02d}/{args.rounds - 1:02d}] mode={args.mode} s={args.seed} "
                 f"real_succ={real_res['strict_rate']} det={real_res['det_strict_rate']} "
                 f"ok={real_res['ok']}/{real_res['attempted']} err={len(real_res['errors'])} "
                 f"img_succ={img_summary['img_strict_rate']} img_ff={img_summary['img_fail_force_rate']} "
-                f"img_r2={img_summary['img_rule2_rate']} img_len={img_summary['img_ep_len']} "
-                f"real_ff={real_res.get('fail_force_rate')} real_r2={real_res.get('rule2_rate')} "
-                f"wmF_R1={wfr.get('R1')} wmF_R2={wfr.get('R2')} "
+                f"img_F={img_summary['img_f_contact_mean']} img_len={img_summary['img_ep_len']} "
+                f"real_ff={real_res.get('fail_force_rate')} (ax={real_res.get('force_stop_ax_rate')} "
+                f"lat={real_res.get('force_stop_lat_rate')}) real_F={ftel.get('sim_f_contact_mean_n')} "
+                f"slide={ftel.get('sim_sliding_mm_per_ep')} wmF_rmse={ftel.get('wm_f_rmse_contact_n')} "
+                f"stop_rec/prec={fstop.get('recall_tol')}/{fstop.get('precision_tol')} "
                 f"v_ev={ppo_logs[-1]['v_ev']} wm={wm_val} std={ppo_logs[-1]['std_mean']} kl={ppo_logs[-1]['kl']} "
                 f"ks={int(ppo_logs[-1]['kl_stop'])} ({time.time() - t_rd:.1f}s)",
                 flush=True,

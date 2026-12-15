@@ -27,7 +27,7 @@ import torch
 
 HIST = 8                      # world-model history buffer length (hist_x / hist_xc hold HIST + 1 poses)
 ACT_SCALE = np.array([0.9, 0.9, 0.9, 0.08, 0.08, 0.08], np.float32)  # mm per step (PiPER: 0.9 mm, Handoff 1.2;
-# the 3-D translation norm <= 0.9 mm is applied by contact_rules.limit_action_* in the environment step)
+# the 3-D translation norm <= 0.9 mm is applied by action_limits.limit_action_* in the environment step)
 BOX = np.array([55.0, 14.0, 14.0, 3.0, 3.0, 3.0], np.float32)       # mm box around g (v2)
 U_CAP = 2.0
 NOISE_STD = 0.1
@@ -69,12 +69,16 @@ def _as_cloned_act_scale(act_scale) -> torch.Tensor:
 
 @dataclass
 class RewardCfg:
-    """O(1) reward scale: |x| is tens of mm, so weights keep per-step R in ~[-3, 1]."""
+    """O(1) reward scale: |x| is tens of mm, so weights keep per-step R in ~[-3, 1].
+
+    `w_f` (HANDOFF 10.2): per-step force cost per N of |F| (noise-free contact force magnitude at the end of the
+    step); `reward` is the v2 term, the trainer subtracts w_f * |F|."""
 
     w_p: float = 0.05
     w_r: float = 0.025
     bonus: float = 1.0
     w_c: float = 0.0025
+    w_f: float = 0.02
     gamma: float = 0.99
     lam: float = 0.95
 

@@ -18,8 +18,9 @@ Design verified via adversarial 2-agent design prosecution, controlled ablations
     anti-correlated (+eps, -eps) perturbation on (x, u_now = cmd - x) matching rollout drift.
   - Ensemble of E=5 members with independent per-member minibatch sampling, Product-of-Experts logit
     averaging + Min-p-filtered mode sampling & un-truncated local 3-bin expectation decoding.
-  - Force output (Handoff 9.3): one small MSE regression head on the shared trunk predicts the noise-free axial
-    contact force at the end of the step, normalised by `f_scale` (set by `set_force_stats`, stored in the bundle).
+  - Force output (Handoff 9.3, 10.3): one small MSE regression head on the shared trunk predicts |F|, the magnitude
+    of the noise-free contact force vector at the end of the step, normalised by `f_scale` (set by
+    `set_force_stats`, stored in the bundle).
   - Strictly input-only anti-hole-erosion online replay (outer-ring lat>=1.3mm face_strata +
     input-only JS0(X) epistemic priority + Shrink-and-Perturb keep=0.98; Ash & Adams, NeurIPS 2020).
 """
@@ -697,7 +698,7 @@ class CatARWorldModelEnsemble(nn.Module):
                    `min_p = 0.15` gives stochastic mode sampling with zero 40-step wall-leak roulette.
             return_mi: if True, also returns `(B,)` epistemic Shannon Mutual Information `H[mean p_m] - mean H[p_m]`
                    (Depeweg et al., ICML 2018), which vanishes on bimodal true holes and spikes on OOD seams.
-            return_force: if True, the last returned element is the noise-free axial force at the end of the step,
+            return_force: if True, the last returned element is the noise-free |F| (contact force magnitude) at the end of the step,
                    (B,) in N, the member mean of the force head (the same member pooling as the dx decode).
         """
         if return_force:
@@ -794,7 +795,7 @@ class CatARWorldModelEnsemble(nn.Module):
         cond: torch.Tensor,
         pin: torch.Tensor,
     ) -> torch.Tensor:
-        """Ensemble-mean noise-free axial force at the end of the step, (B,) in N."""
+        """Ensemble-mean noise-free contact force magnitude |F| at the end of the step, (B,) in N."""
         self._check_force_stats()
         feat_n = self._norm_feat(hist_x, hist_xc, cmd, cond, pin)
         f_norm = sum(mem.force_norm(mem.encode_trunk(feat_n)) for mem in self.members) / float(self.n_members)
@@ -911,8 +912,8 @@ def extract_1step_transitions(
        cmd     = xc[t0]                (M, 6)
        dx      = dx[t0]                (M, 6)  stored x_next - x of step t0 (the npz `dx` column), so the
                                                last row of a trajectory (success / force-stop) is kept
-       f       = f[t0]                 (M,)  noise-free axial force at the end of step t0 (the offline npz
-                                              key `f_true_ax_next`), same rows as dx
+       f       = f[t0]                 (M,)  noise-free |F| (contact force magnitude) at the end of step t0
+                                              (the offline npz key `f_mag_next`), same rows as dx
     Rows t0-3..t0 must be consecutive steps of one trajectory with mask True.
     Returns (hist_x, hist_xc, cmd, cond, pin, dx, f).
     """
@@ -1452,7 +1453,7 @@ def _run_gate0_impl(
     # 2b. Held-out non-test VAL Hole-Sealing Canary: true faceplate drop-in recall vs solid-steel stop rate
     val_dropin_canary = {}
     hx_v, _hxc_v, cmd_v, cd_v, pn_v, dx_v, _f_v = extract_1step_transitions(
-        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], in_val, z["f_true_ax_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], in_val, z["f_mag_next"]
     )
     if len(hx_v) > 0:
         vx0 = hx_v[:, -1]

@@ -1,6 +1,7 @@
-"""Unit checks for scripts/train_cam_dyna.py under the simplified design (HANDOFF 9, 9.7): GAE with termination,
-imagination with the WM force output (R1 / R2, force stop, success at the end of a step, terminal reward
-r_T / (1 - gamma), no strict +1 on a force stop, frozen finished envs, truncation bootstrap), 6-D x_g observation, 25-D critic state.
+"""Unit checks for scripts/train_cam_dyna.py under HANDOFF 9.7 / 10 (no contact rules): GAE with termination,
+imagination with the WM |F| output (reward r_t(v2) - w_f |F|_t, force stop at predicted |F| > 14.7 N, success at the
+end of a step, terminal reward r_T / (1 - gamma) incl. the force term, no strict +1 on a force stop, frozen finished
+envs, truncation bootstrap), 6-D x_g observation, 25-D critic state, the 10.5 force telemetry, PPO update.
 Run: PYTHONPATH=R:R/dreamin python -m pytest dreamin/tests/test_trainer_piper.py"""
 from __future__ import annotations
 
@@ -16,8 +17,8 @@ _spec = importlib.util.spec_from_file_location("train_cam_dyna_piper", _SCRIPT)
 tcd = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tcd)
 
-from blindins.contact_rules import F_STOP_N, RETREAT_CLEAR_MM, RETREAT_STEP_MM  # noqa: E402
-from blindins.core import ACT_SCALE, HIST, RewardCfg, reward, strict_pose  # noqa: E402
+from blindins.action_limits import F_STOP_N, limit_action_t  # noqa: E402
+from blindins.core import ACT_SCALE, BOX, HIST, RewardCfg, apply_cmd_limits, reward, strict_pose  # noqa: E402
 from blindins.gru_policy import AsymGRUValue, BlindGRUPolicy  # noqa: E402
 
 PIN = 16.0
@@ -76,7 +77,7 @@ def test_gae_with_done_matches_manual():
 
 # ------------------------------------------------------------------------------------------------ imagination stubs
 class _StubWM(nn.Module):
-    """Axial-only toy plant with a force output (noise-free, N). Lateral / rotation stay at their start values.
+    """Axial-only toy plant with a |F| output (noise-free, N). Lateral / rotation stay at their start values.
     'hole': the plug follows the command axially; it is blocked at the face (x_ax <= -L) unless aligned
             (|y|, |z| <= 0.5 mm), then at the bottom (x_ax <= 0). F = k * (cmd_ax - x_ax), the spring between the
             command and the blocked plug.
@@ -115,8 +116,8 @@ class _StubWM(nn.Module):
 class _StubSampler:
     """Start x0_ax = -L + gap (gap per env, mm; negative = before the face), lateral y = lat; eps = 0."""
 
-    def __init__(self, gaps, lat_mm=0.0, sigma=0.0, x0=None):
-        self.gaps, self.lat, self.sigma, self.x0 = list(gaps), lat_mm, sigma, x0
+    def __init__(self, gaps, lat_mm=0.0, x0=None):
+        self.gaps, self.lat, self.x0 = list(gaps), lat_mm, x0
 
     def sample(self, B, randomize_u_cap=True, fixed_u_cap=2.0, grasp_probs=None):
         assert B == len(self.gaps)
@@ -130,8 +131,7 @@ class _StubSampler:
         h = x0[:, None, :].expand(B, HIST + 1, 6).contiguous()
         return {"hist_x": h, "hist_xc": h.clone(), "eps": torch.zeros((B, 6)), "pin": pin,
                 "cond": torch.zeros((B, 0)), "gid": torch.zeros(B, dtype=torch.int64),
-                "port_id": torch.zeros(B, dtype=torch.int64), "u_cap": torch.full((B,), 2.0),
-                "bota_sigma": torch.full((B,), float(self.sigma))}
+                "port_id": torch.zeros(B, dtype=torch.int64), "u_cap": torch.full((B,), 2.0)}
 
 
 class _PushPolicy(nn.Module):
@@ -181,25 +181,30 @@ def _check_masks(ib):
 
 
 def _expected_rew(wm, ib, cfg):
-    """Per-step reward from the stub's outputs (sigma = 0): v2 reward, minus the strict +1 on a force stop,
-    x 1 / (1 - gamma) on the done step, 0 after it."""
+    """Per-step reward from the stub's outputs: v2 reward - w_f * |F| (clamped at 0), minus the strict +1 on a force
+    stop, x 1 / (1 - gamma) on the done step, 0 after it."""
     H, B = ib["rew"].shape
     pin = torch.full((B,), PIN)
-    r = torch.stack([reward(wm.x_out[t], torch.zeros(B, 6), pin, cfg) for t in range(H)])
-    stop = torch.stack([wm.f_out[t] > F_STOP_N for t in range(H)])
+    f = torch.stack([wm.f_out[t].clamp(min=0.0) for t in range(H)])
+    r = torch.stack([reward(wm.x_out[t], torch.zeros(B, 6), pin, cfg) for t in range(H)]) - cfg.w_f * f
+    stop = f > F_STOP_N
     strict = torch.stack([strict_pose(wm.x_out[t], pin) for t in range(H)])
     r = torch.where(stop, r - cfg.bonus * strict.float(), r)
     r = torch.where(ib["done"] > 0.5, r / (1.0 - cfg.gamma), r)
     return r * ib["alive"]
 
 
-def test_aligned_straight_push_seats_with_terminal_reward():
+def test_rewardcfg_force_weight():
+    assert RewardCfg().w_f == 0.02
+
+
+def test_free_push_seats_with_terminal_reward():
     cfg = RewardCfg()
     wm = _StubWM("hole", k=4.0)
-    ib = _rollout(wm, _StubSampler([-10.0, -6.0, -3.0], lat_mm=0.2, sigma=0.0), H=80, cfg=cfg)
+    ib = _rollout(wm, _StubSampler([-10.0, -6.0, -3.0], lat_mm=0.2), H=80, cfg=cfg)
     _check_masks(ib)
     assert float(ib["strict_rate"]) == 1.0 and float(ib["fail_force_rate"]) == 0.0
-    assert float(ib["rule2_rate"]) == 0.0 and float(ib["timeout_rate"]) == 0.0
+    assert float(ib["timeout_rate"]) == 0.0
     dn = ib["done"].numpy()
     t_done = dn.argmax(0)
     for b, t in enumerate(t_done):  # success on the first step whose end pose is strict (depth < 1.25 mm), no hold
@@ -207,6 +212,11 @@ def test_aligned_straight_push_seats_with_terminal_reward():
         assert depth < 1.25 and -wm.x_out[t - 1][b, 0].item() >= 1.25
     assert len(set(t_done.tolist())) == 3  # envs end at different steps
     assert torch.allclose(ib["rew"], _expected_rew(wm, ib, cfg), atol=1e-5)
+    # free push: |F| = 0 until the end, so only the terminal step can carry a force term; it is included
+    for b, t in enumerate(t_done):
+        f_t = float(wm.f_out[t][b])
+        r_v2 = float(reward(wm.x_out[t][b:b + 1], torch.zeros(1, 6), torch.full((1,), PIN), cfg)[0])
+        assert abs(float(ib["rew"][t, b]) - (r_v2 - cfg.w_f * f_t) / (1.0 - cfg.gamma)) < 1e-4
     # policy observation = x_g = x + eps (eps = 0 here) at the start of each step
     pol = _PushPolicy()
     wm2 = _StubWM("hole", k=4.0)
@@ -220,39 +230,49 @@ def test_finished_envs_are_frozen():
     t1 = int(ib["done"][:, 1].argmax())
     assert ib["done"][:, 0].argmax() > t1
     x_end = wm.x_out[t1][1]
-    for t in range(t1 + 1, 40):  # the finished env's state stops changing; its obs too
+    for t in range(t1 + 1, 40):  # the finished env's state and command stop changing; its obs too
         assert torch.equal(wm.x_in[t][1], x_end)
+        assert torch.equal(ib["priv"][t][1, 12:18], ib["priv"][t1 + 1][1, 12:18])  # frozen cmd (pack_priv)
         assert torch.equal(ib["obs"][min(t, 39)][1], ib["obs"][t1 + 1][1])
     assert torch.all(ib["rew"][t1 + 1:, 1] == 0)
 
 
-def test_face_push_triggers_r2_retreat_and_resumes_after_clear():
-    wm = _StubWM("hole", k=4.0)
-    ib = _rollout(wm, _StubSampler([-2.0], lat_mm=1.0), H=40)  # misaligned: blocked at the face
-    _check_masks(ib)
-    assert float(ib["strict_rate"]) == 0.0 and float(ib["fail_force_rate"]) == 0.0 and float(ib["rule2_rate"]) > 0
-    x_ax = np.array([float(x[0, 0]) for x in wm.x_in])
-    c_ax = np.array([float(c[0, 0]) for c in wm.cmd_in])
-    f = np.array([float(v[0]) for v in wm.f_out])
-    c_prev = np.concatenate([[x_ax[0]], c_ax[:-1]])
-    d_cmd = c_ax - c_prev
-    retreat = np.isclose(d_cmd, -RETREAT_STEP_MM, atol=1e-5)
-    t_fire = int(np.flatnonzero(retreat)[0])
-    assert f[t_fire - 1] >= 3.0 and np.all(f[: t_fire - 1] < 3.0)  # R2 fires on the reading F_t >= 3 N
-    x_fire = x_ax[t_fire]
-    t_res = t_fire + int(np.flatnonzero(x_ax[t_fire:] <= x_fire - RETREAT_CLEAR_MM + 1e-6)[0])
-    assert np.all(retreat[t_fire:t_res])                          # -0.9 mm per step until 1.5 mm behind
-    assert d_cmd[t_res] > 0.5                                     # then the policy resumes (push)
-    for t in range(t_fire, t_res):                                # retreat: lateral / rotation command unchanged
-        assert torch.allclose(wm.cmd_in[t][0, 1:], (wm.cmd_in[t - 1][0, 1:] if t > 0 else wm.x_in[0][0, 1:]))
-    # the cycle repeats: R2 fires again after resuming (no new trigger while retreating)
-    assert retreat[t_res:].any()
-    assert float(ib["r2_fire_per_ep"]) >= 2
-
-
-def test_force_stop_terminates_as_failure():
+def test_face_push_pays_force_cost_each_step_no_rules():
     cfg = RewardCfg()
-    # stiff and stuck at the face: the first push gives F_1 = 30 * ~0.81 > 14.7 N -> force stop on step 0
+    wm = _StubWM("hole", k=4.0)
+    H = 40
+    ib = _rollout(wm, _StubSampler([-2.0], lat_mm=1.0), H=H, cfg=cfg)  # misaligned: blocked at the face
+    _check_masks(ib)
+    # F <= k * lead cap = 8 N < 14.7: no stop, truncation at H bootstraps
+    assert float(ib["strict_rate"]) == 0.0 and float(ib["fail_force_rate"]) == 0.0 and float(ib["timeout_rate"]) == 1.0
+    assert float(ib["last_val"][0]) == 1.0
+    f = np.array([float(v[0]) for v in wm.f_out])
+    assert f.max() > 3.0 and f.max() <= 8.0 + 1e-5
+    # no rules: the command is the sampled policy action after the 0.9 mm limit and the cmd limits at every step
+    act_scale = torch.tensor(ACT_SCALE, dtype=torch.float32)
+    box = torch.tensor(BOX, dtype=torch.float32)
+    c_prev = wm.x_in[0]
+    for t in range(H):
+        a_exec = limit_action_t(ib["act_u"][t] * act_scale)
+        c_exp = apply_cmd_limits(c_prev, a_exec, wm.x_in[t], torch.zeros(1, 6), box, u_cap=torch.full((1,), 2.0))
+        assert torch.allclose(wm.cmd_in[t], c_exp, atol=1e-5)
+        c_prev = wm.cmd_in[t]
+    assert float(ib["act_u"][:, 0, 0].min()) > 0.5  # always pushing: no retreat
+    # each step pays r(v2) - 0.02 |F|_t
+    r_v2 = np.array([float(reward(wm.x_out[t], torch.zeros(1, 6), torch.full((1,), PIN), cfg)[0]) for t in range(H)])
+    assert np.allclose(ib["rew"][:, 0].numpy(), r_v2 - 0.02 * f, atol=1e-5)
+    assert torch.allclose(ib["rew"], _expected_rew(wm, ib, cfg), atol=1e-5)
+    assert abs(float(ib["f_contact_mean"]) - f[f >= 1.0].mean()) < 1e-4
+    # a negative regression output is no contact: |F| = 0, no bonus
+    wmn = _StubWM("stuck", f_const=-5.0)
+    ibn = _rollout(wmn, _StubSampler([-30.0]), H=3, cfg=cfg)
+    r_v2n = torch.stack([reward(wmn.x_out[t], torch.zeros(1, 6), torch.full((1,), PIN), cfg) for t in range(3)])
+    assert torch.allclose(ibn["rew"], r_v2n, atol=1e-6)
+
+
+def test_hard_push_force_stop_is_failure_without_bonus():
+    cfg = RewardCfg()
+    # stiff and stuck at the face: the first push gives |F|_1 = 30 * ~0.8 > 14.7 N -> force stop on step 0
     wm = _StubWM("stuck", k=30.0)
     ib = _rollout(wm, _StubSampler([0.0, 0.0]), H=30, cfg=cfg)
     _check_masks(ib)
@@ -260,34 +280,21 @@ def test_force_stop_terminates_as_failure():
     assert float(ib["fail_force_rate"]) == 1.0 and float(ib["strict_rate"]) == 0.0
     assert torch.all(ib["done"][0] == 1) and torch.all(ib["alive"][1:] == 0)
     assert torch.allclose(ib["rew"], _expected_rew(wm, ib, cfg), atol=1e-5)  # r_T / (1 - gamma) also on failure
-    # strict pose and force stop on the same step -> failure
+    # strict pose and force stop on the same step -> failure; r_T without the +1, force term included, / (1 - gamma)
     x0 = torch.zeros((2, 6))
     wm2 = _StubWM("stuck", k=30.0)
     ib2 = _rollout(wm2, _StubSampler([0.0, 0.0], x0=x0), H=30, cfg=cfg)
     assert float(ib2["fail_force_rate"]) == 1.0 and float(ib2["strict_rate"]) == 0.0
     assert torch.all(ib2["done"][0] == 1)
-    # the force-stop step pays r_T without the strict +1 term, / (1 - gamma)
     assert bool(strict_pose(wm2.x_out[0], torch.full((2,), PIN)).all())
     r_v2 = reward(wm2.x_out[0], torch.zeros(2, 6), torch.full((2,), PIN), cfg)
-    assert torch.allclose(ib2["rew"][0], (r_v2 - cfg.bonus) / (1.0 - cfg.gamma), atol=1e-5)
+    assert torch.allclose(ib2["rew"][0], (r_v2 - cfg.bonus - cfg.w_f * wm2.f_out[0]) / (1.0 - cfg.gamma), atol=1e-5)
     assert torch.allclose(ib2["rew"], _expected_rew(wm2, ib2, cfg), atol=1e-5)
-    # soft: F stays <= k * u_cap = 4 * 2 = 8 N -> R2 retreats, no stop, truncation at H bootstraps
-    ib3 = _rollout(_StubWM("stuck", k=4.0), _StubSampler([0.0, 0.0]), H=30, cfg=cfg)
-    _check_masks(ib3)
-    assert float(ib3["fail_force_rate"]) == 0.0 and float(ib3["timeout_rate"]) == 1.0 and float(ib3["rule2_rate"]) > 0
-
-
-def test_force_reading_noise():
-    # free air (F = 0) with sigma 0.4 N: readings are pure noise, R1 fires at P(N(0, 0.4) >= 1) ~ 0.6 %, never a stop
-    wm = _StubWM("hole", k=4.0)
-    ib = _rollout(wm, _StubSampler([-30.0] * 256, sigma=0.4), H=20)
-    r1 = float(ib["rule1_rate"])
-    assert 0.0 < r1 < 0.03 and float(ib["rule2_rate"]) == 0.0 and float(ib["fail_force_rate"]) == 0.0
-    # the episode's sd is added to the WM force: F_wm = 14.0 N, sigma 0.4 -> P(stop) = P(N(0,1) > 1.75) ~ 4 %
-    ib2 = _rollout(_StubWM("stuck", f_const=14.0), _StubSampler([-30.0] * 4000, sigma=0.4), H=1)
-    assert 0.025 < float(ib2["fail_force_rate"]) < 0.06
-    ib3 = _rollout(_StubWM("stuck", f_const=14.0), _StubSampler([-30.0] * 500, sigma=0.0), H=1)
-    assert float(ib3["fail_force_rate"]) == 0.0
+    # the threshold is on the noise-free prediction: 14.69 N never stops, 14.71 N always stops
+    ib3 = _rollout(_StubWM("stuck", f_const=14.69), _StubSampler([-30.0] * 64), H=5, cfg=cfg)
+    assert float(ib3["fail_force_rate"]) == 0.0 and float(ib3["timeout_rate"]) == 1.0
+    ib4 = _rollout(_StubWM("stuck", f_const=14.71), _StubSampler([-30.0] * 64), H=5, cfg=cfg)
+    assert float(ib4["fail_force_rate"]) == 1.0 and torch.all(ib4["done"][0] == 1)
 
 
 def test_pack_priv_has_no_identity():
@@ -303,7 +310,7 @@ def test_ppo_update_on_imagined_batch_with_real_networks():
     pol = BlindGRUPolicy(hidden_dim=32)
     cri = AsymGRUValue(priv_dim=tcd.PRIV_DIM, gru_dim=32, hidden=32)
     log_std = nn.Parameter(torch.full((6,), tcd.LOG_STD_INIT))
-    sampler = _StubSampler([-10.0, -6.0, -3.0, -1.0] * 4, lat_mm=0.2, sigma=0.2)
+    sampler = _StubSampler([-10.0, -6.0, -3.0, -1.0] * 4, lat_mm=0.2)
     ib = tcd.collect_imagined_rollout(_StubWM("hole"), pol, cri, log_std, sampler, B=16, H=24, rew_cfg=RewardCfg(),
                                       min_p=0.15, device=CPU, explore_random=True)
     m = ib["alive"].reshape(-1) > 0.5
@@ -318,19 +325,27 @@ def test_ppo_update_on_imagined_batch_with_real_networks():
     assert np.isfinite(_check_ppo["v_ev"]) and _check_ppo["actor_updated"]
 
 
-def test_wm_force_rule_check_history_and_agreement():
-    """9.5 check: WM history built as in imagination (start-pose padding), noise-free readings -> perfect agreement."""
+def test_force_telemetry_history_rmse_and_stop_agreement():
+    """10.5 telemetry: WM history built as in imagination (start-pose padding); a perfect |F| prediction gives RMSE 0
+    and stop recall / precision 1 against the episode's fail_force step; sliding and mean contact |F| from the sim."""
     T = 12
     x = np.zeros((T + 1, 6), np.float32)
     x[:, 0] = -PIN
     xc = x[:T].copy()
-    xc[:, 0] += np.linspace(0.0, 2.0, T, dtype=np.float32)  # command pushes into a stuck plug
-    f_read = 4.0 * (xc[:, 0] - x[:T, 0])
-    tel = [{"x": x, "xc": xc, "f_read_next": f_read, "f_true_next": f_read, "pin": PIN, "bota_sigma": 0.0}] * 3
+    xc[:, 0] += np.linspace(0.0, 4.0, T, dtype=np.float32)  # command pushes into a stuck plug, last |F| = 16 N
+    f = 4.0 * (xc[:, 0] - x[:T, 0])
+    x_slide = x.copy()
+    x_slide[1:, 1] = 0.1 * np.arange(T)  # lateral travel of 0.1 mm per step
+    tel = [{"x": x, "xc": xc, "f_mag_next": f, "fail_force": True, "pin": PIN},
+           {"x": x_slide, "xc": xc, "f_mag_next": f, "fail_force": True, "pin": PIN}]
     wm = _StubWM("stuck", k=4.0)
-    out = tcd.wm_force_rule_check(wm, tel, 0.15, CPU, seed=0, chunk=7)
-    assert out["n_steps"] == 3 * T and out["f_mae_vs_true_n"] < 1e-5
-    for r in ("R1", "R2"):
-        assert out[r]["n_true"] > 0 and out[r]["recall_exact"] == 1.0 and out[r]["precision_exact"] == 1.0
+    out = tcd.force_telemetry(wm, tel, 0.15, CPU, chunk=7)
+    assert out["n_steps"] == 2 * T and out["wm_f_rmse_contact_n"] < 1e-5
+    st = out["wm_stop"]
+    assert st["n_true"] == 2 and st["recall_exact"] == 1.0 and st["precision_exact"] == 1.0
+    c = f >= 1.0
+    assert abs(out["sim_f_contact_mean_n"] - f[c].mean()) < 1e-3 and out["n_contact_steps"] == 2 * int(c.sum())
+    n_pairs = int((c[1:] & c[:-1]).sum())
+    assert abs(out["sim_sliding_mm_per_ep"] - 0.5 * 0.1 * n_pairs) < 1e-4
     hx = torch.cat(wm.x_in)  # the stub saw x[t] as the last history frame
     assert torch.allclose(hx[:T, 0], torch.full((T,), -PIN))

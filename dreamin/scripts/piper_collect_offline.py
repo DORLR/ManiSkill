@@ -1,23 +1,27 @@
-"""DreamIn-PiPER: rule-obeying offline world-model pool collector (Handoff 1.5; replaces v2_collect_offline_wm.py).
+"""DreamIn-PiPER: offline world-model pool collector (Handoff 1.5 / Section 10; replaces v2_collect_offline_wm.py).
 
 Every trajectory is one PiPER-sim episode on a `train` grasp:
   - start from the Section 1.2 box (`sample_episode_spec`: x_g0, grasp jitter, cell parameters, k_ep), eps from
     `v2_sim.DiskErrorSampler` (4-quadrant balanced per mode and grasp as in v2), u_cap ~ U[1.25, 2.0] mm;
-  - every scripted action goes through `PiperEpisode.step` (0.9 mm norm limit -> R1 / R2 (HANDOFF 9.1) -> box / lead
-    cap -> IK -> 5 physics ticks), so the rules act exactly as for the policy; the stored `xc` is the EXECUTED command;
-  - no sliding on the face: the primitive is touch -> (R2 or voluntary) retreat -> shift in free air -> touch again.
-    Scripted actions are clipped per axis to ACT_SCALE first, as a policy's would be.
+  - every scripted action goes through `PiperEpisode.step` (0.9 mm norm limit -> box / lead cap -> IK -> 5 physics
+    ticks; no contact rules, HANDOFF 10.1), exactly as for the policy; the stored `xc` is the EXECUTED command;
+  - the script is privileged: it reads the true |F| at the end of the last step (`f_mag_next`) and the true depth.
+    Contact primitive: approach -> press (slower once |F| >= 1 N) up to a per-touch force target -> back off ->
+    shift in free air -> touch again. The lateral / rotation part of the approach is NOT zeroed in contact (no rule),
+    so the approach noise slides on the face. Scripted actions are clipped per axis to ACT_SCALE first.
 
-Primitives (mode id in the npz `mode` column):
-  0 search     (35 %) approach at U[0.4, 0.9] mm/step with small lateral/rot noise in free air, touch, R2 retreat
-                     (or, for 25 % of touches, a voluntary back-off while only R1 is active), shift in free air to
-                     a new offset in the 5.5 mm disk / 0.75 lever-mm ball around g, touch again.
+Primitives (mode id in the npz `mode` column; mix as before Section 10):
+  0 search     (35 %) approach at U[0.4, 0.9] mm/step with small lateral/rot noise in free air; once |F| >= 1 N press
+                     at U[0.1, 0.4] mm/step until |F| >= the touch's target (25 % of touches: 1 N = light touch,
+                     else U[PRESS_F_MIN, PRESS_F_MAX] N), back off U[0.5, 2.0] mm until |F| < 1 N, shift in free air
+                     to a new offset in the 5.5 mm disk / 0.75 lever-mm ball around g, touch again.
   1 hole_entry (30 %) as search, but 60 % of shift targets are near the TRUE hole (privileged, as v2's hole_entry):
                      once the plug is inside (true depth), push to seat with a small preload (the strict pose ends the
-                     episode, HANDOFF 9.2); if it stalls or R2 retreats inside the hole, withdraw partly and push again
-                     or withdraw to 1-3 mm in front of the face, shift, touch again.
+                     episode); if it stalls or |F| reaches the touch target inside the hole, back off, withdraw partly
+                     and push again, or withdraw to 1-3 mm in front of the face, shift, touch again.
   2 free_air   (20 %) contact-free 6-DoF excitation from the start box down to 0.8-2.5 mm in front of the face: random
-                     segments, speeds and holds, direction reversals (free-space dynamics incl. delay / dead-band).
+                     segments, speeds and holds, direction reversals (free-space dynamics incl. delay / dead-band);
+                     an accidental contact (|F| >= 1 N) is backed off.
   3 rot        (15 %) as search with rotation-rich shifts (ball 1.0 lever-mm around g, small lateral changes).
 Any primitive that finds the hole pushes to seat / withdraws as hole_entry does.
 
@@ -25,7 +29,8 @@ Row count: per train grasp exactly trajs_per_grasp x steps_per_traj rows. A traj
 14.7 N, or success = strict pose at the end of a step) is kept, and further trajectories are collected for that grasp-block
 until its row quota is met (the last one is cut at the quota). The counts are reported in the meta json.
 
-Output: `<out>.npz` per notes/INTERFACES_step3.md and `<out>_meta.json` (`complete: true` only when finished).
+Output: `<out>.npz` per notes/INTERFACES_step3.md (Section 10 contract: no rule columns, `f_mag_next` = noise-free |F|
+at the end of the step = WM force target) and `<out>_meta.json` (`complete: true` only when finished, `rules: "none"`).
 """
 from __future__ import annotations
 
@@ -50,8 +55,9 @@ for _p in (str(REPO_ROOT), str(CODE_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from blindins.contact_rules import F_R1_N, F_R2_N, F_STOP_N  # noqa: E402
+from blindins.action_limits import F_STOP_N  # noqa: E402
 from blindins.core import ACT_SCALE, BOX, ROT_LEVER_MM, XG0_AX_RANGE_MM, XG0_LAT_HALF_MM  # noqa: E402
+from blindins.force_metrics import CONTACT_F_N, mean_contact_force, sliding_mm  # noqa: E402
 
 PROTOCOL = "dreamin_piper_v1"
 U_CAP_MIN, U_CAP_MAX = 1.25, 2.0
@@ -64,7 +70,9 @@ ROT_MODE_ROT_MM = 1.0        # rotation ball around g for the rot primitive
 NEAR_HOLE_P = 0.6            # hole_entry: share of shift targets near the true hole
 NEAR_HOLE_LAT_MM = 1.0
 NEAR_HOLE_ROT_MM = 0.3
-VOLUNTARY_BACKOFF_P = 0.25   # share of touches backed off voluntarily while only rule 1 is active
+LIGHT_TOUCH_P = 0.25         # share of touches backed off at first contact (|F| >= 1 N)
+PRESS_F_MIN, PRESS_F_MAX = 2.0, 8.0   # other touches: press until |F| >= U[PRESS_F_MIN, PRESS_F_MAX] N
+PRESS_V_MIN, PRESS_V_MAX = 0.1, 0.4   # axial press speed once in contact (mm/step)
 MAX_RESET_TRIES = 6
 
 _W: dict = {"env": None}
@@ -111,8 +119,8 @@ def _clip_norm(v: np.ndarray, c: np.ndarray, r: float) -> np.ndarray:
 
 class Script:
     """Scripted (privileged) explorer. Works in the x frame (H* = 0); g = -eps. Returns per-step actions in mm /
-    lever-mm, clipped per axis to ACT_SCALE; PiperEpisode.step applies the norm limit and R1 / R2. No script force
-    guard: R2 retreats at 3 N everywhere (also inside the hole) and actions are overridden while it retreats."""
+    lever-mm, clipped per axis to ACT_SCALE; PiperEpisode.step applies the 0.9 mm norm limit (no rules). The force
+    used for scripting is the true |F| at the end of the previous step (0 before the first step)."""
 
     def __init__(self, mode: str, ep, rng: np.random.Generator):
         self.mode, self.ep, self.rng = mode, ep, rng
@@ -121,6 +129,8 @@ class Script:
         self.g = -np.asarray(ep.eps, np.float64)
         self.reseats = 0
         self.push_x: list[float] = []
+        self.f = 0.0
+        self.press_f = PRESS_F_MAX
         tr = ep.env.truth()
         self.depth = float(tr["depth_left_mm"])
         self.depth0 = self.depth
@@ -157,11 +167,15 @@ class Script:
     def _start_approach(self) -> None:
         self.phase = "approach"
         self.v_ax = float(self.rng.uniform(0.4, 0.9))
+        self.press_v = float(self.rng.uniform(PRESS_V_MIN, PRESS_V_MAX))
         self.lat_noise = float(self.rng.uniform(0.0, 0.12))
         self.rot_noise = float(self.rng.uniform(0.0, 0.02))
-        self.backoff_this_touch = bool(self.rng.random() < VOLUNTARY_BACKOFF_P)
+        self.press_f = (CONTACT_F_N if self.rng.random() < LIGHT_TOUCH_P
+                        else float(self.rng.uniform(PRESS_F_MIN, PRESS_F_MAX)))
 
     def _start_backoff(self) -> None:
+        """Axial back-off until |F| < 1 N and 0.5-2 mm behind the current pose; then shift (or, inside the hole,
+        withdraw; free_air: resume)."""
         self.phase = "backoff"
         self.bo_v = float(self.rng.uniform(0.4, 0.9))
         self.bo_x_end = float(self.ep.x[0]) - float(self.rng.uniform(0.5, 2.0))
@@ -200,24 +214,24 @@ class Script:
     def observe(self, rec: dict | None) -> None:
         if rec is not None:
             self.depth = float(rec["depth_left_mm"])
+            self.f = float(rec["f_mag_next"])
 
     def action(self) -> np.ndarray:
         ep, rng, act = self.ep, self.rng, self.act
-        x, cmd, f = ep.x, ep.cmd, float(ep.f_ax)
-        st = ep.rules                                        # R2 overrides this step's action iff:
-        retreating = (st.retreating and float(x[0]) > st.x_end) or f >= F_R2_N
+        x, cmd, f = ep.x, ep.cmd, self.f
         inside = self.depth < self.pin - 1.0                # privileged: tip > 1 mm inside the hole (true pose)
+        touch = f >= CONTACT_F_N
 
         if self.mode == "free_air" and self.phase in ("burst", "free"):
-            if retreating or (f >= F_R1_N and not inside):
-                self.phase = "retreat"                      # accidental contact: back off (R2 if >= 3 N)
+            if touch and not inside:
+                self._start_backoff()                       # accidental contact: back off
             else:
                 return self._free_air_action()
 
         # ---- phase transitions
-        if retreating:
-            self.phase = "retreat"
-        elif self.phase == "retreat" and f < F_R1_N:        # R2 retreat over (or R1-only touch backed off)
+        if self.phase in ("approach", "push") and f >= self.press_f:
+            self._start_backoff()                           # touch target reached (also inside the hole)
+        if self.phase == "backoff" and not touch and float(x[0]) <= self.bo_x_end:
             if inside:
                 self._start_withdraw(partial_ok=True)
             elif self.mode == "free_air":
@@ -226,20 +240,14 @@ class Script:
                 return self._free_air_action()
             else:
                 self._start_shift()
-        if self.phase in ("approach", "shift", "backoff") and inside and not retreating:
+        if self.phase in ("approach", "shift") and inside:
             self._start_push()
-        if self.phase == "approach" and f >= F_R1_N and not inside and self.backoff_this_touch:
-            self._start_backoff()                           # voluntary back-off while only R1 is active
-        if self.phase == "backoff" and f < F_R1_N and float(x[0]) <= self.bo_x_end:
-            self._start_shift()
 
         a = np.zeros(6)
-        if self.phase == "retreat":
-            a[0] = -act[0]                                    # R1-only touch: back off axially (R2 overrides anyway)
-        elif self.phase == "backoff":
+        if self.phase == "backoff":
             a[0] = -self.bo_v
         elif self.phase == "shift":
-            if f >= F_R1_N:
+            if touch:
                 a[0] = -0.5                                   # accidental touch while shifting: back off axially
             else:
                 d = np.r_[self.shift_ax, self.tgt] - cmd
@@ -251,7 +259,7 @@ class Script:
                         self._start_approach()
                         return self.action()
         elif self.phase == "approach":
-            a[0] = self.v_ax
+            a[0] = self.press_v if touch else self.v_ax       # press slowly once in contact
             a[1:] = np.clip(self.tgt - cmd[1:], -act[1:], act[1:])
             a[1:3] += rng.normal(0.0, self.lat_noise, 2)
             a[3:] += rng.normal(0.0, self.rot_noise, 3)
@@ -321,8 +329,8 @@ class Script:
 
 # ------------------------------------------------------------------------------------------------ one job
 ROW_KEYS_EP = ("pin_mm", "k_ep", "u_cap", "bota_sigma")          # per episode, repeated per row
-ROW_KEYS_F32 = ("f_ax", "f_ax_next", "f_true_ax_next", "fmax_ax", "fmax_lat")
-ROW_KEYS_BOOL = ("rule1", "rule2", "r2_fire", "strict_true")
+ROW_KEYS_F32 = ("f_ax_next", "f_true_ax_next", "f_mag_next", "fmax_ax", "fmax_lat")
+ROW_KEYS_BOOL = ("strict_true",)
 
 
 def _run_traj(env, grasp_rec: dict, mode: str, q_id: int, steps: int, rng, sampler) -> dict:
@@ -374,6 +382,10 @@ def _run_traj(env, grasp_rec: dict, mode: str, q_id: int, steps: int, rng, sampl
     # statistics only (privileged, not written to the npz): true depth left BEFORE step t (row t's state)
     dl = np.array([sc.depth0] + [r["depth_left_mm"] for r in recs[:-1]], np.float32)
     out["_depth_left"] = dl
+    # sliding: lateral travel of x between consecutive poses both in contact (pose x_0 is free air: |F| = 0)
+    poses = np.concatenate([out["x"][:1], out["x"] + out["dx"]], axis=0)
+    f_at = np.r_[0.0, out["f_mag_next"].astype(np.float64)]
+    out["_contact"] = mean_contact_force(out["f_mag_next"])
     out["info"] = {
         "mode": mode, "q_id": int(q_id), "n": n, "reset_fail": reset_fail, "ik_fails": int(ep.ik_fails),
         "fail_force": bool(ep.fail_force), "success": bool(ep.success), "early": n < int(steps) and ep.done,
@@ -383,7 +395,12 @@ def _run_traj(env, grasp_rec: dict, mode: str, q_id: int, steps: int, rng, sampl
         "sec": time.time() - t0, "end_phase": sc.phase, "fail_t": n - 1 if ep.fail_force else -1,
         "stop_axial": bool(ep.fail_force and recs[-1]["fmax_ax"] > F_STOP_N),
         "stop_lateral": bool(ep.fail_force and recs[-1]["fmax_lat"] > F_STOP_N),
+        "sliding_mm": round(sliding_mm(poses, f_at), 4),
+        "contact_steps": int(out["_contact"]["n"]), "contact_f_sum": float(out["_contact"]["sum"]),
+        "f_mag_max": round(float(out["f_mag_next"].max()), 4),
+        "fmax_tick_max": round(float(max(out["fmax_ax"].max(), out["fmax_lat"].max())), 4),
     }
+    del out["_contact"]
     return out
 
 
@@ -479,7 +496,7 @@ def _resolve(p: str) -> Path:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="DreamIn-PiPER rule-obeying offline WM pool collector")
+    ap = argparse.ArgumentParser(description="DreamIn-PiPER offline WM pool collector (no rules, HANDOFF 10)")
     ap.add_argument("--split", default="dreamin/data_meta/split.json")
     ap.add_argument("--out", default="data/piper_train_states.npz")
     ap.add_argument("--trajs-per-grasp", type=int, default=40)
@@ -525,6 +542,7 @@ def main() -> None:
             infos = [tr["info"] for tr in res["trajs"]]
             print(f"[COLLECT] {res['grasp']:6s} b{res['block']} trajs={len(infos)} rows={sum(i['n'] for i in infos)} "
                   f"topup={res['n_topup']} force_stop={sum(i['fail_force'] for i in infos)} "
+                  f"(ax {sum(i['stop_axial'] for i in infos)} lat {sum(i['stop_lateral'] for i in infos)}) "
                   f"success_end={sum(i['success'] for i in infos)} ({time.time() - t0:.1f}s)", flush=True)
         pool_ok = True
     finally:
@@ -575,8 +593,8 @@ def main() -> None:
     pin = arr["pin_mm"].astype(np.float64)
     face_rel = x[:, 0] + pin
     same = np.r_[False, arr["traj"][1:] == arr["traj"][:-1]]
-    f_meas = arr["f_ax"].astype(np.float64)
-    quiet = (np.abs(f_meas) < 0.5) & ~arr["rule1"] & ~arr["rule2"] & (arr["fmax_ax"] < 1.0)
+    f_prev = np.where(same, np.r_[0.0, arr["f_mag_next"][:-1].astype(np.float64)], 0.0)   # |F| at row t's state
+    quiet = (f_prev < 0.5) & (arr["f_mag_next"] < 0.5) & (arr["fmax_ax"] < 1.0)
     free = quiet & (face_rel < -2.0) & (face_rel + dx[:, 0] < -2.0)
     lead_ax = xc[:, 0] - x[:, 0]
     adv = free & (lead_ax > 0.3)
@@ -589,9 +607,12 @@ def main() -> None:
     sec_traj = [i["sec"] for i in infos]
     elapsed = time.time() - t0
     rate = lambda b: round(float(np.mean(b)), 5)  # noqa: E731
+    n_contact = int(sum(i["contact_steps"] for i in infos))
+    f_contact_sum = float(sum(i["contact_f_sum"] for i in infos))
     meta = {
         "protocol": PROTOCOL,
         "complete": True,
+        "rules": "none",                      # HANDOFF 10: no contact rules (pipeline refuses rule-era pools)
         "smoke_limit_grasps": int(args.limit_grasps) if smoke else 0,
         "rot_lever_mm": float(ROT_LEVER_MM),
         "act_scale": ACT_SCALE.tolist(),
@@ -601,6 +622,8 @@ def main() -> None:
         "eps_sampler": None,
         "mode_ids": MODE_ID,
         "mode_frac_planned": MODE_FRAC,
+        "touch_script": {"light_touch_p": LIGHT_TOUCH_P, "press_f_n": [PRESS_F_MIN, PRESS_F_MAX],
+                         "press_v_mm": [PRESS_V_MIN, PRESS_V_MAX], "force_source": "true |F| (f_mag_next)"},
         "seed": int(args.seed),
         "split": str(split_path),
         "trajs_per_grasp": int(args.trajs_per_grasp),
@@ -620,16 +643,24 @@ def main() -> None:
         },
         "reset_failures": int(sum(i["reset_fail"] for i in infos)),
         "ik_fails_total": int(sum(i["ik_fails"] for i in infos)),
-        "rule_rates_per_row": {k: rate(arr[k]) for k in ROW_KEYS_BOOL},
-        "rule_counts": {k: int(arr[k].sum()) for k in ROW_KEYS_BOOL},
-        "r2_fires_per_traj": round(float(arr["r2_fire"].sum()) / max(1, n_trajs), 3),
-        "rule_rates_by_mode": {m: {k: rate(arr[k][arr["mode"] == MODE_ID[m]]) for k in ROW_KEYS_BOOL}
-                               for m in MODES if mode_rows[m]},
         "force_stop": {
             "trajs": sum(1 for i in infos if i["fail_force"]),
             "axial_gt_14p7": sum(1 for i in infos if i["stop_axial"]),
             "lateral_gt_14p7": sum(1 for i in infos if i["stop_lateral"]),
             "by_mode": {m: sum(1 for i in infos if i["fail_force"] and i["mode"] == m) for m in MODES},
+            "axial_by_mode": {m: sum(1 for i in infos if i["stop_axial"] and i["mode"] == m) for m in MODES},
+            "lateral_by_mode": {m: sum(1 for i in infos if i["stop_lateral"] and i["mode"] == m) for m in MODES},
+        },
+        "contact": {
+            "contact_f_n": CONTACT_F_N,
+            "contact_rows": n_contact,
+            "contact_row_rate": rate(arr["f_mag_next"] >= CONTACT_F_N),
+            "mean_f_mag_per_contact_step": round(f_contact_sum / n_contact, 4) if n_contact else None,
+            "f_mag_per_contact_step": _pct(arr["f_mag_next"][arr["f_mag_next"] >= CONTACT_F_N]),
+            "sliding_mm_per_traj": _pct([i["sliding_mm"] for i in infos]),
+            "sliding_mm_total": round(float(sum(i["sliding_mm"] for i in infos)), 3),
+            "sliding_mm_per_contact_step": round(float(sum(i["sliding_mm"] for i in infos)) / n_contact, 5)
+                                           if n_contact else None,
         },
         "success": {
             "trajs": sum(1 for i in infos if i["success"]),
@@ -640,8 +671,10 @@ def main() -> None:
         "force_stats": {
             "fmax_ax_per_traj": _pct(traj_fmax),
             "fmax_lat_per_traj": _pct(np.maximum.reduceat(arr["fmax_lat"].astype(np.float64), starts)),
-            "fmax_ax_per_row_contact": _pct(arr["fmax_ax"][arr["fmax_ax"] >= 1.0]),
-            "fmax_lat_per_row_contact": _pct(arr["fmax_lat"][arr["fmax_ax"] >= 1.0]),
+            "fmax_tick_per_traj": _pct([i["fmax_tick_max"] for i in infos]),
+            "f_mag_max_per_traj": _pct([i["f_mag_max"] for i in infos]),
+            "fmax_ax_per_row_contact": _pct(arr["fmax_ax"][arr["f_mag_next"] >= CONTACT_F_N]),
+            "fmax_lat_per_row_contact": _pct(arr["fmax_lat"][arr["f_mag_next"] >= CONTACT_F_N]),
             "trajs_fmax_gt_10n": int((traj_fmax > 10.0).sum()),
             "force_stop_n": F_STOP_N,
         },

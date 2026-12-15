@@ -1,9 +1,10 @@
-"""WM force output (Handoff 9.3). Plain asserts; run as a script or with pytest:
+"""WM force output |F| (Handoff 9.3, 10.3: noise-free contact force magnitude, npz key `f_mag_next`).
+Plain asserts; run as a script or with pytest:
 
     PYTHONPATH=R:R/dreamin python dreamin/tests/test_wm_force.py
 
 Synthetic trajectories with dx = 0.5 * (cmd - x) and the force target f = 3 * max(0, x_ax + 16) N.
-1. `extract_1step_transitions` returns f = f_true_ax_next[t] on the same rows as dx.
+1. `extract_1step_transitions` returns f = f_mag_next[t] on the same rows as dx.
 2. Small Cont and Cat ensembles learn the force (RMSE well below the target std) and dx at the same time.
 3. TransitionBank carries f through push / sample / state_dict_cpu round trip.
 4. Bundle round trip keeps the force scale and output; a bundle without force scale is rejected.
@@ -36,7 +37,7 @@ def _force(x_ax: np.ndarray) -> np.ndarray:
 
 
 def _make_data(n_traj: int = 300, T: int = 24, seed: int = 0):
-    """Flat offline-npz-like rows; x[t+1] = x[t] + 0.5 * (xc[t] - x[t]); f_true_ax_next[t] = 3 max(0, x_ax[t] + 16)."""
+    """Flat offline-npz-like rows; x[t+1] = x[t] + 0.5 * (xc[t] - x[t]); f_mag_next[t] = 3 max(0, x_ax[t] + 16)."""
     rng = np.random.default_rng(seed)
     lead_sd = np.array([0.8, 0.5, 0.5, 0.05, 0.05, 0.05])
     xs, xcs, dxs = [], [], []
@@ -62,14 +63,14 @@ def _make_data(n_traj: int = 300, T: int = 24, seed: int = 0):
     return {
         "x": x, "xc": xc, "dx": np.concatenate(dxs).astype(np.float32), "traj": traj, "t": t_arr,
         "pin_mm": np.full(len(x), PIN, np.float32),
-        "f_true_ax_next": _force(x[:, 0]).astype(np.float32),
+        "f_mag_next": _force(x[:, 0]).astype(np.float32),
     }
 
 
 def _extract(z):
     cond = np.zeros((len(z["x"]), 0), np.float32)
     mask = np.ones(len(z["x"]), bool)
-    return extract_1step_transitions(z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], mask, z["f_true_ax_next"])
+    return extract_1step_transitions(z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], mask, z["f_mag_next"])
 
 
 def _tensors(tr):

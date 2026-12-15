@@ -9,8 +9,8 @@ Controlled ablation against `CatARWorldModelEnsemble`:
   - ONLY difference: replaces the 6-step autoregressive 101-bin symlog categorical distribution +
     Two-Hot Cross-Entropy with direct 6D continuous displacement regression trained by per-DoF
     variance-normalized MSE loss, plus PETS/MBPO TS1 (stochastic) / mean (deterministic) stepping.
-  - Force output (Handoff 9.3): the same MSE head has a 7th output, the noise-free axial contact force at the end
-    of the step normalised by `f_scale` (set from the offline data by `set_force_stats`, stored in the bundle).
+  - Force output (Handoff 9.3, 10.3): the same MSE head has a 7th output, |F| = the noise-free contact force
+    magnitude at the end of the step, normalised by `f_scale` (set from the offline data by `set_force_stats`, stored in the bundle).
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from blindins.core import FREE_SPACE_GATE_MM, U_PHYS, V_PHYS
 
 
 class ContMSEWorldModel(nn.Module):
-    """Single Pre-LN ResMLP trunk + continuous regression head: 6D displacement + 1 normalised axial force."""
+    """Single Pre-LN ResMLP trunk + continuous regression head: 6D displacement + 1 normalised force magnitude |F|."""
 
     def __init__(
         self,
@@ -386,7 +386,7 @@ class ContMSEWorldModelEnsemble(nn.Module):
         """1-step rollout via PETS/MBPO TS1 (`min_p < 1.0`) or ensemble mean (`min_p >= 1.0`).
 
         Returns (x_next, r_pred[, epistemic][, f_next]); with `return_force` the last element is the noise-free
-        axial force at the end of the step, (B,) in N, from the same member choice as dx.
+        contact force magnitude |F| at the end of the step, (B,) in N, from the same member choice as dx.
         """
         if return_force:
             self._check_force_stats()
@@ -448,7 +448,7 @@ class ContMSEWorldModelEnsemble(nn.Module):
         cond: torch.Tensor,
         pin: torch.Tensor,
     ) -> torch.Tensor:
-        """Ensemble-mean noise-free axial force at the end of the step, (B,) in N."""
+        """Ensemble-mean noise-free contact force magnitude |F| at the end of the step, (B,) in N."""
         self._check_force_stats()
         feat_n = self._norm_feat(hist_x, hist_xc, cmd, cond, pin)
         f_norm = sum(mem.forward_norm(feat_n)[:, 6] for mem in self.members) / float(self.n_members)

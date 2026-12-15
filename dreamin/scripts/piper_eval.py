@@ -1,4 +1,4 @@
-"""DreamIn PiPER evaluator: port of `v2_eval_cadfree.py` to the PiPER sim (Handoff 1.2 episode, Section 9 rules).
+"""DreamIn PiPER evaluator: port of `v2_eval_cadfree.py` to the PiPER sim (Handoff 1.2 episode, Section 10: no rules).
 
 Differences to v2 (Handoff 1.2: no look/hover phase, no camera):
   * Each episode starts directly in the start box (piper_sim.insertion.sample_episode_spec); the camera error eps
@@ -6,8 +6,8 @@ Differences to v2 (Handoff 1.2: no look/hover phase, no camera):
     disk r <= 5 mm, 4-quadrant balanced, rotation <= 0.75 lever-mm) with a per-episode deterministic seed.
   * Every controller sees the bit-identical episode: same EpisodeSpec (start pose, grasp jitter, cell params,
     k_ep, noise seed, eps), rebuilt from the plan's seeds for each controller.
-  * Rollout: deterministic policy (noise=False) through `PiperEpisode.step` (0.9 mm limit -> R1/R2 -> BOX/u_cap
-    -> IK -> 5 ticks) for at most --steps (240); early termination on success (strict true pose at the end of a step)
+  * Rollout: deterministic policy (noise=False) through `PiperEpisode.step` (0.9 mm limit -> BOX/u_cap -> IK
+    -> 5 ticks) for at most --steps (240); early termination on success (strict true pose at the end of a step)
     or force stop (any tick |F_ax| or |F_lat| > 14.7 N; both on one step = failure). Observation per step (HANDOFF
     9.7): x_g = x + eps (6 numbers), the same as the training worker; the GRU carries the history.
   * `*_inj` suites (integrator's interpretation of v2 semantics on top of the error): as v2, INDEPENDENT scenes with
@@ -25,8 +25,10 @@ WMInsertion-v2's `sample_hole_offset(ep_seed)`, as v2's `robot.reset(ep_seed)` (
 grasp's own hole for all its episodes instead).
 
 Output JSON keeps v2's shape (`suites.<s>.error_summary.total`, `episodes[i].group`, `episodes[i].roll[ctrl].strict`)
-so `v2_select_dev.py` works; `roll[ctrl].strict` is the PiPER success (PiperEpisode.success, HANDOFF 9.2).
+so `v2_select_dev.py` works; `roll[ctrl].strict` is the PiPER success (PiperEpisode.success, HANDOFF 9.2 / 10.1).
 Force stops are split by the force that tripped them on the stopping step (`fmax_ax` / `fmax_lat` > 14.7 N; both can).
+HANDOFF 10.5 report per suite: mean noise-free |F| per contact step (|F| >= 1 N, `f_mag_next`) and the lateral travel
+per episode while in contact (sliding mm, blindins.force_metrics on the encoder pose x).
 """
 from __future__ import annotations
 
@@ -55,8 +57,9 @@ for _p in (str(REPO_ROOT), str(CODE_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from blindins.contact_rules import F_STOP_N  # noqa: E402
+from blindins.action_limits import F_STOP_N  # noqa: E402
 from blindins.core import ACT_SCALE, BOX, OBS_DIM, ROT_LEVER_MM, U_CAP, V2_STEPS  # noqa: E402
+from blindins.force_metrics import mean_contact_force, merge_mean_contact_force, sliding_mm  # noqa: E402
 
 PROTOCOL = "dreamin_piper_v1"
 BASE_SUITES = ("dev", "test", "unseen_f", "unseen_g")
@@ -201,7 +204,7 @@ def run_episode(env, spec, ctrl, steps: int, ep_rng_seed: int) -> dict:
     ctrl.reset(1)
     torch.manual_seed(int(ep_rng_seed))
     fmax_ax = fmax_lat = f_true_max = 0.0
-    n_r1 = n_r2 = n_retreats = 0
+    poses, f_mag = [ep.x.copy()], [0.0]          # pose x_0 in free air (start box)
     rec = None
     for _t in range(int(steps)):
         obs_t = torch.from_numpy((ep.x + eps).astype(np.float32)[None, :])
@@ -211,9 +214,8 @@ def run_episode(env, spec, ctrl, steps: int, ep_rng_seed: int) -> dict:
         rec = ep.step(a)
         fmax_ax, fmax_lat = max(fmax_ax, rec["fmax_ax"]), max(fmax_lat, rec["fmax_lat"])
         f_true_max = max(f_true_max, rec["f_true_max"])
-        n_r1 += int(rec["rule1"])
-        n_r2 += int(rec["rule2"])
-        n_retreats += int(rec["r2_fire"])
+        poses.append(rec["x_next"])
+        f_mag.append(float(rec["f_mag_next"]))
         if ep.done:
             break
     tr = env.truth()
@@ -246,7 +248,8 @@ def run_episode(env, spec, ctrl, steps: int, ep_rng_seed: int) -> dict:
         "depth_end_mm": round(depth, 3), "lat_end_mm": round(lat, 3), "ang_end_deg": round(ang, 3),
         "max_f_ax_n": round(fmax_ax, 3), "max_f_lat_n": round(fmax_lat, 3), "max_f_true_n": round(f_true_max, 3),
         "max_force_n": round(max(fmax_ax, fmax_lat), 3),
-        "rule1_steps": n_r1, "rule2_steps": n_r2, "n_retreats": n_retreats,
+        "contact_f": mean_contact_force(f_mag[1:]),
+        "sliding_mm": round(sliding_mm(np.stack(poses), np.asarray(f_mag)), 4),
         "ik_fails": int(ep.ik_fails),
         "strict_true_vs_enc": dict(ep.strict_true_vs_enc),
         "pin_mm": round(L, 3), "k_ep": round(float(ep.k_ep), 4), "bota_sigma": round(float(ep.bota_sigma), 4),
@@ -368,6 +371,7 @@ def summarize(recs: list[dict], ctrl_names: list[str]) -> dict:
         n, k = len(recs), int(sum(ok))
         g_rates = [float(np.mean([o for o, r in zip(ok, recs) if r["group"] == g])) for g in groups]
         tot_steps = sum(x["steps"] for x in done)
+        cf = merge_mean_contact_force([x["contact_f"] for x in done]) if done else {"n": 0, "mean": None}
         by_bin = {}
         for b, lo, hi in ERR_BINS:
             sub = [o for o, r in zip(ok, recs) if lo <= r["eps_lat_mm"] < hi]
@@ -390,11 +394,10 @@ def summarize(recs: list[dict], ctrl_names: list[str]) -> dict:
             "steps_to_success": _pct([x["steps_to_success"] for x in done if x["success"]]),
             "steps_to_success_median": (float(np.median([x["steps_to_success"] for x in done if x["success"]]))
                                         if any(x["success"] for x in done) else None),
-            "rule1_step_rate": round(sum(x["rule1_steps"] for x in done) / max(1, tot_steps), 4),
-            "rule2_step_rate": round(sum(x["rule2_steps"] for x in done) / max(1, tot_steps), 4),
-            "rule1_episode_rate": round(float(np.mean([x["rule1_steps"] > 0 for x in done])), 4) if done else None,
-            "rule2_episode_rate": round(float(np.mean([x["n_retreats"] > 0 for x in done])), 4) if done else None,
-            "retreats_per_episode": round(float(np.mean([x["n_retreats"] for x in done])), 3) if done else None,
+            "contact_step_rate": round(cf["n"] / max(1, tot_steps), 4),
+            "mean_f_mag_per_contact_step": cf["mean"],
+            "sliding_mm_per_episode": _pct([x["sliding_mm"] for x in done]),
+            "sliding_mm_mean": round(float(np.mean([x["sliding_mm"] for x in done])), 4) if done else None,
             "max_f_ax_n": _pct([x["max_f_ax_n"] for x in done]),
             "max_f_lat_n": _pct([x["max_f_lat_n"] for x in done]),
             "force_n": _pct([x["max_force_n"] for x in done]),
@@ -500,8 +503,8 @@ def main() -> None:
             print(f"  {c:28s} succ={cs['micro'] * 100:5.1f}% clCI={cs['micro_ci95_cluster']} "
                   f"force_fail={cs['force_fail_rate']:.3f} (ax {cs['force_fail_ax_rate']:.3f} "
                   f"lat {cs['force_fail_lat_rate']:.3f}) timeout={cs['timeout_rate']:.3f} "
-                  f"t_succ50={cs['steps_to_success_median']} r1={cs['rule1_step_rate']} r2={cs['rule2_step_rate']} "
-                  f"r2_ep={cs['rule2_episode_rate']} fax50={cs['max_f_ax_n'].get('p50')} ik={cs['ik_fails_mean']} "
+                  f"t_succ50={cs['steps_to_success_median']} |F|contact={cs['mean_f_mag_per_contact_step']} "
+                  f"slide={cs['sliding_mm_mean']} fax50={cs['max_f_ax_n'].get('p50')} ik={cs['ik_fails_mean']} "
                   f"reasons={cs['fail_reasons']}", flush=True)
         _atomic_write_json(all_out, partial_p)
     all_out["complete"] = True

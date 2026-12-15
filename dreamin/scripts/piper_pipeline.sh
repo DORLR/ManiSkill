@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DreamIn-PiPER full pipeline (HANDOFF 1.4/1.5/5/9): offline pool -> Cont + Cat x 3 seeds x 18 rounds -> dev sweep ->
+# DreamIn-PiPER full pipeline (HANDOFF 1.4/1.5/5/10): offline pool -> Cont + Cat x 3 seeds x 18 rounds -> dev sweep ->
 # dev selection -> final eval on the v2 suites. Port of v2_collect_and_stage1.sh / v2_run_stage1.sh / v2_run_stage2.sh
 # (main Cont / Cat runs only: cont_mse_s{0,1,2}, cat_ar_mp03_s{0,1,2}, plus v2 stage 1's cat_ar_mp15_s0).
 # Resource caps (HANDOFF Section 0): run this whole script inside ONE scope:
@@ -30,11 +30,11 @@ is_done() {
     [[ -s "$f" ]] || return 1
     if [[ "$f" == *.json ]]; then "$PY" -c 'import json,sys; assert json.load(open(sys.argv[1])).get("complete") is True' "$f" 2>/dev/null || return 1; fi
 }
-pool_done() {  # the full offline pool under the two rules (HANDOFF 9) only: a smoke collection or an old-rule pool
-               # (no "force_stop" / "r2_fires_per_traj" in its meta) at the same path must not count
+pool_done() {  # the full offline pool without rules (HANDOFF 10) only: a smoke collection or a rule-era pool
+               # (no "rules": "none" / "contact" block, or rule counts in its meta) at the same path must not count
     "$PY" -c 'import json,sys; m=json.load(open(sys.argv[1]))
 assert m.get("complete") is True and m.get("total_rows") == 153600 and m.get("smoke_limit_grasps") == 0
-assert "force_stop" in m and "r2_fires_per_traj" in m
+assert m.get("rules") == "none" and "force_stop" in m and "contact" in m and "rule_counts" not in m and "r2_fires_per_traj" not in m
 assert m.get("trajs_per_grasp") == 40 and m.get("steps_per_traj") == 120 and m.get("n_train_grasps") == 32 and m.get("seed") == 20261214' "$1" 2>/dev/null
 }
 run_step() {  # run_step <name> <done-file> <cmd...>

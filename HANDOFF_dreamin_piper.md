@@ -366,3 +366,17 @@ same size and mix as before unless the rules removal makes a primitive meaningle
 - Report (no gate): critic explained variance; per contact step mean |F|; lateral travel while |F| ≥ 1 N (sliding).
 - If a gate fails: no patch, no rule. Stop and ask with the root cause.
 Then multi-agent review → CHANGES_after_review.md (incl. deletions) → smoke → launch (Section 5) if the gates pass.
+
+## 11. OVERNIGHT MODE (Qingxin, 2026-12-15 ~01:30 Toronto; her laptop and Claude relay are OFF until morning)
+Nobody can answer questions until ~09:00 Toronto. Do NOT use AskUserQuestion and do not wait for answers.
+1. Implement Section 10, multi-agent review until clean, smoke (short), then LAUNCH the full training (Section 5 scale)
+   tonight on GPU 0 without waiting. Hard rules of Section 0 still apply (GPU 0 only, never touch others' processes,
+   memory cap, storage3 only).
+2. The 10.5 gates no longer block the launch. Launch unless the code is broken (crash, NaN, an episode never
+   terminates, force-stop rate > 10 % in sim online). Record every gate number in the morning report.
+3. Any question: pick the option that keeps Section 10 as written (no rules, no patches, no extra inputs), log it in
+   notes/DECISIONS_auto.md and the morning report, and continue.
+4. If something breaks after launch: fix only real bugs (log them), restart the affected run; never change the design.
+5. By 08:30 Toronto write notes/MORNING_REPORT.md (English): what was done, gate numbers, runs launched (PIDs, paths,
+   progress, ETA in Toronto time), first learning-curve numbers (success rate on dev, force-stop rate, mean contact |F|,
+   sliding), bugs fixed, decisions taken, open questions for Qingxin. Commit everything.
