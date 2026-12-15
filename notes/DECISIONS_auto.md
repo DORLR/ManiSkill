@@ -22,3 +22,7 @@ Decisions Qingxin made herself are in STATUS_dreamin_piper.md and HANDOFF 7/7.4/
 | 15 | 12-15 | WM force loss weight 1 (Cont: force MSE + mean dx MSE; Cat: CE + force MSE), force normalised by its std | reviewer ablation on the S9 pool: held-out dx not worse (Cont val NLL 0.397 -> 0.364, Cat 5.27 -> 4.35) | cat_wm.py, cont_wm.py |
 | 16 | 12-15 | imagined force stop on the signed predicted axial force F > 14.7 N (sim: any tick |F_ax| or |F_lat|) | 9.2 wording; lateral stops cannot occur in imagination (reported in smoke) | train_cam_dyna.py |
 | -- | 12-15 | (process) HANDOFF 9.8.3: design-conformance and reporting questions are decided here from now on | Qingxin 12-15 | — |
+
+17. (Section 10, conformance) The WM force output is clamped at 0 before the imagination reward term and the 14.7 N
+    stop test (and in the force telemetry). |F| is a magnitude (10.2/10.3), so a negative regression output has no
+    meaning and would otherwise pay a reward bonus the policy could exploit. Conservative; the WM loss is unchanged.
