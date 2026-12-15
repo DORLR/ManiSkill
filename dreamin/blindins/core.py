@@ -40,7 +40,7 @@ U_CAP = 2.0
 NOISE_STD = 0.1
 OBS_DIM = 6                   # x_g = x + eps: pose part of the policy observation and the critic's observation
 W_DIM = 6                     # Bota wrench (Fx, Fy, Fz, Mx, My, Mz), tool frame (HANDOFF 12.1)
-WM_F_DIM = W_DIM + 1          # WM force target / output: [W (6), p] with p = per-step peak stop force (HANDOFF 13)
+WM_F_DIM = W_DIM              # WM force target / output: W (6), end of step (HANDOFF 14.1: no peak output)
 WM_EXTRA_DIM = W_DIM          # WM extra input = W_obs_t, the noisy reading at the start of the step (Qingxin 12-15)
 TICKS_PER_STEP = 5            # 100 Hz cell ticks per 20 Hz policy step (piper_sim SIM_STEPS_PER_ACTION)
 BOTA_SIGMA_F_RANGE = (0.1, 0.4)  # N, per-episode force noise std sigma_F ~ U[0.1, 0.4] (cell.sample_params bota_sigma)
@@ -147,13 +147,13 @@ def sample_wrench_sensor(B: int, device) -> tuple[torch.Tensor, torch.Tensor]:
 
 # WM wrench loss / target scale floor (DECISIONS 25): mean sigma_F of U[0.1, 0.4] = 0.25 N for the force channels and
 # 0.25 N x BOTA_SIGMA_M_PER_F for the torque channels, so channels far below the sensor noise are not blown up.
-W_SCALE_FLOOR = np.array([0.25] * 3 + [0.25 * BOTA_SIGMA_M_PER_F] * 3 + [0.25], np.float32)   # + p (HANDOFF 13)
+W_SCALE_FLOOR = np.array([0.25] * 3 + [0.25 * BOTA_SIGMA_M_PER_F] * 3, np.float32)
 W_SCALE_FLOOR.setflags(write=False)
 
 
 def wrench_scales(w_true: np.ndarray, w_obs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Per-channel scales of the offline pool (HANDOFF 12.1 / 13, DECISIONS 25): w_scale (7,) = max(std(WM target
-    [W_true, p]), W_SCALE_FLOOR) (WM loss / target scale), w_obs_scale (6,) = std(W_obs) (policy obs scale)."""
+    """Per-channel scales of the offline pool (HANDOFF 12.1, DECISIONS 25): w_scale (6,) = max(std(W_true),
+    W_SCALE_FLOOR) (WM loss / target scale), w_obs_scale (6,) = std(W_obs) (policy obs scale)."""
     wt = np.asarray(w_true, np.float64).reshape(-1, WM_F_DIM)
     wo = np.asarray(w_obs, np.float64).reshape(-1, W_DIM)
     if len(wt) < 2 or len(wo) < 2:
@@ -173,25 +173,23 @@ def imagined_w_obs(w_hat: torch.Tensor, sigma: torch.Tensor, b_ep: torch.Tensor)
     return w_hat + b_ep.to(w_hat.dtype) + torch.randn_like(w_hat) * sigma.to(w_hat.dtype)
 
 
-def wm_force_target(w_true: np.ndarray, f_peak: np.ndarray) -> np.ndarray:
-    """WM force target (N, 7) = [W_true (6), p (1)] (HANDOFF 13), float32."""
-    w = np.asarray(w_true, np.float32).reshape(-1, W_DIM)
-    p = np.asarray(f_peak, np.float32).reshape(-1, 1)
-    if len(w) != len(p):
-        raise ValueError(f"wm_force_target: {len(w)} wrench rows vs {len(p)} peak rows")
-    return np.concatenate([w, p], axis=1)
+def wm_force_target(w_true: np.ndarray, f_peak: np.ndarray | None = None) -> np.ndarray:
+    """WM force target (N, 6) = W_true, the noise-free wrench at the end of the step (HANDOFF 14.1: no peak output;
+    `f_peak` is accepted and ignored for call compatibility), float32."""
+    _ = f_peak
+    return np.asarray(w_true, np.float32).reshape(-1, W_DIM)
 
 
-def imagined_peak_stop(p_hat: torch.Tensor, sigma: torch.Tensor, b_ep: torch.Tensor,
-                       thr: float, ticks: int = TICKS_PER_STEP) -> torch.Tensor:
-    """Imagined cell force stop (HANDOFF 13): max_k (p_hat + n_k) > thr over the `ticks` ticks of the step, with
-    n_k = the per-tick force noise on the insertion axis: per-episode offset of that axis + N(0, sigma_F^2).
-    The insertion axis is tool -z (pressing gives Fz < 0 and F_ax = -Fz >= 0), so the offset term is -b_ep[:, 2].
-    p_hat (B,), sigma / b_ep (B, 6) from `sample_wrench_sensor`. Returns (B,) bool."""
-    p = p_hat.reshape(-1, 1)
-    n = -b_ep[:, 2:3].to(p.dtype) + torch.randn((p.shape[0], int(ticks)), dtype=p.dtype, device=p.device) \
-        * sigma[:, 0:1].to(p.dtype)
-    return (p + n).amax(dim=-1) > float(thr)
+def reading_stops(w_read: torch.Tensor, f_thr: float, m_thr: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """The cell's stops tested on a wrench READING (HANDOFF 14.1): (force stop, torque stop), (B,) bool each.
+    Force: |F_ax| > f_thr or |F_lat| > f_thr with the insertion axis = tool -z (F_ax = -Fz, F_lat = |(Fx, Fy)|; the
+    port axes differ from the tool axes by the small grasp tilt only). Torque: |M| > m_thr (the sim cell tests the norm
+    of the torque reading, piper_sim.insertion.advance)."""
+    f_ax = -w_read[..., 2]
+    f_lat = torch.linalg.norm(w_read[..., 0:2], dim=-1)
+    fstop = (f_ax.abs() > float(f_thr)) | (f_lat > float(f_thr))
+    tstop = torch.linalg.norm(w_read[..., 3:6], dim=-1) > float(m_thr)
+    return fstop, tstop
 
 
 def assert_test_split_integrity(

@@ -1014,7 +1014,7 @@ class TransitionBank:
         self.cond = torch.empty((cap, cond_dim), dtype=torch.float32, device=self.device)
         self.pin = torch.empty((cap,), dtype=torch.float32, device=self.device)
         self.dx = torch.empty((cap, 6), dtype=torch.float32, device=self.device)
-        self.f = torch.empty((cap, WM_F_DIM), dtype=torch.float32, device=self.device)  # WM target [W, p]
+        self.f = torch.empty((cap, WM_F_DIM), dtype=torch.float32, device=self.device)  # WM target W (14.1)
         self.round_id = torch.full((cap,), -1, dtype=torch.int64, device=self.device)
         self.quad_idx: list[torch.Tensor] = []
         self.face_strata_idx: list[torch.Tensor] = []
@@ -1478,7 +1478,7 @@ def _run_gate0_impl(
     # 2b. Held-out non-test VAL Hole-Sealing Canary: true faceplate drop-in recall vs solid-steel stop rate
     val_dropin_canary = {}
     hx_v, _hxc_v, cmd_v, cd_v, pn_v, dx_v, _f_v = extract_1step_transitions(
-        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], in_val, wm_force_target(z["w_true_next"], z["f_peak_next"])
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], in_val, wm_force_target(z["w_true_next"])
     )
     if len(hx_v) > 0:
         vx0 = hx_v[:, -1]

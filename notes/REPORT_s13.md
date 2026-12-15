@@ -1,6 +1,7 @@
 # REPORT — HANDOFF Section 13 (WM predicts the per-step peak force), 2026-12-15 (Toronto)
 
-Status: IN PROGRESS. The last update time is at the bottom of the file.
+Status: STOPPED at 12:37 on Qingxin's order (HANDOFF 14: stop penalty). Outputs are archived as
+`runs_piper_s13_nopenalty/` and `results_piper_s13_nopenalty/`. The successor is `notes/REPORT_s14.md`.
 
 ## 0. Scope, as decided by Qingxin
 - **Run set** (DECISIONS 38/39): seed 0 only, three runs.
@@ -65,8 +66,77 @@ Status: IN PROGRESS. The last update time is at the bottom of the file.
 **Decision:** Qingxin chose to launch at this level (DECISIONS 44), with 18k offline WM steps, and to watch the online
 stop recall each round.
 
-## 3. Step 2 — Cont s0 round by round (`runs_piper_s13/cont_mse_s0`)
-(filled in as rounds finish)
+## 3. Step 2 — online rounds (`runs_piper_s13_nopenalty/`), stopped at Cont r13 / Cat mp03 r11 / Cat mp15 r10
+**Columns:**
+- success, force stop and torque stop: 96 sim online episodes per round;
+- img: imagination rollouts of that round's PPO;
+- stop recall / precision: one-step WM stop prediction (the HANDOFF 13 law) against the sim stop step on the policy's
+  own episodes.
 
-## 4. Cat mp03 / mp15, dev selection, final evaluation
-(pending)
+#### cont_mse_s0
+
+| round | success | force stop (ax/lat) | torque stop | img success | img force stop | img torque stop | stop recall/prec exact | stop recall/prec +-2 | mean contact F (N) | sliding mm/ep | critic EV |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | 0.00 | 0.02 (0.01/0.01) | 0.00 | 0.00 | 0.00 | 0.00 | 0.00/- | 0.00/- | 3.2 | 42.2 | 0.00 |
+| 1 | 0.02 | 0.03 (0.01/0.02) | 0.00 | 0.00 | 0.00 | 0.00 | 0.00/- | 0.00/- | 2.5 | 42.7 | 0.00 |
+| 2 | 0.03 | 0.01 (0.00/0.01) | 0.00 | 0.01 | 0.00 | 0.00 | 0.00/- | 0.00/- | 2.3 | 38.8 | 0.00 |
+| 3 | 0.14 | 0.06 (0.06/0.00) | 0.00 | 0.03 | 0.00 | 0.00 | 0.50/0.23 | 0.50/0.31 | 3.6 | 51.2 | 0.86 |
+| 4 | 0.06 | 0.17 (0.17/0.00) | 0.00 | 0.07 | 0.03 | 0.00 | 0.50/0.19 | 0.56/0.45 | 4.6 | 59.4 | 0.85 |
+| 5 | 0.11 | 0.29 (0.29/0.00) | 0.00 | 0.09 | 0.25 | 0.00 | 0.32/0.36 | 0.46/0.76 | 7.4 | 57.5 | 0.81 |
+| 6 | 0.11 | 0.31 (0.31/0.00) | 0.00 | 0.14 | 0.22 | 0.00 | 0.53/0.24 | 0.67/0.54 | 8.3 | 55.6 | 0.84 |
+| 7 | 0.08 | 0.27 (0.26/0.01) | 0.00 | 0.14 | 0.22 | 0.00 | 0.50/0.20 | 0.50/0.38 | 8.4 | 66.0 | 0.86 |
+| 8 | 0.11 | 0.40 (0.40/0.01) | 0.00 | 0.13 | 0.21 | 0.00 | 0.39/0.50 | 0.42/0.73 | 8.7 | 57.9 | 0.85 |
+| 9 | 0.08 | 0.51 (0.51/0.00) | 0.00 | 0.13 | 0.30 | 0.00 | 0.24/0.39 | 0.29/0.61 | 9.2 | 57.2 | 0.85 |
+| 10 | 0.21 | 0.39 (0.39/0.01) | 0.00 | 0.16 | 0.33 | 0.00 | 0.30/0.46 | 0.32/0.67 | 9.3 | 56.4 | 0.84 |
+| 11 | 0.21 | 0.33 (0.33/0.00) | 0.00 | 0.13 | 0.23 | 0.00 | 0.19/0.35 | 0.28/0.53 | 8.8 | 64.4 | 0.86 |
+| 12 | 0.24 | 0.36 (0.36/0.00) | 0.00 | 0.20 | 0.30 | 0.00 | 0.17/0.25 | 0.26/0.42 | 8.8 | 52.5 | 0.88 |
+| 13 | 0.34 | 0.47 (0.47/0.00) | 0.00 | 0.34 | 0.36 | 0.00 | 0.04/0.13 | 0.07/0.20 | 9.9 | 43.2 | 0.89 |
+
+#### cat_ar_mp03_s0
+
+| round | success | force stop (ax/lat) | torque stop | img success | img force stop | img torque stop | stop recall/prec exact | stop recall/prec +-2 | mean contact F (N) | sliding mm/ep | critic EV |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | 0.00 | 0.04 (0.01/0.03) | 0.00 | 0.00 | 0.00 | 0.00 | 0.00/- | 0.00/- | 3.4 | 42.9 | 0.00 |
+| 1 | 0.00 | 0.00 (0.00/0.00) | 0.00 | 0.00 | 0.00 | 0.00 | -/- | -/- | 2.6 | 48.8 | 0.00 |
+| 2 | 0.03 | 0.00 (0.00/0.00) | 0.00 | 0.00 | 0.00 | 0.00 | -/- | -/- | 2.3 | 44.2 | 0.00 |
+| 3 | 0.06 | 0.02 (0.01/0.01) | 0.00 | 0.01 | 0.00 | 0.00 | 0.00/- | 0.00/- | 2.6 | 56.5 | 0.79 |
+| 4 | 0.10 | 0.09 (0.09/0.00) | 0.00 | 0.09 | 0.05 | 0.00 | 0.11/0.14 | 0.33/0.57 | 5.5 | 65.9 | 0.89 |
+| 5 | 0.11 | 0.55 (0.55/0.00) | 0.00 | 0.23 | 0.33 | 0.00 | 0.13/0.50 | 0.15/0.64 | 9.3 | 41.8 | 0.82 |
+| 6 | 0.07 | 0.76 (0.76/0.00) | 0.00 | 0.12 | 0.61 | 0.00 | 0.41/0.28 | 0.48/0.42 | 9.8 | 31.6 | 0.86 |
+| 7 | 0.02 | 0.97 (0.97/0.00) | 0.00 | 0.17 | 0.71 | 0.00 | 0.30/0.32 | 0.32/0.45 | 9.9 | 17.9 | 0.85 |
+| 8 | 0.05 | 0.94 (0.94/0.00) | 0.00 | 0.20 | 0.75 | 0.00 | 0.16/0.18 | 0.26/0.38 | 9.8 | 15.1 | 0.86 |
+| 9 | 0.06 | 0.94 (0.94/0.00) | 0.00 | 0.20 | 0.77 | 0.00 | 0.23/0.54 | 0.26/0.82 | 9.2 | 12.1 | 0.90 |
+| 10 | 0.03 | 0.97 (0.97/0.00) | 0.00 | 0.20 | 0.78 | 0.00 | 0.27/0.45 | 0.29/0.77 | 9.5 | 10.1 | 0.90 |
+| 11 | 0.06 | 0.94 (0.94/0.00) | 0.00 | 0.22 | 0.77 | 0.00 | 0.22/0.44 | 0.29/0.76 | 9.7 | 10.9 | 0.89 |
+
+#### cat_ar_mp15_s0
+
+| round | success | force stop (ax/lat) | torque stop | img success | img force stop | img torque stop | stop recall/prec exact | stop recall/prec +-2 | mean contact F (N) | sliding mm/ep | critic EV |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | 0.00 | 0.03 (0.01/0.02) | 0.00 | 0.00 | 0.00 | 0.00 | 0.33/1.00 | 0.33/1.00 | 3.3 | 43.3 | 0.00 |
+| 1 | 0.00 | 0.00 (0.00/0.00) | 0.00 | 0.00 | 0.00 | 0.00 | -/- | -/- | 2.5 | 43.7 | 0.00 |
+| 2 | 0.00 | 0.02 (0.00/0.02) | 0.00 | 0.00 | 0.00 | 0.00 | 0.00/- | 0.00/- | 2.2 | 40.1 | 0.00 |
+| 3 | 0.06 | 0.03 (0.03/0.00) | 0.00 | 0.01 | 0.00 | 0.00 | 0.00/0.00 | 0.00/0.00 | 3.1 | 60.6 | 0.91 |
+| 4 | 0.07 | 0.08 (0.08/0.00) | 0.00 | 0.04 | 0.01 | 0.00 | 0.00/0.00 | 0.00/0.00 | 4.5 | 58.9 | 0.91 |
+| 5 | 0.15 | 0.26 (0.26/0.00) | 0.00 | 0.13 | 0.23 | 0.00 | 0.12/0.27 | 0.12/0.36 | 8.1 | 53.2 | 0.85 |
+| 6 | 0.10 | 0.78 (0.78/0.00) | 0.00 | 0.18 | 0.54 | 0.00 | 0.16/0.08 | 0.17/0.13 | 10.8 | 31.0 | 0.83 |
+| 7 | 0.05 | 0.92 (0.92/0.00) | 0.00 | 0.22 | 0.65 | 0.00 | 0.23/0.25 | 0.32/0.44 | 11.4 | 15.5 | 0.85 |
+| 8 | 0.03 | 0.94 (0.94/0.00) | 0.00 | 0.18 | 0.75 | 0.00 | 0.21/0.34 | 0.23/0.46 | 11.3 | 13.5 | 0.84 |
+| 9 | 0.07 | 0.90 (0.90/0.00) | 0.00 | 0.20 | 0.77 | 0.00 | 0.21/0.26 | 0.24/0.39 | 10.9 | 14.8 | 0.84 |
+| 10 | 0.03 | 0.97 (0.97/0.00) | 0.00 | 0.23 | 0.75 | 0.00 | 0.16/0.22 | 0.24/0.42 | 10.2 | 11.4 | 0.86 |
+
+**Reading:**
+- **Cont s0:**
+  - Imagined force stops are within 2× of the sim from round 5 on (e.g. r12: 0.30 vs 0.36).
+  - Imagined success matches the sim (0.13–0.20 vs 0.08–0.24). The 12.1 ghosting (imagined success 0.75–0.98) is gone.
+  - Sim success rose 0.08 → 0.24 over rounds 9–12, and force stops fell 0.51 → 0.36.
+- **Cat mp03 / mp15:**
+  - The policy pressed into the stop: sim force stops 0.90–0.97 from round 7, success 0.02–0.10.
+  - Imagination also predicted stops (0.65–0.78), and imagined success was 0.18–0.22, so the policy accepted the stop.
+  - Root cause (Qingxin, HANDOFF 14): with the absorbing terminal r_T/(1−γ), a stop at the face cost about the same as
+    failing slowly. This led to the Section 14 stop penalty.
+- **Online one-step stop recall:** lower than offline (0.17–0.53 at ±2). The policy's own states differ from the scripted
+  pool.
+
+## 4. Dev selection and final evaluation
+Not run: the runs were stopped for Section 14.

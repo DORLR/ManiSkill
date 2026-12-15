@@ -1,20 +1,20 @@
-"""WM force output (HANDOFF 12.1 / 13): [W, p] (7) = noise-free 6-axis Bota wrench W at the end of the step (npz key
-`w_true_next`) and the per-step peak noise-free stop force p (npz key `f_peak_next`); per-channel scales w_scale (7,)
-/ w_obs_scale (6,) in the bundle, DECISIONS 25. Plain asserts; run as a script or with pytest:
+"""WM wrench output (HANDOFF 12.1: noise-free 6-axis Bota wrench W at the end of the step, npz key `w_true_next`;
+per-channel scales w_scale / w_obs_scale in the bundle, DECISIONS 25). Plain asserts; run as a script or with pytest:
 
     PYTHONPATH=R:R/dreamin python dreamin/tests/test_wm_force.py
 
 Synthetic trajectories with dx = 0.5 * (cmd - x) and the wrench target W = c * (0.2 y, 0.2 z, -1, 0.01 z, -0.01 y, 0),
-c = 3 * max(0, x_ax + 16) N (Mz identically 0: its scale comes from the noise floor), and p = 1.1 c + 0.5 |y| (peak).
-1. `extract_1step_transitions` returns f = [w_true_next[t], f_peak_next[t]] (N, 7) on the same rows as dx.
-2. `wrench_scales`: w_scale (7,) = max(std [W_true, p], floor), w_obs_scale (6,) = std W_obs.
+c = 3 * max(0, x_ax + 16) N (Mz identically 0: its scale comes from the noise floor).
+1. `extract_1step_transitions` returns f = w_true_next[t] (N, 6) on the same rows as dx.
+2. `wrench_scales`: w_scale = max(std W_true, floor), w_obs_scale = std W_obs.
 3. Small Cont and Cat ensembles learn the wrench (per-channel RMSE well below the scale) and dx at the same time.
-4. TransitionBank carries f (N, 7) through push / sample / state_dict_cpu round trip.
+4. TransitionBank carries f (N, 6) through push / sample / state_dict_cpu round trip.
 5. Bundle round trip keeps both scales and the output; a bundle without / with an invalid scale is rejected.
-6. step(..., return_force=True): shape (B, 7), last element, same member choice as dx (Cont TS1 member / mean;
+6. step(..., return_force=True): shape (B, 6), last element, same member choice as dx (Cont TS1 member / mean;
    Cat member mean = predict_force).
 8. WM extra input (Qingxin 12-15): cond = W_obs_t (6), the noisy reading at the start of the step (npz key `w_obs`);
-   WMs are built with extra_dim = WM_EXTRA_DIM = 6 and banks with cond_dim = 6.
+   WMs are built with extra_dim = WM_EXTRA_DIM = 6 and banks with cond_dim = 6. HANDOFF 14.1: no peak output, the
+   WM force target is W (6) only (`wm_force_target`).
 7. Gate-0 diagnostics (cat_wm.run_gate0_diagnostics) run with a 12-D [x_g, W_obs] policy; W_obs = W_hat + b_ep + n.
 """
 from __future__ import annotations
@@ -45,16 +45,6 @@ def _force(x: np.ndarray) -> np.ndarray:
     return np.stack([0.2 * y * c, 0.2 * z * c, -c, 0.01 * z * c, -0.01 * y * c, 0.0 * c], axis=-1)
 
 
-def _peak(x: np.ndarray) -> np.ndarray:
-    """(N,) synthetic per-step peak stop force p of poses x (N, 6) (HANDOFF 13)."""
-    return 1.1 * 3.0 * np.maximum(0.0, x[:, 0] + 16.0) + 0.5 * np.abs(x[:, 1])
-
-
-def _target(x: np.ndarray) -> np.ndarray:
-    """(N, 7) WM force target [W, p]."""
-    return np.concatenate([_force(x), _peak(x)[:, None]], axis=1)
-
-
 def _make_data(n_traj: int = 300, T: int = 24, seed: int = 0):
     """Flat offline-npz-like rows; x[t+1] = x[t] + 0.5 * (xc[t] - x[t]); w_true_next[t] = _force(x[t])."""
     rng = np.random.default_rng(seed)
@@ -83,7 +73,6 @@ def _make_data(n_traj: int = 300, T: int = 24, seed: int = 0):
         "x": x, "xc": xc, "dx": np.concatenate(dxs).astype(np.float32), "traj": traj, "t": t_arr,
         "pin_mm": np.full(len(x), PIN, np.float32),
         "w_true_next": _force(x).astype(np.float32),
-        "f_peak_next": _peak(x).astype(np.float32),
         "w_obs_next": (_force(x) + rng.normal(0.0, 1.0, (len(x), 6)) * np.r_[[0.25] * 3, [0.0095] * 3]).astype(np.float32),
         # reading at the start of each row's step (WM extra input): noisy W at x[t] (synthetic stand-in)
         "w_obs": (_force(x) + rng.normal(0.0, 1.0, (len(x), 6)) * np.r_[[0.25] * 3, [0.0095] * 3]).astype(np.float32),
@@ -94,7 +83,7 @@ def _extract(z):
     cond = z["w_obs"]  # WM extra input W_obs_t
     mask = np.ones(len(z["x"]), bool)
     return extract_1step_transitions(z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], mask,
-                                     wm_force_target(z["w_true_next"], z["f_peak_next"]))
+                                     wm_force_target(z["w_true_next"]))
 
 
 def _tensors(tr):
@@ -113,8 +102,7 @@ def _build(kind: str, tr, seed: int = 0, w_obs=None):
     wm = wm.to(DEV)
     t = _tensors(tr)
     wm.set_input_stats(t[0], t[1], t[2], t[3], t[4])
-    w_obs = f[:, :6] + np.random.default_rng(seed).normal(0.0, 0.3, (len(f), 6)) if w_obs is None else w_obs
-    wm.set_force_stats(*wrench_scales(f, w_obs))
+    wm.set_force_stats(*wrench_scales(f, f + np.random.default_rng(seed).normal(0.0, 0.3, f.shape) if w_obs is None else w_obs))
     return wm
 
 
@@ -143,21 +131,20 @@ def test_extract_returns_force_rows():
     tr = _extract(z)
     assert len(tr) == 7
     hx, _hxc, _cmd, _cond, _pin, dx, f = tr
+    assert WM_F_DIM == 6 and f.shape == (len(hx), 6) and f.dtype == np.float32
     assert WM_EXTRA_DIM == 6 and _cond.shape == (len(hx), 6)
     rows = np.flatnonzero(z["t"] >= 3)  # the transitions, in row order
     np.testing.assert_array_equal(_cond, z["w_obs"][rows])  # cond = W_obs_t of the same row
-    assert WM_F_DIM == 7 and f.shape == (len(hx), 7) and f.dtype == np.float32
-    np.testing.assert_allclose(f, _target(hx[:, -1]), atol=1e-4)
-    np.testing.assert_allclose(f[:, 6], _peak(hx[:, -1]), atol=1e-4)  # column 6 = p
+    np.testing.assert_allclose(f, _force(hx[:, -1]), atol=1e-4)
     np.testing.assert_allclose(dx, 0.5 * (_cmd - hx[:, -1]), atol=1e-5)
     # every row t >= 3 is a transition, including the last row of each trajectory
     assert len(hx) == 20 * (10 - 3)
     # empty extraction keeps the 7-tuple
     short = {k: v[:3] for k, v in z.items()}  # 3 rows < history of 4
-    assert len(_extract(short)) == 7 and _extract(short)[6].shape == (0, 7)
-    # a (N,) |F| target (Section 10) and the wrench alone (N, 6) without p (12.1) are rejected
+    assert len(_extract(short)) == 7 and _extract(short)[6].shape == (0, 6)
+    # a (N,) |F| target (Section 10) and a 7-D [W, p] target (Section 13, dropped in 14.1) are rejected
     cond = z["w_obs"]
-    for bad in (np.linalg.norm(z["w_true_next"][:, :3], axis=-1), z["w_true_next"]):
+    for bad in (np.linalg.norm(z["w_true_next"][:, :3], axis=-1), np.c_[z["w_true_next"], np.zeros(len(z["x"]))]):
         try:
             extract_1step_transitions(z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"],
                                       np.ones(len(z["x"]), bool), bad)
@@ -167,39 +154,26 @@ def test_extract_returns_force_rows():
 
 
 def test_wm_force_target():
-    """HANDOFF 13: wm_force_target = [W_true (6), p (1)] row-wise, float32; row-count mismatch rejected."""
+    """HANDOFF 14.1: wm_force_target = W_true (N, 6) float32; a peak argument is ignored (no peak output)."""
     rng = np.random.default_rng(11)
     w = rng.normal(size=(17, 6))
-    p = rng.uniform(0.0, 20.0, 17)
-    t = wm_force_target(w, p)
-    assert t.shape == (17, 7) and t.dtype == np.float32
-    np.testing.assert_array_equal(t[:, :6], w.astype(np.float32))
-    np.testing.assert_array_equal(t[:, 6], p.astype(np.float32))
-    np.testing.assert_array_equal(wm_force_target(w, p[:, None]), t)  # (N, 1) p accepted too
-    assert wm_force_target(np.zeros((0, 6)), np.zeros(0)).shape == (0, 7)
-    try:
-        wm_force_target(w, p[:-1])
-        raise AssertionError("row-count mismatch accepted")
-    except ValueError:
-        pass
+    t = wm_force_target(w)
+    assert t.shape == (17, 6) and t.dtype == np.float32
+    np.testing.assert_array_equal(t, w.astype(np.float32))
+    np.testing.assert_array_equal(wm_force_target(w, rng.uniform(0.0, 20.0, 17)), t)
+    assert wm_force_target(np.zeros((0, 6))).shape == (0, 6)
 
 
 def test_wrench_scales():
     z = _make_data(n_traj=40, T=12, seed=9)
-    tgt = wm_force_target(z["w_true_next"], z["f_peak_next"])
-    w_scale, w_obs_scale = wrench_scales(tgt, z["w_obs_next"])
-    assert w_scale.shape == (7,) and w_obs_scale.shape == (6,) and w_scale.dtype == np.float32
-    np.testing.assert_allclose(w_scale, np.maximum(tgt.std(axis=0), W_SCALE_FLOOR), rtol=1e-5)
+    w_scale, w_obs_scale = wrench_scales(z["w_true_next"], z["w_obs_next"])
+    assert w_scale.shape == w_obs_scale.shape == (6,) and w_scale.dtype == np.float32
+    np.testing.assert_allclose(w_scale, np.maximum(z["w_true_next"].std(axis=0), W_SCALE_FLOOR), rtol=1e-5)
     np.testing.assert_allclose(w_obs_scale, z["w_obs_next"].std(axis=0), rtol=1e-4)
-    np.testing.assert_allclose(W_SCALE_FLOOR, [0.25] * 3 + [0.0095] * 3 + [0.25], rtol=1e-6)
+    np.testing.assert_allclose(W_SCALE_FLOOR, [0.25] * 3 + [0.0095] * 3, rtol=1e-6)
     assert w_scale[5] == W_SCALE_FLOOR[5]  # Mz = 0 everywhere: the floor
-    np.testing.assert_allclose(w_scale[6], z["f_peak_next"].std(), rtol=1e-4)  # p has its own scale
-    assert w_scale[6] > w_scale[2]  # p = 1.1 |Fz| + ...: larger spread than Fz
-    # p identically 0 -> its floor (0.25 N)
-    w0, _ = wrench_scales(wm_force_target(z["w_true_next"], np.zeros(len(tgt))), z["w_obs_next"])
-    assert w0[6] == np.float32(0.25)
     try:
-        wrench_scales(tgt, np.zeros_like(z["w_obs_next"]))
+        wrench_scales(z["w_true_next"], np.zeros_like(z["w_obs_next"]))
         raise AssertionError("zero W_obs std accepted")
     except ValueError:
         pass
@@ -209,11 +183,11 @@ def test_bank_round_trip():
     tr = _extract(_make_data(n_traj=30, T=10, seed=1))
     bank = _bank(tr)
     hx, *_rest, f = bank.sample(512)
-    assert f.shape == (512, 7)
-    torch.testing.assert_close(f, torch.as_tensor(_target(hx[:, -1].cpu().numpy()), device=DEV, dtype=torch.float32),
+    assert f.shape == (512, 6)
+    torch.testing.assert_close(f, torch.as_tensor(_force(hx[:, -1].cpu().numpy()), device=DEV, dtype=torch.float32),
                                atol=1e-3, rtol=0)
     sd = bank.state_dict_cpu()
-    assert "f" in sd and sd["f"].shape == (bank.size, 7)
+    assert "f" in sd and sd["f"].shape == (bank.size, 6)
     bank2 = TransitionBank(cap=bank.cap, cond_dim=WM_EXTRA_DIM, device=DEV)
     bank2.load_state_dict_cpu(sd)
     assert bank2.size == bank.size and bank2.ptr == bank.ptr
@@ -229,14 +203,13 @@ def test_bank_round_trip():
     # ring overflow keeps hx/f aligned
     small = TransitionBank(cap=50, cond_dim=WM_EXTRA_DIM, device=DEV)
     small.push_np(*tr, round_id=0)
-    torch.testing.assert_close(small.f, torch.as_tensor(_target(small.hx[:, -1].cpu().numpy()), device=DEV,
+    torch.testing.assert_close(small.f, torch.as_tensor(_force(small.hx[:, -1].cpu().numpy()), device=DEV,
                                                         dtype=torch.float32), atol=1e-3, rtol=0)
-    for bad in (tr[6][:, 0], tr[6][:, :6]):  # (N,) and the 6-D wrench without p
-        try:
-            small.push_np(*tr[:6], bad, round_id=1)
-            raise AssertionError(f"f of shape {bad.shape} accepted by the bank")
-        except ValueError:
-            pass
+    try:
+        small.push_np(*tr[:6], tr[6][:, 0], round_id=1)
+        raise AssertionError("(N,) f accepted by the bank")
+    except ValueError:
+        pass
 
 
 def _check_learning(kind: str):
@@ -253,7 +226,7 @@ def _check_learning(kind: str):
     assert "f_mse" in info
     hx, hxc, cmd, cond, pin, dx, f = va
     f_pred = wm.predict_force(hx, hxc, cmd, cond, pin)
-    assert f_pred.shape == f.shape == (len(hx), 7)
+    assert f_pred.shape == f.shape == (len(hx), 6)
     rmse_w = (f_pred - f).pow(2).mean(dim=0).sqrt()
     x_next, _r = wm.step(hx, hxc, cmd, cond, pin, min_p=1.0)
     dx_pred = x_next - hx[:, -1]
@@ -263,7 +236,6 @@ def _check_learning(kind: str):
           f"{[round(float(v), 3) for v in rmse_w / wm.w_scale]}  dx RMSE/std={[round(float(v), 3) for v in rmse_dx / sd_dx]}")
     assert bool((rmse_w < 0.15 * wm.w_scale).all()), (rmse_w, wm.w_scale)
     assert float(rmse_w[2]) < 0.15 * float(f[:, 2].std())  # Fz (the large channel) against its own spread
-    assert float(rmse_w[6]) < 0.15 * float(f[:, 6].std())  # p (HANDOFF 13) against its own spread
     assert bool((rmse_dx < 0.25 * sd_dx).all()), (rmse_dx, sd_dx)
     return wm, va
 
@@ -273,13 +245,13 @@ def _check_step_and_bundle(kind: str, wm, va):
     B = 64
     hx, hxc, cmd, cond, pin = hx[:B], hxc[:B], cmd[:B], cond[:B], pin[:B]
     f_mean = wm.predict_force(hx, hxc, cmd, cond, pin)
-    assert f_mean.shape == (B, 7)
+    assert f_mean.shape == (B, 6)
     out = wm.step(hx, hxc, cmd, cond, pin, min_p=1.0, return_mi=True, return_force=True)
-    assert len(out) == 4 and out[3].shape == (B, 7) and out[2].shape == (B,)
+    assert len(out) == 4 and out[3].shape == (B, 6) and out[2].shape == (B,)
     torch.testing.assert_close(out[3], f_mean, atol=1e-4, rtol=1e-5)
     assert len(wm.step(hx, hxc, cmd, cond, pin, min_p=1.0)) == 2
     out0 = wm.step(hx[:0], hxc[:0], cmd[:0], cond[:0], pin[:0], return_mi=True, return_force=True)
-    assert len(out0) == 4 and out0[3].shape == (0, 7)
+    assert len(out0) == 4 and out0[3].shape == (0, 6)
 
     torch.manual_seed(5)
     x_next, _r, f_next = wm.step(hx, hxc, cmd, cond, pin, min_p=0.15, return_force=True)
@@ -287,7 +259,7 @@ def _check_step_and_bundle(kind: str, wm, va):
         # TS1: dx and force come from the same member
         feat = wm._norm_feat(hx, hxc, cmd, cond, pin)
         with torch.no_grad():
-            per = torch.stack([m.forward_norm(feat) for m in wm.members], dim=0)  # (E, B, 13)
+            per = torch.stack([m.forward_norm(feat) for m in wm.members], dim=0)  # (E, B, 12)
         dx_m = per[..., :6] * wm.dx_sd
         f_m = per[..., 6:] * wm.w_scale
         m_dx = (dx_m - (x_next - hx[:, -1])[None]).abs().amax(dim=-1).argmin(dim=0)
@@ -300,15 +272,14 @@ def _check_step_and_bundle(kind: str, wm, va):
 
     bundle = wm.state_dict_bundle()
     sd = bundle["state_dict"]
-    assert sd["w_scale"].shape == (7,) and sd["w_obs_scale"].shape == (6,)
+    assert sd["w_scale"].shape == sd["w_obs_scale"].shape == (6,)
     assert bool((sd["w_scale"] > 0).all()) and bool((sd["w_obs_scale"] > 0).all())
     cls = type(wm)
     wm2 = cls.from_bundle(bundle, device=DEV)
     torch.testing.assert_close(wm2.predict_force(hx, hxc, cmd, cond, pin), f_mean)
     torch.testing.assert_close(wm2.w_obs_scale.cpu(), sd["w_obs_scale"])
-    for key, d in (("w_scale", 7), ("w_obs_scale", 6)):
-        wrong_d = 6 if d == 7 else 7
-        bad_vals = (torch.zeros(d), torch.full((d,), float("nan")), torch.ones(()), torch.ones(wrong_d))
+    for key in ("w_scale", "w_obs_scale"):
+        bad_vals = (torch.zeros(6), torch.full((6,), float("nan")), torch.ones(()), torch.ones(7))
         for bv in bad_vals:
             bad = {**bundle, "state_dict": {**sd, key: bv}}
             try:
@@ -388,8 +359,8 @@ def test_unset_force_scale_rejected():
                 raise AssertionError(f"loss without {key} accepted")
             except RuntimeError:
                 pass
-        for bad in ((np.zeros(7), np.ones(6)), (np.ones(7), np.zeros(6)), (np.ones(6), np.ones(6)), (1.0, np.ones(6)),
-                    (np.ones(7), np.full(6, np.inf)), (np.ones(7), np.ones(7))):
+        for bad in ((np.zeros(6), np.ones(6)), (np.ones(6), np.zeros(6)), (np.ones(5), np.ones(6)), (1.0, np.ones(6)),
+                    (np.ones(6), np.full(6, np.inf))):
             try:
                 wm.set_force_stats(*bad)
                 raise AssertionError(f"invalid wrench scales accepted: {bad}")

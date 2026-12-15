@@ -84,7 +84,7 @@ from blindins.core import (  # noqa: E402
     apply_cmd_limits,
     assert_test_split_integrity,
     imagined_w_obs,
-    imagined_peak_stop,
+    reading_stops,
     wm_force_target,
     WM_F_DIM,
     WM_EXTRA_DIM,
@@ -126,7 +126,7 @@ _OBS_CONSTS = {"policy_obs_dim": int(POLICY_OBS_DIM), "w_dim": int(W_DIM),
                             "sigma_M^2 I3)), W_obs_0 = b_ep + n; policy dims 6..11 = W_obs / WM w_obs_scale (std W_obs); "
                             "WM loss on W / w_scale, w_scale = max(std W_true, floor)",
                "w_scale_floor": [round(float(v), 6) for v in W_SCALE_FLOOR],
-               "wm_force_target": "[W_true (6), p = per-step noise-free peak stop force] (HANDOFF 13)",
+               "wm_force_target": "W_true (6), end of step (HANDOFF 14.1); imagined stop on the reading W_hat + b + n",
                "wm_extra_input": "W_obs_t = noisy reading at the start of the step (imagination: own imagined reading)"}
 # PiPER: v2 pack_priv_32 minus pin(1) and cond(6) (port / grasp identity) = 25
 PRIV_DIM = 25  # Stationary infinite-horizon PEB critic (Pardo et al., ICML 2018; no t_frac)
@@ -443,8 +443,8 @@ def collect_imagined_rollout(
         alive = torch.ones((B,), dtype=torch.bool, device=device)
         succ_any = torch.zeros((B,), dtype=torch.bool, device=device)
         fail_any = torch.zeros((B,), dtype=torch.bool, device=device)
-        fstop_any = torch.zeros((B,), dtype=torch.bool, device=device)   # force stop (max_k p_hat + n_k > 14.7 N, HANDOFF 13)
-        tstop_any = torch.zeros((B,), dtype=torch.bool, device=device)   # torque stop (|W_hat[3:]| > 1.91 N m)
+        fstop_any = torch.zeros((B,), dtype=torch.bool, device=device)   # force stop on the imagined reading (HANDOFF 14.1)
+        tstop_any = torch.zeros((B,), dtype=torch.bool, device=device)   # torque stop (|M| of the imagined reading > 1.91 N m, 14.1)
         f_contact_sum = torch.zeros((), dtype=torch.float32, device=device)  # |F| summed over contact steps
         n_contact = torch.zeros((), dtype=torch.float32, device=device)
         w_sigma, w_bias = sample_wrench_sensor(B, device)           # per-episode Bota sensor model (HANDOFF 12.1)
@@ -476,9 +476,10 @@ def collect_imagined_rollout(
             xn_new, rp, mi, f_hat = wm.step(hx[:, -4:], hxc[:, -3:], cmd_new, w_obs, pin, min_p=min_p,  # WM input W_obs_t
                                             return_mi=True, return_force=True)
             w_hat = f_hat[:, :W_DIM]                                     # end-of-step noise-free wrench
-            _fstop_end_unused, tstop_t, f_mag = _wrench_stops(w_hat)    # torque stop + |F| for the reward (unchanged)
-            # HANDOFF 13: force stop on the predicted per-step peak with per-tick sensor noise, as the cell tests it
-            fstop_t = imagined_peak_stop(f_hat[:, W_DIM], w_sigma, w_bias, float(F_STOP_N))
+            f_mag = torch.linalg.norm(w_hat[:, :3], dim=-1)             # |F| for the reward (noise-free, HANDOFF 10.2)
+            # HANDOFF 14.1: the imagined READING (W_hat + b_ep + n, the policy's next input) against the cell limits
+            w_read = imagined_w_obs(w_hat, w_sigma, w_bias)
+            fstop_t, tstop_t = reading_stops(w_read, float(F_STOP_N), float(TORQUE_STOP_NM))
             fail_t = fstop_t | tstop_t
             strict_t = strict_pose(xn_new, pin)
             succ_t = strict_t & ~fail_t  # HANDOFF 9.2: both on one step -> failure
@@ -512,7 +513,7 @@ def collect_imagined_rollout(
             xn = torch.where(am, xn_new, x_cur)
             cmd = torch.where(am, cmd_new, prev_cmd)
             mi_prev = torch.where(alive, mi, mi_prev)
-            w_obs = torch.where(am, imagined_w_obs(w_hat, w_sigma, w_bias), w_obs)  # reading at the end of this step
+            w_obs = torch.where(am, w_read, w_obs)  # reading at the end of this step (the one the stop tested)
 
             fr = xn[:, 0] + pin
             lat = torch.linalg.norm(xn[:, 1:3], dim=-1)
@@ -835,7 +836,7 @@ def _real_rollout_worker(job: tuple) -> dict:
                         out["cmd"].append(xc_traj[t0])
                         out["pin"].append(L_mm)
                         out["dx"].append(x_traj[t0 + 1] - x_traj[t0])
-                        out["f"].append(np.r_[w_true_next[t0], f_peak_next[t0]].astype(np.float32))   # [W, p]
+                        out["f"].append(w_true_next[t0])                                               # W (14.1)
                         out["cond"].append(w_obs_now[t0])                                              # WM input W_obs_t
             # Also record contact-free steps to validate & refit the linear free-space anchor (r_pred) online
             if T_ep >= 2:
@@ -1113,21 +1114,21 @@ def force_telemetry(
         off_l.append(np.tile(np.asarray(e["bota_offset"], np.float32).reshape(1, W_DIM), (T, 1)))
     sig_t = torch.as_tensor(np.concatenate(sig_l), device=device)
     off_t = torch.as_tensor(np.concatenate(off_l), device=device)
-    _fend_p, tstop_p, _ = _wrench_stops(w_pred_t[:, :W_DIM])
-    fstop_p = imagined_peak_stop(w_pred_t[:, W_DIM], sig_t, off_t, float(F_STOP_N))
-    fstop_p_nf = w_pred_t[:, W_DIM] > float(F_STOP_N)               # noise-free p_hat > 14.7 N (diagnostic only)
+    # HANDOFF 14.1: predicted stop = the imagined reading W_hat + offset + noise (this episode's sensor model) over the
+    # cell limits; diagnostic: the same test on the noise-free W_hat
+    w_read_p = w_pred_t[:, :W_DIM] + off_t + torch.randn_like(off_t) * sig_t
+    fstop_p, tstop_p = reading_stops(w_read_p, float(F_STOP_N), float(TORQUE_STOP_NM))
+    fstop_nf, tstop_nf = reading_stops(w_pred_t[:, :W_DIM], float(F_STOP_N), float(TORQUE_STOP_NM))
     stop_pred = (fstop_p | tstop_p).cpu().numpy()
-    stop_pred_nf = (fstop_p_nf | tstop_p).cpu().numpy()
-    p_pred = w_pred_t[:, W_DIM].cpu().numpy().astype(np.float64)
+    stop_pred_nf = (fstop_nf | tstop_nf).cpu().numpy()
     w_pred = w_pred_t[:, :W_DIM].cpu().numpy().astype(np.float64)
     w_rm_l, f_rm_l, stop_l, mcf_l, slide_l, o = [], [], [], [], [], 0
-    p_rm_l, stop_nf_l = [], []
+    stop_nf_l = []
     for e in eps_l:
         T = len(e["xc"])
         wp = w_pred[o:o + T]
         sp = stop_pred[o:o + T]
         sp_nf = stop_pred_nf[o:o + T]
-        pp = p_pred[o:o + T]
         o += T
         wt = np.asarray(e["w_true_next"], np.float64).reshape(T, W_DIM)
         ft = np.linalg.norm(wt[:, :3], axis=-1)
@@ -1137,7 +1138,6 @@ def force_telemetry(
         f_rm_l.append(contact_rmse(ft, np.linalg.norm(wp[:, :3], axis=-1)))
         stop_l.append(stop_agreement(stop_true, stop_pred=sp, tol=2))
         stop_nf_l.append(stop_agreement(stop_true, stop_pred=sp_nf, tol=2))
-        p_rm_l.append(contact_rmse(np.asarray(e["f_peak_next"], np.float64).reshape(T), pp))
         mcf_l.append(mean_contact_force(ft))
         slide_l.append(sliding_mm(np.asarray(e["x"], np.float64)[1:], ft))  # |F|_t+1 is the force at x[t+1]
     wrm = merge_wrench_contact_rmse(w_rm_l)
@@ -1150,10 +1150,8 @@ def force_telemetry(
         "wm_w_bias_contact": wrm["bias"],
         "wm_f_rmse_contact_n": frm["rmse"],  # |F| = |W[:3]|
         "n_contact_steps": n_ct,
-        "wm_stop": merge_stop_agreement(stop_l),              # HANDOFF 13 stop: max_k (p_hat + n_k) > 14.7 N or torque
-        "wm_stop_noisefree": merge_stop_agreement(stop_nf_l),  # diagnostic: p_hat > 14.7 N without tick noise
-        "wm_p_rmse_contact_n": merge_contact_rmse(p_rm_l)["rmse"],  # per-step peak p (HANDOFF 13)
-        "wm_p_bias_contact_n": merge_contact_rmse(p_rm_l).get("bias"),
+        "wm_stop": merge_stop_agreement(stop_l),              # HANDOFF 14.1 stop: imagined reading over the cell limits
+        "wm_stop_noisefree": merge_stop_agreement(stop_nf_l),  # diagnostic: the same test on the noise-free W_hat
         "wm_pred_stop_steps": int(stop_pred.sum()),
         "wm_pred_force_stop_steps": int(fstop_p.sum().item()),
         "wm_pred_torque_stop_steps": int(tstop_p.sum().item()),
@@ -1342,22 +1340,19 @@ def main() -> None:
             )
         if "cond" in raw_z:
             raise ValueError(f"{states_path} has a 'cond' array; the PiPER WM has no port/grasp condition")
-        for _wk in ("w_true_next", "w_obs_next", "f_peak_next", "w_obs"):
+        for _wk in ("w_true_next", "w_obs_next", "w_obs"):
             if _wk not in raw_z:
                 raise ValueError(f"{states_path} has no {_wk!r} (WM wrench target / obs scale, HANDOFF 12.1): "
                                  f"re-collect the pool")
         z = {k: raw_z[k] for k in ("x", "xc", "dx", "traj", "t", "grasp", "port", "pin_mm", "w_true_next",
-                                   "w_obs_next", "f_peak_next", "w_obs")}
+                                   "w_obs_next", "w_obs")}
     z["grasp"] = np.asarray(z["grasp"], dtype=np.int64)
     z["pin_mm"] = np.asarray(z["pin_mm"], dtype=np.float32)
     for _wk in ("w_true_next", "w_obs_next", "w_obs"):
         z[_wk] = np.asarray(z[_wk], dtype=np.float32)
         if z[_wk].shape != (len(z["x"]), W_DIM) or not bool(np.isfinite(z[_wk]).all()):
             raise ValueError(f"{states_path}: {_wk} must be finite ({len(z['x'])}, {W_DIM}), got {z[_wk].shape}")
-    z["f_peak_next"] = np.asarray(z["f_peak_next"], dtype=np.float32).reshape(-1)
-    if z["f_peak_next"].shape != (len(z["x"]),) or not bool(np.isfinite(z["f_peak_next"]).all()):
-        raise ValueError(f"{states_path}: f_peak_next must be finite ({len(z['x'])},), got {z['f_peak_next'].shape}")
-    z["wm_f"] = wm_force_target(z["w_true_next"], z["f_peak_next"])   # WM force target [W, p] (HANDOFF 13)
+    z["wm_f"] = wm_force_target(z["w_true_next"])   # WM force target W (HANDOFF 14.1: no peak output)
     cond = z["w_obs"]  # WM extra input = W_obs_t, the reading at the start of the step (Qingxin 12-15)
     is_test = ~np.isin(z["grasp"], list(split_gids["train"]))
     assert_test_split_integrity(z, is_test, split_gids=split_gids)

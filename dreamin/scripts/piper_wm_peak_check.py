@@ -1,4 +1,4 @@
-"""HANDOFF 13 offline check: does the WM's per-step peak output p_hat predict the cell force stop on held-out data?
+"""HANDOFF 13 / 14.1 offline check: does the WM predict the cell stop on held-out data? (14.1: imagined reading)
 
 For every row of a collector npz (true state history, padded per trajectory exactly as imagination), the WM bundle
 predicts [W, p] with `step(..., min_p, return_force=True)` (same call and member choice as imagination). Truth = the
@@ -28,7 +28,15 @@ for _p in (str(CODE_ROOT.parent), str(CODE_ROOT)):
         sys.path.insert(0, _p)
 
 from blindins.action_limits import F_STOP_N  # noqa: E402
-from blindins.core import W_DIM, imagined_peak_stop  # noqa: E402
+from blindins.core import W_DIM, WM_F_DIM, reading_stops  # noqa: E402
+from piper_sim.cell import BOTA_SIGMA_M_PER_F, TORQUE_STOP_NM  # noqa: E402
+
+
+def imagined_peak_stop_13(p_hat, sigma, b_ep, ticks: int = 5):
+    """HANDOFF 13 law (kept here for comparison only): max_k (p_hat - b_z + sigma_F n_k) > 14.7 N."""
+    p = p_hat.reshape(-1, 1)
+    n = -b_ep[:, 2:3] + torch.randn((p.shape[0], ticks)) * sigma[:, 0:1]
+    return ((p + n).amax(dim=-1) > float(F_STOP_N)).numpy()
 from blindins.force_metrics import contact_rmse, merge_stop_agreement, stop_agreement  # noqa: E402
 from scripts.piper_wm_force_check import history_all_rows, load_wm  # noqa: E402
 
@@ -62,17 +70,27 @@ def main():
                           min_p=args.min_p, return_force=True)
             out.append(res[-1].float().cpu())
     f_hat = torch.cat(out)
-    p_hat = f_hat[:, W_DIM]
+    w_hat = f_hat[:, :W_DIM]
     sf = torch.as_tensor(z["bota_sigma"], dtype=torch.float32)
-    sigma = sf[:, None].expand(-1, 6).clone()
-    b = torch.zeros((len(x), 6))
-    b[:, 2] = torch.as_tensor(z["bota_offset_fz"], dtype=torch.float32)
-    p_true = torch.as_tensor(z["f_peak_next"], dtype=torch.float32)
-    preds = {
-        "imagined": imagined_peak_stop(p_hat, sigma, b, float(F_STOP_N)).numpy(),
-        "noisefree": (p_hat > float(F_STOP_N)).numpy(),
-        "oracle_true_p": imagined_peak_stop(p_true, sigma, b, float(F_STOP_N)).numpy(),
+    sigma = torch.cat([sf[:, None].expand(-1, 3), (BOTA_SIGMA_M_PER_F * sf)[:, None].expand(-1, 3)], dim=1)
+    b = torch.zeros((len(x), 6))   # the pool stores the Fz offset (the axial one); the lateral / torque offsets
+    b[:, 2] = torch.as_tensor(z["bota_offset_fz"], dtype=torch.float32)  # (|b| <= 0.41 N / 0.026 N m) are left at 0
+    w_true = torch.as_tensor(z["w_true_next"], dtype=torch.float32)
+    thr = (float(F_STOP_N), float(TORQUE_STOP_NM))
+
+    def _stop(w):
+        fs, ts = reading_stops(w, *thr)
+        return (fs | ts).numpy()
+
+    preds = {   # HANDOFF 14.1: the imagined reading W_hat + b + n over the cell limits
+        "imagined_reading": _stop(w_hat + b + torch.randn_like(w_hat) * sigma),
+        "noisefree_w_hat": _stop(w_hat),
+        "oracle_true_end_w_reading": _stop(w_true + b + torch.randn_like(w_true) * sigma),
     }
+    if f_hat.shape[1] > W_DIM:   # HANDOFF 13 peak WM (7 outputs): the peak law, for comparison
+        p_true = torch.as_tensor(z["f_peak_next"], dtype=torch.float32)
+        preds["peak_imagined"] = imagined_peak_stop_13(f_hat[:, W_DIM], sigma, b)
+        preds["oracle_true_p"] = imagined_peak_stop_13(p_true, sigma, b)
     stop_true = (z["fmax_ax"] > F_STOP_N) | (z["fmax_lat"] > F_STOP_N)
     _ids, start, counts = np.unique(traj, return_index=True, return_counts=True)
     res = {"wm": args.wm, "wm_type": wm_type, "npz": args.npz, "rows": int(len(x)), "trajs": int(len(start)),
@@ -81,7 +99,10 @@ def main():
         items = [stop_agreement(stop_true[s:s + n], stop_pred=sp[s:s + n], tol=args.tol) for s, n in zip(start, counts)]
         res[f"stop_{name}"] = merge_stop_agreement(items)
     pt = z["f_peak_next"].astype(np.float64)
-    ph = p_hat.numpy().astype(np.float64)
+    ph = (f_hat[:, W_DIM] if f_hat.shape[1] > W_DIM else torch.linalg.norm(w_hat[:, :3], dim=-1)).numpy().astype(np.float64)
+    res["p_hat_source"] = "peak output" if f_hat.shape[1] > W_DIM else "|W_hat[:3]| (no peak output; vs true peak)"
+    wt = z["w_true_next"].astype(np.float64)
+    res["fz_contact"] = {k: v for k, v in contact_rmse(np.linalg.norm(wt[:, :3], axis=1), np.linalg.norm(w_hat[:, :3].numpy(), axis=1)).items() if k in ("n", "rmse", "bias")}
     res["p_contact"] = {k: v for k, v in contact_rmse(pt, ph).items() if k in ("n", "rmse", "bias")}
     res["p_high_ge10"] = {k: v for k, v in contact_rmse(pt, ph, min_f=10.0).items() if k in ("n", "rmse", "bias")}
     sel = stop_true
