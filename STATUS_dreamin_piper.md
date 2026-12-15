@@ -131,3 +131,6 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
 - 2026-12-15 02:43 Toronto: 12.1 smoke OK (4 rounds; Cont success 0 -> 6 %, ff 49 % -> 0 %, v_ev 0.60; Cat success 1 -> 8 %,
   ff 46 % -> 3 %, v_ev 0.82; no torque stops, no crash/NaN). FULL PIPELINE LAUNCHED: tmux qingxin-launch, bash pid
   3114972, PAR=4 x 3 workers (DECISIONS 27), log runs_piper/logs/pipeline.log, status runs_piper/logs/pipeline_status.tsv.
+- 2026-12-15 03:45: wave 1 at rounds 8-11. From round 5 all runs: sim force stops 40-75 %, imagination over-optimistic
+  (img strict 0.7-0.85, ghost 0.96, one-step stop recall < 0.1); sim success rising (Cont 0.22-0.36). Kept running
+  (DECISIONS 28). Extra data-mix run planned after wave 1 (DECISIONS 29; collector flag --press-f-max added).

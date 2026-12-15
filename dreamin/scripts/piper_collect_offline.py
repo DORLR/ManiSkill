@@ -74,7 +74,8 @@ NEAR_HOLE_P = 0.6            # hole_entry: share of shift targets near the true 
 NEAR_HOLE_LAT_MM = 1.0
 NEAR_HOLE_ROT_MM = 0.3
 LIGHT_TOUCH_P = 0.25         # share of touches backed off at first contact (|F| >= 1 N)
-PRESS_F_MIN, PRESS_F_MAX = 2.0, 8.0   # other touches: press until |F| >= U[PRESS_F_MIN, PRESS_F_MAX] N
+PRESS_F_MIN = 2.0                     # other touches: press until |F| >= U[PRESS_F_MIN, PRESS_F_MAX] N
+PRESS_F_MAX = float(os.environ.get("DREAMIN_PRESS_F_MAX", "8.0"))   # set by --press-f-max (inherited by spawned workers)
 PRESS_V_MIN, PRESS_V_MAX = 0.1, 0.4   # axial press speed once in contact (mm/step)
 MAX_RESET_TRIES = 6
 
@@ -134,6 +135,7 @@ class Script:
         self.push_x: list[float] = []
         self.f = 0.0
         self.press_f = PRESS_F_MAX
+        self.press_f_max = PRESS_F_MAX
         tr = ep.env.truth()
         self.depth = float(tr["depth_left_mm"])
         self.depth0 = self.depth
@@ -174,7 +176,7 @@ class Script:
         self.lat_noise = float(self.rng.uniform(0.0, 0.12))
         self.rot_noise = float(self.rng.uniform(0.0, 0.02))
         self.press_f = (CONTACT_F_N if self.rng.random() < LIGHT_TOUCH_P
-                        else float(self.rng.uniform(PRESS_F_MIN, PRESS_F_MAX)))
+                        else float(self.rng.uniform(PRESS_F_MIN, self.press_f_max)))
 
     def _start_backoff(self) -> None:
         """Axial back-off until |F| < 1 N and 0.5-2 mm behind the current pose; then shift (or, inside the hole,
@@ -513,8 +515,13 @@ def main() -> None:
                     help="jobs per grasp (trajectories interleaved across blocks as v2); grasp jitter is per trajectory")
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--seed", type=int, default=20261214)
+    ap.add_argument("--press-f-max", type=float, default=PRESS_F_MAX,
+                    help="upper end of the scripted press target U[2, max] N (> 14.7 lets presses reach the cell's stop)")
     ap.add_argument("--limit-grasps", type=int, default=0, help="smoke only: first N train grasps (by gid)")
     args = ap.parse_args()
+    os.environ["DREAMIN_PRESS_F_MAX"] = str(float(args.press_f_max))
+    global PRESS_F_MAX
+    PRESS_F_MAX = float(args.press_f_max)
     if args.trajs_per_grasp < 1 or args.steps_per_traj < 10 or args.workers < 1 or args.jitter_blocks < 1:
         raise ValueError("Require trajs-per-grasp >= 1, steps-per-traj >= 10, workers >= 1, jitter-blocks >= 1")
 
