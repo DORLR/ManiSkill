@@ -195,3 +195,14 @@ input dim 7 and a finite f_scale; eval rejects 6-D checkpoints. Collector also s
 | pipeline minor 2 | resume does not check --states / eps / members | smoke outputs stay in the scratchpad, never runs_piper/ or data/ |
 | pipeline minor 3 | a failed run stops the pipeline after the others | watcher checks FAIL in pipeline_status.tsv; restart resumes |
 | pipeline nits | Cont min_p label; crashed dev episode counts as failure for all | labels only; <= 4/90 |
+
+## 12.1 Full 6-axis wrench — final (2026-12-15 Toronto, overnight mode)
+Replaces the Section 12 |F| input. Policy obs 12-D [x+eps, W_obs]; W = Bota wrench at Ramy's tool point in tool axes
+(DECISIONS 19), W_obs = W_true + b_ep + n (sigma_M = 0.038 sigma_F, torque offset U[-0.026, 0.026] N m; DECISIONS 20);
+WM outputs dx + noise-free W (6); imagination W_obs = W_hat + b_ep + n; stops: |F| > 14.7 N (sim: any-tick |F_ax|/|F_lat|)
+and |M| > 1.91 N m (cell torque stop); reward unchanged -0.02 |F|. Scales: policy W_obs / std(W_obs), WM loss on
+W / max(std(W_true), noise floor) (DECISIONS 25). Collector / eval / telemetry report torque stops and per-channel
+wrench RMSE. **Deleted**: Section 12 F_obs code (core.imagined_f_obs, F_OBS_*, f_scale buffers), clamp DECISIONS 17.
+Review: Section 12 reviews (CLEAN) superseded; 12.1 short review `notes/review_s121.md` CLEAN (minors: documented
+force-stop rule difference, torque stop not exercised by the scripted pool, normalised contact inputs up to ~10,
+gate-0 diagnostic scale before set_stats — diagnostic only).
