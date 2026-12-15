@@ -412,3 +412,75 @@ Reason: |F| only says "touching or not"; the direction to the hole is in the for
 - Reward unchanged: −0.02·|F| with |F| = magnitude of the noise-free force part.
 - Still a sensor input only: no thresholds on W anywhere except the cell's own stops.
 - Smoke additionally reports per-channel WM wrench RMSE on contact steps and the torque-stop rate.
+
+## 13. WM PREDICTS THE PER-STEP PEAK FORCE (Qingxin, 2026-12-15 ~11:00 Toronto) — amends 12.1 stops
+Reason (MORNING_REPORT): 41–78 % of test episodes end in the axial 14.7 N cell stop; imagination almost never predicts
+it (one-step stop recall 0–7 %) because the cell checks every 100 Hz tick of the noisy reading while imagination checks
+the end-of-step noise-free force. The press-16 pool did not fix it, so the definitions must match.
+- WM gets ONE extra output: p_t = max over the 5 ticks of step t of max(|F_ax|, |F_lat|) of the noise-free contact force
+  in the sensor frame (the quantity the cell stop tests, before noise). Logged in sim and in the pool; same MSE head
+  (Cont) / same regression head as the wrench (Cat).
+- Imagination stop: max_k (p̂_t + n_k) > 14.7 N, k = 1..5, n_k drawn from the same per-tick force noise model (σ_ep, plus
+  the per-episode offset on that axis). Torque stop unchanged. Nothing else changes: policy input [x_g, W_obs],
+  reward −0.02·|F|, the end-of-step wrench output, critic, sizes.
+- No margin, no rule, no extra term.
+- Rerun the full Section 5 pipeline (7 runs × 18 rounds, dev sweep, selection, final eval) on the normal pool, with a
+  fresh pool collected under the new logging. Short review and a 2-round smoke first. Report every round: success,
+  force stop (sim vs imagination), one-step stop recall/precision (exact and ±2), mean contact |F|, sliding, critic EV.
+  Write notes/REPORT_s13.md when done. Fix problems yourself (Section 11 items 3–4); ask only for design changes.
+
+## 14. FORCE-STOP PENALTY (Qingxin, 2026-12-15 ~12:40 Toronto) — amends the terminal reward of 9.2 / 10.2
+Reason (Section 13 runs, rounds 9–12): imagination now matches the sim on stops (Cont 30 % vs 36 %), but the policy still
+presses into the stop (Cat: imagined stops 77 %, sim 94–97 %; success 3–7 %; Cont 21–24 %). With the absorbing terminal
+r_T/(1−γ), a stop at the face is worth ≈ −1.1·100 = −110, the same as failing slowly (≈ −1.1/(1−γ)), so the stop costs
+nothing extra.
+- Cell stop (force or torque; sim and imagination) terminal reward:  r_T/(1−γ) − 1/(1−γ)   (= r_T/(1−γ) − 100 at γ = 0.99),
+  i.e. the stopped state is worth one more unit per step less than being stuck there. Success terminal and time-limit
+  truncation unchanged. Nothing else changes (Sections 12.1, 13, 13.1, pool, sizes, 32 threads).
+- STOP the three Section 13 runs now (our own processes only), keep their logs/results as "s13_nopenalty" for comparison.
+- Rerun from scratch: cont_mse_s0, cat_ar_mp03_s0, cat_ar_mp15_s0 together, then dev selection and final eval.
+  Report per round as before in notes/REPORT_s14.md. Fix problems yourself; ask only for design changes.
+
+### 14.1 DROP THE PEAK OUTPUT (Qingxin, 2026-12-15 ~12:55 Toronto) — supersedes Section 13's extra output
+Qingxin: input the force, predict the force; no separate peak. Data (press-16 pool, 31,808 contact rows): peak − end-of-step
+force median 0 N, p90 2.0 N; of 400 steps with peak > 14.7 N, 348 also have end-of-step force > 14.7 N. The stop-recall gain
+of 13.1 came from the W_obs_t input, not the peak.
+- WM: input [x, face_rel, u_now, W_obs_t] (19-D, as 13.1); output dx (6) + next wrench W (6). No peak output.
+- Imagined cell stop = the imagined READING crosses the cell limits: W_obs_next = Ŵ + b_ep + n (the same reading the
+  policy sees) with |F_ax| or |F_lat| > 14.7 N, or a torque component > 1.91 N·m (as in the cell config).
+- Everything else as Section 14 (stop terminal r_T/(1−γ) − 1/(1−γ)), pool unchanged (no re-collection needed).
+- Stop the Section 14 rerun that just started, implement, quick offline check (stop recall/precision ±2 steps on the check
+  pool, report next to the peak version's 0.79/0.78 Cont, 0.78/0.86 Cat), then rerun the 3 runs from scratch. REPORT_s14.md.
+
+### 14.2 EXTRA RUN: 4x PPO per round (Qingxin, 2026-12-15 ~13:35 Toronto)
+Evidence the policy is under-trained per round (Section 14.1 Cont rounds 0–6): PPO KL 0.003–0.006, clip fraction 2–7 %,
+policy std rising 0.226 → 0.250, imagined success at round 5 only 9 % (≈ sim 12.5 %).
+- Add ONE extra run beside the three running ones (do not touch them): cont_mse_s0 with --ppo-iters 48 (instead of 12),
+  everything else identical to Section 14.1 (same pool, seed, design, 18 rounds × 96 episodes). Name x_cont_mse_s0_ppo48.
+- Share the 32-thread budget (total stays ≤ 32). Then its own dev selection and final eval like the others.
+- Report it next to cont_mse_s0 per round (success, sim/imagined stops, imagined success, PPO KL, policy std) in
+  REPORT_s14.md.
+
+## 15. Online WM training follows the newest data + PPO 48 (Qingxin 2026-12-15 16:40)
+
+Evidence: final 14.3 locked test (n = 180): Cont ppo48 57.2 %, Cont 41.7 %, Cat mp03 21.1 %. DIAG_stop_gap.md: on the
+policy's own states the WM under-predicts |F| at real stop steps by 1.8 N (0.5 N on the scripted pool), and the
+ensemble spread barely rises there, so the "epistemic" (disagreement-prioritised) slice of the WM batch does not pick
+these states. The newest round's transitions are ~14k of up to 220k rows in the online bank, i.e. ~0.6 % of a
+uniform draw.
+
+Changes (nothing else changes):
+1. PPO iterations per round: 12 -> 48 for every run (as x_cont_mse_s0_ppo48).
+2. WM batch of size B on online rounds, per member:
+   old: 0.40 B offline (quad_balance) + 0.25 B online face_strata + 0.25 B online epistemic + rest online uniform
+   new: 0.40 B offline (quad_balance) + 0.25 B online face_strata + 0.25 B NEWEST-ROUND uniform + rest online uniform
+   where NEWEST-ROUND = the transitions collected by collect_online_real_round in the current round (the 96 episodes
+   just added, before this round's WM update). The epistemic slice is removed (measured not to target the gap).
+   Round 0 (offline only) unchanged.
+3. Logging per round (before the WM update): on the newest round's rows, contact-step and stop-step |F| residual
+   (|F_true| - |F_hat|, member mean) - so we can see whether the gap shrinks round by round.
+
+Runs (seed 0, from scratch, same pipeline as 14.3: dev selection + final eval on test / test_inj / unseen_f /
+unseen_g): cont_mse_s0, cat_ar_mp03_s0, cat_ar_mp15_s0. 32-thread cap, GPU 0, memory caps as before. Review the code
+change (multi-agent review until clean), smoke, then launch without asking. Report in notes/REPORT_s15.md next to the
+14.3 numbers (ppo48 57.2 % is the reference for Cont). If a gate fails: stop and ask, no patches.

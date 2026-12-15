@@ -204,15 +204,21 @@ Columns:
 | 17 | 0.09 | 0.82 (0.82/0.00) | 0.00 | 0.66 | 0.14 | 0.00 | 0.03/1.00 | 0.03/1.00 | 11.6 | 27.8 | 0.87 | 0.0073 | 0.257 | 1.00 |
 
 **Reading:**
-- **Cont s0:** sim success rose to 0.3–0.4 by r13–17.
-  - Sim force stops stayed at 0.2–0.45.
-  - Imagined force stops stayed at 0.04–0.10, i.e. 3–8× below the sim. **The 2× check still failed with 5
+- **Cont s0:**
+  - Sim success rose from 0.05 at r3 to 0.29–0.39 over r10–17.
+  - Sim force stops rose with it, from 0.03–0.08 over r0–9 to 0.16–0.31 over r10–17.
+  - Imagined force stops stayed at 0.01–0.07, i.e. 4–8× below the sim from r10 on. **The 2× check still failed with 5
     readings.**
-  - Online stop recall stayed near 0. The cause is measured in `notes/DIAG_stop_gap.md`: on the policy's own states the
-    WM under-predicts |F| by 1.8 N at the stop step, against 0.5 N on the scripted pool, and the members agree with each
-    other there.
-- **ppo48 (4× the PPO iterations per round):** success rose faster and higher.
-- **Cat (mp03 and mp15):** both had more sim force stops (0.4–0.8) and lower success.
+  - Online stop recall was 0–0.20 at ±2 steps.
+  - The cause is measured in `notes/DIAG_stop_gap.md`: on the policy's own states the WM under-predicts |F| by 1.8 N at
+    the stop step, against 0.5 N on the scripted pool, and the members agree with each other there.
+- **ppo48 (4× the PPO iterations per round):**
+  - Success climbed faster, 0.23 by r1 and 0.48–0.62 over r9–17.
+  - Sim force stops were 0.12–0.36 after r9, while imagined force stops were 0.02–0.07. The same gap is present.
+  - Imagined success (0.6–0.8) is well above the sim's.
+- **Cat (sim force stops):** mp03 had 0.36–0.68 from r5 on and mp15 0.42–0.86.
+- **Cat (success and imagination):** sim success stayed at 0.05–0.21. Imagined force stops were 0.02–0.32, which is
+  2–8× below the sim.
 
 ## 4. Dev selection and final evaluation
 **Dev sweep:** odd rounds 3–17 on dev + dev_inj. The score is the pooled macro success rate.
