@@ -117,3 +117,6 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   (> 10 % line of 11.2). Physics check: plug blocked on the face, encoder pose keeps advancing through the hidden
   compliance, |F| rises ~1.5 N/step under a 0.3 mm/step push and stops exactly at 14.7 N -> design consequence
   (blind policy, no rules, offline pool max ~11 N), not a bug. Extended smoke (rounds 2-7) running to see the trend.
+- 2026-12-15 ~01:55 Toronto: Qingxin's Section 12 (policy obs = [x_g, F_obs]). Section 10 extended smoke stopped (own
+  pids 2420924, 2425526). Last rounds: Cont force stop 3 % -> 19 %, success 0; Cat 17 %. Sim F_obs done by integrator;
+  two sub-agents: trainer side, policy/eval side. Next: review, smoke >= 4 rounds, launch.
