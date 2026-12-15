@@ -1,0 +1,1204 @@
+{
+  "complete": true,
+  "selection_split": "dev",
+  "primary_metric": "4_port_equal_weight_macro",
+  "source": "/mnt/storage3/qingxin/dreamin_piper/results_piper/dev_sweep.json",
+  "selected": {
+    "straight_push": {
+      "name": "straight_push",
+      "spec": "straight_push",
+      "tag": "fixed",
+      "pooled_macro": 0.0042,
+      "dev_macro": 0.0083,
+      "dev_inj_macro": 0.0,
+      "pooled_micro": 0.0056,
+      "dev_by_port": {
+        "A": 0.0,
+        "B": 0.0333,
+        "C": 0.0,
+        "D": 0.0
+      },
+      "dev_inj_by_port": {
+        "A": 0.0,
+        "B": 0.0,
+        "C": 0.0,
+        "D": 0.0
+      },
+      "all": [
+        {
+          "name": "straight_push@fixed",
+          "tag": "fixed",
+          "spec": "straight_push",
+          "pooled_macro": 0.0042,
+          "dev_macro": 0.0083,
+          "dev_inj_macro": 0.0,
+          "pooled_micro": 0.0056,
+          "dev_micro": 0.0111,
+          "dev_inj_micro": 0.0,
+          "dev_by_port": {
+            "A": 0.0,
+            "B": 0.0333,
+            "C": 0.0,
+            "D": 0.0
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.0,
+            "C": 0.0,
+            "D": 0.0
+          }
+        }
+      ]
+    },
+    "cont_mse_s0": {
+      "name": "cont_mse_s0",
+      "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s0/ckpt_r17.pt",
+      "tag": "r17",
+      "pooled_macro": 0.4125,
+      "dev_macro": 0.5,
+      "dev_inj_macro": 0.325,
+      "pooled_micro": 0.4111,
+      "dev_by_port": {
+        "A": 0.6,
+        "B": 0.4,
+        "C": 0.5,
+        "D": 0.5
+      },
+      "dev_inj_by_port": {
+        "A": 0.3,
+        "B": 0.4,
+        "C": 0.15,
+        "D": 0.45
+      },
+      "all": [
+        {
+          "name": "cont_mse_s0@r17",
+          "tag": "r17",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s0/ckpt_r17.pt",
+          "pooled_macro": 0.4125,
+          "dev_macro": 0.5,
+          "dev_inj_macro": 0.325,
+          "pooled_micro": 0.4111,
+          "dev_micro": 0.4889,
+          "dev_inj_micro": 0.3333,
+          "dev_by_port": {
+            "A": 0.6,
+            "B": 0.4,
+            "C": 0.5,
+            "D": 0.5
+          },
+          "dev_inj_by_port": {
+            "A": 0.3,
+            "B": 0.4,
+            "C": 0.15,
+            "D": 0.45
+          }
+        },
+        {
+          "name": "cont_mse_s0@r15",
+          "tag": "r15",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s0/ckpt_r15.pt",
+          "pooled_macro": 0.3792,
+          "dev_macro": 0.5083,
+          "dev_inj_macro": 0.25,
+          "pooled_micro": 0.3778,
+          "dev_micro": 0.5,
+          "dev_inj_micro": 0.2556,
+          "dev_by_port": {
+            "A": 0.65,
+            "B": 0.4333,
+            "C": 0.45,
+            "D": 0.5
+          },
+          "dev_inj_by_port": {
+            "A": 0.3,
+            "B": 0.3,
+            "C": 0.1,
+            "D": 0.3
+          }
+        },
+        {
+          "name": "cont_mse_s0@r13",
+          "tag": "r13",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s0/ckpt_r13.pt",
+          "pooled_macro": 0.3208,
+          "dev_macro": 0.4667,
+          "dev_inj_macro": 0.175,
+          "pooled_micro": 0.3222,
+          "dev_micro": 0.4556,
+          "dev_inj_micro": 0.1889,
+          "dev_by_port": {
+            "A": 0.65,
+            "B": 0.3667,
+            "C": 0.5,
+            "D": 0.35
+          },
+          "dev_inj_by_port": {
+            "A": 0.1,
+            "B": 0.3,
+            "C": 0.0,
+            "D": 0.3
+          }
+        },
+        {
+          "name": "cont_mse_s0@r11",
+          "tag": "r11",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s0/ckpt_r11.pt",
+          "pooled_macro": 0.2896,
+          "dev_macro": 0.3458,
+          "dev_inj_macro": 0.2333,
+          "pooled_micro": 0.3,
+          "dev_micro": 0.3444,
+          "dev_inj_micro": 0.2556,
+          "dev_by_port": {
+            "A": 0.5,
+            "B": 0.3333,
+            "C": 0.15,
+            "D": 0.4
+          },
+          "dev_inj_by_port": {
+            "A": 0.2,
+            "B": 0.4333,
+            "C": 0.0,
+            "D": 0.3
+          }
+        },
+        {
+          "name": "cont_mse_s0@r09",
+          "tag": "r09",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s0/ckpt_r9.pt",
+          "pooled_macro": 0.2208,
+          "dev_macro": 0.2417,
+          "dev_inj_macro": 0.2,
+          "pooled_micro": 0.2278,
+          "dev_micro": 0.2444,
+          "dev_inj_micro": 0.2111,
+          "dev_by_port": {
+            "A": 0.2,
+            "B": 0.2667,
+            "C": 0.2,
+            "D": 0.3
+          },
+          "dev_inj_by_port": {
+            "A": 0.15,
+            "B": 0.3,
+            "C": 0.05,
+            "D": 0.3
+          }
+        },
+        {
+          "name": "cont_mse_s0@r07",
+          "tag": "r07",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s0/ckpt_r7.pt",
+          "pooled_macro": 0.0875,
+          "dev_macro": 0.125,
+          "dev_inj_macro": 0.05,
+          "pooled_micro": 0.1,
+          "dev_micro": 0.1333,
+          "dev_inj_micro": 0.0667,
+          "dev_by_port": {
+            "A": 0.15,
+            "B": 0.2,
+            "C": 0.1,
+            "D": 0.05
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.2,
+            "C": 0.0,
+            "D": 0.0
+          }
+        },
+        {
+          "name": "cont_mse_s0@r05",
+          "tag": "r05",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s0/ckpt_r5.pt",
+          "pooled_macro": 0.025,
+          "dev_macro": 0.0375,
+          "dev_inj_macro": 0.0125,
+          "pooled_micro": 0.0222,
+          "dev_micro": 0.0333,
+          "dev_inj_micro": 0.0111,
+          "dev_by_port": {
+            "A": 0.05,
+            "B": 0.0,
+            "C": 0.05,
+            "D": 0.05
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.0,
+            "C": 0.05,
+            "D": 0.0
+          }
+        },
+        {
+          "name": "cont_mse_s0@r03",
+          "tag": "r03",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s0/ckpt_r3.pt",
+          "pooled_macro": 0.0104,
+          "dev_macro": 0.0,
+          "dev_inj_macro": 0.0208,
+          "pooled_micro": 0.0111,
+          "dev_micro": 0.0,
+          "dev_inj_micro": 0.0222,
+          "dev_by_port": {
+            "A": 0.0,
+            "B": 0.0,
+            "C": 0.0,
+            "D": 0.0
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.0333,
+            "C": 0.0,
+            "D": 0.05
+          }
+        }
+      ]
+    },
+    "cat_ar_s0": {
+      "name": "cat_ar_s0",
+      "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s0/ckpt_r9.pt",
+      "tag": "mp03_r09",
+      "pooled_macro": 0.2792,
+      "dev_macro": 0.3708,
+      "dev_inj_macro": 0.1875,
+      "pooled_micro": 0.2833,
+      "dev_by_port": {
+        "A": 0.4,
+        "B": 0.4333,
+        "C": 0.25,
+        "D": 0.4
+      },
+      "dev_inj_by_port": {
+        "A": 0.25,
+        "B": 0.2,
+        "C": 0.1,
+        "D": 0.2
+      },
+      "all": [
+        {
+          "name": "cat_ar_s0@mp03_r09",
+          "tag": "mp03_r09",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s0/ckpt_r9.pt",
+          "pooled_macro": 0.2792,
+          "dev_macro": 0.3708,
+          "dev_inj_macro": 0.1875,
+          "pooled_micro": 0.2833,
+          "dev_micro": 0.3778,
+          "dev_inj_micro": 0.1889,
+          "dev_by_port": {
+            "A": 0.4,
+            "B": 0.4333,
+            "C": 0.25,
+            "D": 0.4
+          },
+          "dev_inj_by_port": {
+            "A": 0.25,
+            "B": 0.2,
+            "C": 0.1,
+            "D": 0.2
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp03_r15",
+          "tag": "mp03_r15",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s0/ckpt_r15.pt",
+          "pooled_macro": 0.1729,
+          "dev_macro": 0.2458,
+          "dev_inj_macro": 0.1,
+          "pooled_micro": 0.1778,
+          "dev_micro": 0.2444,
+          "dev_inj_micro": 0.1111,
+          "dev_by_port": {
+            "A": 0.15,
+            "B": 0.2333,
+            "C": 0.05,
+            "D": 0.55
+          },
+          "dev_inj_by_port": {
+            "A": 0.1,
+            "B": 0.2,
+            "C": 0.0,
+            "D": 0.1
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp03_r17",
+          "tag": "mp03_r17",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s0/ckpt_r17.pt",
+          "pooled_macro": 0.1396,
+          "dev_macro": 0.2042,
+          "dev_inj_macro": 0.075,
+          "pooled_micro": 0.1389,
+          "dev_micro": 0.2,
+          "dev_inj_micro": 0.0778,
+          "dev_by_port": {
+            "A": 0.2,
+            "B": 0.1667,
+            "C": 0.1,
+            "D": 0.35
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.1,
+            "C": 0.0,
+            "D": 0.2
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp03_r11",
+          "tag": "mp03_r11",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s0/ckpt_r11.pt",
+          "pooled_macro": 0.125,
+          "dev_macro": 0.2,
+          "dev_inj_macro": 0.05,
+          "pooled_micro": 0.1278,
+          "dev_micro": 0.2,
+          "dev_inj_micro": 0.0556,
+          "dev_by_port": {
+            "A": 0.2,
+            "B": 0.2,
+            "C": 0.15,
+            "D": 0.25
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.1,
+            "C": 0.05,
+            "D": 0.05
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp15_r11",
+          "tag": "mp15_r11",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp15_s0/ckpt_r11.pt",
+          "pooled_macro": 0.1146,
+          "dev_macro": 0.1458,
+          "dev_inj_macro": 0.0833,
+          "pooled_micro": 0.1111,
+          "dev_micro": 0.1444,
+          "dev_inj_micro": 0.0778,
+          "dev_by_port": {
+            "A": 0.2,
+            "B": 0.1333,
+            "C": 0.1,
+            "D": 0.15
+          },
+          "dev_inj_by_port": {
+            "A": 0.15,
+            "B": 0.0333,
+            "C": 0.0,
+            "D": 0.15
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp03_r13",
+          "tag": "mp03_r13",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s0/ckpt_r13.pt",
+          "pooled_macro": 0.1146,
+          "dev_macro": 0.1667,
+          "dev_inj_macro": 0.0625,
+          "pooled_micro": 0.1111,
+          "dev_micro": 0.1667,
+          "dev_inj_micro": 0.0556,
+          "dev_by_port": {
+            "A": 0.25,
+            "B": 0.1667,
+            "C": 0.05,
+            "D": 0.2
+          },
+          "dev_inj_by_port": {
+            "A": 0.1,
+            "B": 0.0,
+            "C": 0.0,
+            "D": 0.15
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp15_r15",
+          "tag": "mp15_r15",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp15_s0/ckpt_r15.pt",
+          "pooled_macro": 0.1,
+          "dev_macro": 0.1208,
+          "dev_inj_macro": 0.0792,
+          "pooled_micro": 0.1,
+          "dev_micro": 0.1222,
+          "dev_inj_micro": 0.0778,
+          "dev_by_port": {
+            "A": 0.1,
+            "B": 0.1333,
+            "C": 0.1,
+            "D": 0.15
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.0667,
+            "C": 0.05,
+            "D": 0.2
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp15_r13",
+          "tag": "mp15_r13",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp15_s0/ckpt_r13.pt",
+          "pooled_macro": 0.1,
+          "dev_macro": 0.1333,
+          "dev_inj_macro": 0.0667,
+          "pooled_micro": 0.1,
+          "dev_micro": 0.1333,
+          "dev_inj_micro": 0.0667,
+          "dev_by_port": {
+            "A": 0.2,
+            "B": 0.1333,
+            "C": 0.1,
+            "D": 0.1
+          },
+          "dev_inj_by_port": {
+            "A": 0.05,
+            "B": 0.0667,
+            "C": 0.1,
+            "D": 0.05
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp15_r09",
+          "tag": "mp15_r09",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp15_s0/ckpt_r9.pt",
+          "pooled_macro": 0.0979,
+          "dev_macro": 0.1667,
+          "dev_inj_macro": 0.0292,
+          "pooled_micro": 0.0944,
+          "dev_micro": 0.1556,
+          "dev_inj_micro": 0.0333,
+          "dev_by_port": {
+            "A": 0.2,
+            "B": 0.0667,
+            "C": 0.2,
+            "D": 0.2
+          },
+          "dev_inj_by_port": {
+            "A": 0.05,
+            "B": 0.0667,
+            "C": 0.0,
+            "D": 0.0
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp03_r07",
+          "tag": "mp03_r07",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s0/ckpt_r7.pt",
+          "pooled_macro": 0.0646,
+          "dev_macro": 0.0792,
+          "dev_inj_macro": 0.05,
+          "pooled_micro": 0.0667,
+          "dev_micro": 0.0778,
+          "dev_inj_micro": 0.0556,
+          "dev_by_port": {
+            "A": 0.1,
+            "B": 0.0667,
+            "C": 0.1,
+            "D": 0.05
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.1,
+            "C": 0.05,
+            "D": 0.05
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp15_r17",
+          "tag": "mp15_r17",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp15_s0/ckpt_r17.pt",
+          "pooled_macro": 0.0396,
+          "dev_macro": 0.0667,
+          "dev_inj_macro": 0.0125,
+          "pooled_micro": 0.0389,
+          "dev_micro": 0.0667,
+          "dev_inj_micro": 0.0111,
+          "dev_by_port": {
+            "A": 0.1,
+            "B": 0.0667,
+            "C": 0.0,
+            "D": 0.1
+          },
+          "dev_inj_by_port": {
+            "A": 0.05,
+            "B": 0.0,
+            "C": 0.0,
+            "D": 0.0
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp15_r07",
+          "tag": "mp15_r07",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp15_s0/ckpt_r7.pt",
+          "pooled_macro": 0.0271,
+          "dev_macro": 0.0542,
+          "dev_inj_macro": 0.0,
+          "pooled_micro": 0.0278,
+          "dev_micro": 0.0556,
+          "dev_inj_micro": 0.0,
+          "dev_by_port": {
+            "A": 0.05,
+            "B": 0.0667,
+            "C": 0.0,
+            "D": 0.1
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.0,
+            "C": 0.0,
+            "D": 0.0
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp15_r03",
+          "tag": "mp15_r03",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp15_s0/ckpt_r3.pt",
+          "pooled_macro": 0.0167,
+          "dev_macro": 0.0333,
+          "dev_inj_macro": 0.0,
+          "pooled_micro": 0.0167,
+          "dev_micro": 0.0333,
+          "dev_inj_micro": 0.0,
+          "dev_by_port": {
+            "A": 0.0,
+            "B": 0.0333,
+            "C": 0.05,
+            "D": 0.05
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.0,
+            "C": 0.0,
+            "D": 0.0
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp03_r05",
+          "tag": "mp03_r05",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s0/ckpt_r5.pt",
+          "pooled_macro": 0.0104,
+          "dev_macro": 0.0208,
+          "dev_inj_macro": 0.0,
+          "pooled_micro": 0.0111,
+          "dev_micro": 0.0222,
+          "dev_inj_micro": 0.0,
+          "dev_by_port": {
+            "A": 0.0,
+            "B": 0.0333,
+            "C": 0.0,
+            "D": 0.05
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.0,
+            "C": 0.0,
+            "D": 0.0
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp03_r03",
+          "tag": "mp03_r03",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s0/ckpt_r3.pt",
+          "pooled_macro": 0.0104,
+          "dev_macro": 0.0208,
+          "dev_inj_macro": 0.0,
+          "pooled_micro": 0.0111,
+          "dev_micro": 0.0222,
+          "dev_inj_micro": 0.0,
+          "dev_by_port": {
+            "A": 0.0,
+            "B": 0.0333,
+            "C": 0.0,
+            "D": 0.05
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.0,
+            "C": 0.0,
+            "D": 0.0
+          }
+        },
+        {
+          "name": "cat_ar_s0@mp15_r05",
+          "tag": "mp15_r05",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp15_s0/ckpt_r5.pt",
+          "pooled_macro": 0.0063,
+          "dev_macro": 0.0125,
+          "dev_inj_macro": 0.0,
+          "pooled_micro": 0.0056,
+          "dev_micro": 0.0111,
+          "dev_inj_micro": 0.0,
+          "dev_by_port": {
+            "A": 0.0,
+            "B": 0.0,
+            "C": 0.0,
+            "D": 0.05
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.0,
+            "C": 0.0,
+            "D": 0.0
+          }
+        }
+      ]
+    },
+    "cat_ar_s1": {
+      "name": "cat_ar_s1",
+      "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s1/ckpt_r15.pt",
+      "tag": "r15",
+      "pooled_macro": 0.1458,
+      "dev_macro": 0.1833,
+      "dev_inj_macro": 0.1083,
+      "pooled_micro": 0.1556,
+      "dev_by_port": {
+        "A": 0.05,
+        "B": 0.2333,
+        "C": 0.2,
+        "D": 0.25
+      },
+      "dev_inj_by_port": {
+        "A": 0.0,
+        "B": 0.2333,
+        "C": 0.05,
+        "D": 0.15
+      },
+      "all": [
+        {
+          "name": "cat_ar_s1@r15",
+          "tag": "r15",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s1/ckpt_r15.pt",
+          "pooled_macro": 0.1458,
+          "dev_macro": 0.1833,
+          "dev_inj_macro": 0.1083,
+          "pooled_micro": 0.1556,
+          "dev_micro": 0.1889,
+          "dev_inj_micro": 0.1222,
+          "dev_by_port": {
+            "A": 0.05,
+            "B": 0.2333,
+            "C": 0.2,
+            "D": 0.25
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.2333,
+            "C": 0.05,
+            "D": 0.15
+          }
+        },
+        {
+          "name": "cat_ar_s1@r17",
+          "tag": "r17",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s1/ckpt_r17.pt",
+          "pooled_macro": 0.1208,
+          "dev_macro": 0.1833,
+          "dev_inj_macro": 0.0583,
+          "pooled_micro": 0.1222,
+          "dev_micro": 0.1778,
+          "dev_inj_micro": 0.0667,
+          "dev_by_port": {
+            "A": 0.1,
+            "B": 0.1333,
+            "C": 0.3,
+            "D": 0.2
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.1333,
+            "C": 0.0,
+            "D": 0.1
+          }
+        },
+        {
+          "name": "cat_ar_s1@r13",
+          "tag": "r13",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s1/ckpt_r13.pt",
+          "pooled_macro": 0.0563,
+          "dev_macro": 0.0833,
+          "dev_inj_macro": 0.0292,
+          "pooled_micro": 0.0611,
+          "dev_micro": 0.0889,
+          "dev_inj_micro": 0.0333,
+          "dev_by_port": {
+            "A": 0.0,
+            "B": 0.1333,
+            "C": 0.1,
+            "D": 0.1
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.0667,
+            "C": 0.0,
+            "D": 0.05
+          }
+        },
+        {
+          "name": "cat_ar_s1@r07",
+          "tag": "r07",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s1/ckpt_r7.pt",
+          "pooled_macro": 0.0354,
+          "dev_macro": 0.0583,
+          "dev_inj_macro": 0.0125,
+          "pooled_micro": 0.0333,
+          "dev_micro": 0.0556,
+          "dev_inj_micro": 0.0111,
+          "dev_by_port": {
+            "A": 0.0,
+            "B": 0.0333,
+            "C": 0.1,
+            "D": 0.1
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.0,
+            "C": 0.0,
+            "D": 0.05
+          }
+        },
+        {
+          "name": "cat_ar_s1@r11",
+          "tag": "r11",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s1/ckpt_r11.pt",
+          "pooled_macro": 0.025,
+          "dev_macro": 0.0417,
+          "dev_inj_macro": 0.0083,
+          "pooled_micro": 0.0278,
+          "dev_micro": 0.0444,
+          "dev_inj_micro": 0.0111,
+          "dev_by_port": {
+            "A": 0.05,
+            "B": 0.0667,
+            "C": 0.05,
+            "D": 0.0
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.0333,
+            "C": 0.0,
+            "D": 0.0
+          }
+        }
+      ]
+    },
+    "cont_mse_s1": {
+      "name": "cont_mse_s1",
+      "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s1/ckpt_r17.pt",
+      "tag": "r17",
+      "pooled_macro": 0.4437,
+      "dev_macro": 0.5833,
+      "dev_inj_macro": 0.3042,
+      "pooled_micro": 0.4556,
+      "dev_by_port": {
+        "A": 0.5,
+        "B": 0.7333,
+        "C": 0.4,
+        "D": 0.7
+      },
+      "dev_inj_by_port": {
+        "A": 0.3,
+        "B": 0.3667,
+        "C": 0.1,
+        "D": 0.45
+      },
+      "all": [
+        {
+          "name": "cont_mse_s1@r17",
+          "tag": "r17",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s1/ckpt_r17.pt",
+          "pooled_macro": 0.4437,
+          "dev_macro": 0.5833,
+          "dev_inj_macro": 0.3042,
+          "pooled_micro": 0.4556,
+          "dev_micro": 0.6,
+          "dev_inj_micro": 0.3111,
+          "dev_by_port": {
+            "A": 0.5,
+            "B": 0.7333,
+            "C": 0.4,
+            "D": 0.7
+          },
+          "dev_inj_by_port": {
+            "A": 0.3,
+            "B": 0.3667,
+            "C": 0.1,
+            "D": 0.45
+          }
+        },
+        {
+          "name": "cont_mse_s1@r15",
+          "tag": "r15",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s1/ckpt_r15.pt",
+          "pooled_macro": 0.4083,
+          "dev_macro": 0.5208,
+          "dev_inj_macro": 0.2958,
+          "pooled_micro": 0.4222,
+          "dev_micro": 0.5333,
+          "dev_inj_micro": 0.3111,
+          "dev_by_port": {
+            "A": 0.6,
+            "B": 0.6333,
+            "C": 0.35,
+            "D": 0.5
+          },
+          "dev_inj_by_port": {
+            "A": 0.35,
+            "B": 0.4333,
+            "C": 0.0,
+            "D": 0.4
+          }
+        },
+        {
+          "name": "cont_mse_s1@r13",
+          "tag": "r13",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s1/ckpt_r13.pt",
+          "pooled_macro": 0.3937,
+          "dev_macro": 0.4833,
+          "dev_inj_macro": 0.3042,
+          "pooled_micro": 0.4056,
+          "dev_micro": 0.4889,
+          "dev_inj_micro": 0.3222,
+          "dev_by_port": {
+            "A": 0.6,
+            "B": 0.5333,
+            "C": 0.4,
+            "D": 0.4
+          },
+          "dev_inj_by_port": {
+            "A": 0.35,
+            "B": 0.4667,
+            "C": 0.15,
+            "D": 0.25
+          }
+        },
+        {
+          "name": "cont_mse_s1@r11",
+          "tag": "r11",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s1/ckpt_r11.pt",
+          "pooled_macro": 0.3458,
+          "dev_macro": 0.4333,
+          "dev_inj_macro": 0.2583,
+          "pooled_micro": 0.3667,
+          "dev_micro": 0.4556,
+          "dev_inj_micro": 0.2778,
+          "dev_by_port": {
+            "A": 0.4,
+            "B": 0.6333,
+            "C": 0.2,
+            "D": 0.5
+          },
+          "dev_inj_by_port": {
+            "A": 0.2,
+            "B": 0.4333,
+            "C": 0.1,
+            "D": 0.3
+          }
+        },
+        {
+          "name": "cont_mse_s1@r07",
+          "tag": "r07",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s1/ckpt_r7.pt",
+          "pooled_macro": 0.2042,
+          "dev_macro": 0.2542,
+          "dev_inj_macro": 0.1542,
+          "pooled_micro": 0.2167,
+          "dev_micro": 0.2667,
+          "dev_inj_micro": 0.1667,
+          "dev_by_port": {
+            "A": 0.2,
+            "B": 0.3667,
+            "C": 0.2,
+            "D": 0.25
+          },
+          "dev_inj_by_port": {
+            "A": 0.15,
+            "B": 0.2667,
+            "C": 0.05,
+            "D": 0.15
+          }
+        }
+      ]
+    },
+    "cat_ar_s2": {
+      "name": "cat_ar_s2",
+      "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s2/ckpt_r11.pt",
+      "tag": "r11",
+      "pooled_macro": 0.1417,
+      "dev_macro": 0.2083,
+      "dev_inj_macro": 0.075,
+      "pooled_micro": 0.1444,
+      "dev_by_port": {
+        "A": 0.25,
+        "B": 0.2333,
+        "C": 0.15,
+        "D": 0.2
+      },
+      "dev_inj_by_port": {
+        "A": 0.1,
+        "B": 0.1,
+        "C": 0.0,
+        "D": 0.1
+      },
+      "all": [
+        {
+          "name": "cat_ar_s2@r11",
+          "tag": "r11",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s2/ckpt_r11.pt",
+          "pooled_macro": 0.1417,
+          "dev_macro": 0.2083,
+          "dev_inj_macro": 0.075,
+          "pooled_micro": 0.1444,
+          "dev_micro": 0.2111,
+          "dev_inj_micro": 0.0778,
+          "dev_by_port": {
+            "A": 0.25,
+            "B": 0.2333,
+            "C": 0.15,
+            "D": 0.2
+          },
+          "dev_inj_by_port": {
+            "A": 0.1,
+            "B": 0.1,
+            "C": 0.0,
+            "D": 0.1
+          }
+        },
+        {
+          "name": "cat_ar_s2@r17",
+          "tag": "r17",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s2/ckpt_r17.pt",
+          "pooled_macro": 0.0854,
+          "dev_macro": 0.1292,
+          "dev_inj_macro": 0.0417,
+          "pooled_micro": 0.0889,
+          "dev_micro": 0.1333,
+          "dev_inj_micro": 0.0444,
+          "dev_by_port": {
+            "A": 0.15,
+            "B": 0.1667,
+            "C": 0.1,
+            "D": 0.1
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.0667,
+            "C": 0.05,
+            "D": 0.05
+          }
+        },
+        {
+          "name": "cat_ar_s2@r13",
+          "tag": "r13",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s2/ckpt_r13.pt",
+          "pooled_macro": 0.0854,
+          "dev_macro": 0.1333,
+          "dev_inj_macro": 0.0375,
+          "pooled_micro": 0.0944,
+          "dev_micro": 0.1444,
+          "dev_inj_micro": 0.0444,
+          "dev_by_port": {
+            "A": 0.1,
+            "B": 0.2333,
+            "C": 0.15,
+            "D": 0.05
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.1,
+            "C": 0.05,
+            "D": 0.0
+          }
+        },
+        {
+          "name": "cat_ar_s2@r15",
+          "tag": "r15",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s2/ckpt_r15.pt",
+          "pooled_macro": 0.0563,
+          "dev_macro": 0.0792,
+          "dev_inj_macro": 0.0333,
+          "pooled_micro": 0.0611,
+          "dev_micro": 0.0778,
+          "dev_inj_micro": 0.0444,
+          "dev_by_port": {
+            "A": 0.1,
+            "B": 0.0667,
+            "C": 0.1,
+            "D": 0.05
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.1333,
+            "C": 0.0,
+            "D": 0.0
+          }
+        },
+        {
+          "name": "cat_ar_s2@r07",
+          "tag": "r07",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cat_ar_mp03_s2/ckpt_r7.pt",
+          "pooled_macro": 0.05,
+          "dev_macro": 0.0875,
+          "dev_inj_macro": 0.0125,
+          "pooled_micro": 0.05,
+          "dev_micro": 0.0889,
+          "dev_inj_micro": 0.0111,
+          "dev_by_port": {
+            "A": 0.0,
+            "B": 0.1,
+            "C": 0.2,
+            "D": 0.05
+          },
+          "dev_inj_by_port": {
+            "A": 0.0,
+            "B": 0.0,
+            "C": 0.05,
+            "D": 0.0
+          }
+        }
+      ]
+    },
+    "cont_mse_s2": {
+      "name": "cont_mse_s2",
+      "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s2/ckpt_r15.pt",
+      "tag": "r15",
+      "pooled_macro": 0.3042,
+      "dev_macro": 0.3708,
+      "dev_inj_macro": 0.2375,
+      "pooled_micro": 0.3111,
+      "dev_by_port": {
+        "A": 0.55,
+        "B": 0.4333,
+        "C": 0.2,
+        "D": 0.3
+      },
+      "dev_inj_by_port": {
+        "A": 0.2,
+        "B": 0.3,
+        "C": 0.15,
+        "D": 0.3
+      },
+      "all": [
+        {
+          "name": "cont_mse_s2@r15",
+          "tag": "r15",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s2/ckpt_r15.pt",
+          "pooled_macro": 0.3042,
+          "dev_macro": 0.3708,
+          "dev_inj_macro": 0.2375,
+          "pooled_micro": 0.3111,
+          "dev_micro": 0.3778,
+          "dev_inj_micro": 0.2444,
+          "dev_by_port": {
+            "A": 0.55,
+            "B": 0.4333,
+            "C": 0.2,
+            "D": 0.3
+          },
+          "dev_inj_by_port": {
+            "A": 0.2,
+            "B": 0.3,
+            "C": 0.15,
+            "D": 0.3
+          }
+        },
+        {
+          "name": "cont_mse_s2@r11",
+          "tag": "r11",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s2/ckpt_r11.pt",
+          "pooled_macro": 0.2542,
+          "dev_macro": 0.2917,
+          "dev_inj_macro": 0.2167,
+          "pooled_micro": 0.2611,
+          "dev_micro": 0.3,
+          "dev_inj_micro": 0.2222,
+          "dev_by_port": {
+            "A": 0.3,
+            "B": 0.3667,
+            "C": 0.15,
+            "D": 0.35
+          },
+          "dev_inj_by_port": {
+            "A": 0.2,
+            "B": 0.2667,
+            "C": 0.05,
+            "D": 0.35
+          }
+        },
+        {
+          "name": "cont_mse_s2@r13",
+          "tag": "r13",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s2/ckpt_r13.pt",
+          "pooled_macro": 0.2542,
+          "dev_macro": 0.3,
+          "dev_inj_macro": 0.2083,
+          "pooled_micro": 0.2556,
+          "dev_micro": 0.3,
+          "dev_inj_micro": 0.2111,
+          "dev_by_port": {
+            "A": 0.45,
+            "B": 0.3,
+            "C": 0.2,
+            "D": 0.25
+          },
+          "dev_inj_by_port": {
+            "A": 0.25,
+            "B": 0.2333,
+            "C": 0.1,
+            "D": 0.25
+          }
+        },
+        {
+          "name": "cont_mse_s2@r17",
+          "tag": "r17",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s2/ckpt_r17.pt",
+          "pooled_macro": 0.2292,
+          "dev_macro": 0.3083,
+          "dev_inj_macro": 0.15,
+          "pooled_micro": 0.2278,
+          "dev_micro": 0.3,
+          "dev_inj_micro": 0.1556,
+          "dev_by_port": {
+            "A": 0.4,
+            "B": 0.2333,
+            "C": 0.25,
+            "D": 0.35
+          },
+          "dev_inj_by_port": {
+            "A": 0.2,
+            "B": 0.2,
+            "C": 0.05,
+            "D": 0.15
+          }
+        },
+        {
+          "name": "cont_mse_s2@r07",
+          "tag": "r07",
+          "spec": "/mnt/storage3/qingxin/dreamin_piper/runs_piper/cont_mse_s2/ckpt_r7.pt",
+          "pooled_macro": 0.15,
+          "dev_macro": 0.1875,
+          "dev_inj_macro": 0.1125,
+          "pooled_micro": 0.1556,
+          "dev_micro": 0.1889,
+          "dev_inj_micro": 0.1222,
+          "dev_by_port": {
+            "A": 0.2,
+            "B": 0.2,
+            "C": 0.2,
+            "D": 0.15
+          },
+          "dev_inj_by_port": {
+            "A": 0.05,
+            "B": 0.2,
+            "C": 0.05,
+            "D": 0.15
+          }
+        }
+      ]
+    }
+  }
+}

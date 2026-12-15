@@ -134,3 +134,8 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
 - 2026-12-15 03:45: wave 1 at rounds 8-11. From round 5 all runs: sim force stops 40-75 %, imagination over-optimistic
   (img strict 0.7-0.85, ghost 0.96, one-step stop recall < 0.1); sim success rising (Cont 0.22-0.36). Kept running
   (DECISIONS 28). Extra data-mix run planned after wave 1 (DECISIONS 29; collector flag --press-f-max added).
+- 2026-12-15 06:40 Toronto: MAIN PIPELINE DONE (PIPE_EXIT 0): training 02:43-05:29, dev sweep 05:29-06:16, final eval
+  06:16-06:39. Locked test success: Cont s0/s1/s2 0.478/0.567/0.383, Cat mp03 s0/s1/s2 0.339/0.178/0.194, straight push 0.
+  Failures are almost all axial 14.7 N force stops (test 41-78 %); no lateral or torque stops. One test_inj scene failed at
+  setup (IK at seated pose) and counts as a failure for all. Report: notes/MORNING_REPORT.md. Extra press-16 run resumed
+  06:39 at round 5 with 12 workers (tmux qingxin-extra2); its dev sweep + final eval follow automatically (ETA ~07:30).
