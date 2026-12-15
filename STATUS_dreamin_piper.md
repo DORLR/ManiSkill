@@ -92,3 +92,8 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   policy obs x_g only + RewardCfg cleanup + eval, collector + force_agreement + 9.5 force check + rule tests + pipeline,
   trainer (imagination with WM force, absorbing terminal reward r_T/(1-gamma)). Then review loop, CHANGES update, smoke.
   Full launch stays suspended until the 9.5 gates pass.
+- 2026-12-15 ~07:30 Section 9 + 9.7 integrated (commit 2cb3202; 30 tests pass; -6,238 / +2,058 lines). Deleted also:
+  MLP and model-free lanes, unused v2 modules (dreamerv3, gen_policy, norender, wm_glue, v2 eval/collector/smoke/stage
+  scripts; originals remain in third_party/ and git). Fresh new-rule pool 32 grasps x 8 trajs (seed 990101, 30,720 rows):
+  0 force stops, 38 successes, 2.3 R2 fires/traj. 1-round integration run (tiny WM) OK end to end. Review round S9 running
+  (spec+deletion, parity+leaks, v2 fidelity+WM force head).
