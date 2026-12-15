@@ -87,3 +87,8 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
     Diagnosis: misses come from the arm lag (F_hat follows the command instantly, real force lingers 1-2 steps after
     a retreat); the alignment tolerance does not change recall.
   * Qingxin: HOLD, then HANDOFF Section 9 (two rules, absorbing terminal reward, WM force output; delete F_hat etc.).
+- 2026-12-15 ~06:35 Sections 9 + 9.7 (Qingxin): implementing. Done by integrator: two-rule contact_rules.py, PiperEpisode
+  (success = strict at end of step, no hold). Four sub-agents on disjoint files: WM force output (cat/cont_wm),
+  policy obs x_g only + RewardCfg cleanup + eval, collector + force_agreement + 9.5 force check + rule tests + pipeline,
+  trainer (imagination with WM force, absorbing terminal reward r_T/(1-gamma)). Then review loop, CHANGES update, smoke.
+  Full launch stays suspended until the 9.5 gates pass.
