@@ -112,3 +112,8 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   -0.02*|F|; WM force target |F|; only the cell's 14.7 N stop). Both pending questions void. Core done by integrator
   (action_limits.py replaces contact_rules.py; PiperEpisode without rules; sim |F|). Two sub-agents: (a) collector /
   eval / force_metrics / tests, (b) trainer / WM / core. Next: integrate, multi-agent review, smoke (10.5), launch.
+- 2026-12-15 ~02:10 Toronto (OVERNIGHT MODE, Section 11): Section 10 implemented, 3 reviews CLEAN, CHANGE REPORT READY.
+  2-round smoke: no crash/NaN, all episodes terminate; sim online force-stop Cont 95 % -> 25 %, Cat 100 % -> 83 %
+  (> 10 % line of 11.2). Physics check: plug blocked on the face, encoder pose keeps advancing through the hidden
+  compliance, |F| rises ~1.5 N/step under a 0.3 mm/step push and stops exactly at 14.7 N -> design consequence
+  (blind policy, no rules, offline pool max ~11 N), not a bug. Extended smoke (rounds 2-7) running to see the trend.
