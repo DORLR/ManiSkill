@@ -45,7 +45,9 @@ from blindins.core import (
     V_PHYS,
     apply_cmd_limits,
     assert_test_split_integrity,
+    imagined_f_obs,
     reward,
+    sample_f_obs_sigma,
     strict_pose,
 )
 
@@ -1235,7 +1237,8 @@ def run_gate0_diagnostics(
     2. Realistic standoff radial sweep (r in {0.0..5.0}mm), v2 far/fast standoff sweep (gap=15mm, +1.2mm/step,
        exercising the free-space gate -> neural WM handoff), 5-deg tilted slam (r=2.0mm), and 30-step lateral scrub.
     2b. Held-out `train`-internal VAL faceplate drop-in recall vs solid-steel stop rate (`val_dropin_canary`).
-    3. Closed-loop policy ghosting, clean-strict, & tilt telemetry strictly on `train`-only start states.
+    3. Closed-loop policy ghosting, clean-strict, & tilt telemetry strictly on `train`-only start states. Policies get
+       [x_g, F_obs] (HANDOFF 12, imagination noise model on the WM |F|); v2 reward only, no force cost or stop.
     """
     assert_test_split_integrity(z, is_test, split_gids=split_gids)
     if not (
@@ -1535,12 +1538,16 @@ def _run_gate0_impl(
             crossed = torch.zeros(B, dtype=torch.bool, device=dev)
             clat = torch.full((B,), float("nan"), device=dev)
             max_tilt = torch.rad2deg(torch.linalg.norm(hx[:, -1, 3:], dim=-1) / float(ROT_LEVER_MM))
+            # HANDOFF 12: force reading with the imagination noise model (sigma_ep per episode, F_obs_0 = |n|)
+            f_sigma = sample_f_obs_sigma(B, dev)
+            f_obs = imagined_f_obs(torch.zeros((B,), device=dev), f_sigma)
             for _ in range(roll_horizon):
                 x_cur = hx[:, -1]
-                a, _ = pi.act(x_cur + eps, noise=False)  # policy observation x_g = x + eps (HANDOFF 9.7)
+                a, _ = pi.act(torch.cat([x_cur + eps, f_obs[:, None]], dim=-1), noise=False)  # [x_g, F_obs]
                 a = limit_action_t(a)                    # 0.9 mm translation limit as imagination / sim (Section 10)
                 cmd = apply_cmd_limits(cmd, a, x_cur, eps, box)
-                xn, rp = ens.step(hx[:, -4:], hxc_full[:, -3:], cmd, cd, pn, min_p=min_p)
+                xn, rp, f_hat = ens.step(hx[:, -4:], hxc_full[:, -3:], cmd, cd, pn, min_p=min_p, return_force=True)
+                f_obs = imagined_f_obs(f_hat, f_sigma)  # sensor input only: no force cost / stop in this diagnostic
                 ret = ret + reward(xn, rp, pn, rew_cfg)
                 fr = xn[:, 0] + pn
                 lat = torch.linalg.norm(xn[:, 1:3], dim=-1)

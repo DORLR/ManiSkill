@@ -9,7 +9,8 @@ Differences to v2 (Handoff 1.2: no look/hover phase, no camera):
   * Rollout: deterministic policy (noise=False) through `PiperEpisode.step` (0.9 mm limit -> BOX/u_cap -> IK
     -> 5 ticks) for at most --steps (240); early termination on success (strict true pose at the end of a step)
     or force stop (any tick |F_ax| or |F_lat| > 14.7 N; both on one step = failure). Observation per step (HANDOFF
-    9.7): x_g = x + eps (6 numbers), the same as the training worker; the GRU carries the history.
+    12): [x_g, F_obs] = [x + eps (6), ep.f_obs (|noisy Bota vector| at the end of the previous step; reset reading at
+    t = 0)], the same as the training worker; the GRU carries the history. F_obs is a sensor input only.
   * `*_inj` suites (integrator's interpretation of v2 semantics on top of the error): as v2, INDEPENDENT scenes with
     the base suite's grasp groups (ep_seed / cam_seed from rng [seed, SUITE_CODE[suite], i, 1 / 2], hole offset
     redrawn from that ep_seed, spec / eps seeds [seed, SUITE_CODE[suite], i, 5 / 6]) plus a deterministic
@@ -58,7 +59,7 @@ for _p in (str(REPO_ROOT), str(CODE_ROOT)):
         sys.path.insert(0, _p)
 
 from blindins.action_limits import F_STOP_N  # noqa: E402
-from blindins.core import ACT_SCALE, BOX, OBS_DIM, ROT_LEVER_MM, U_CAP, V2_STEPS  # noqa: E402
+from blindins.core import ACT_SCALE, BOX, ROT_LEVER_MM, U_CAP, V2_STEPS  # noqa: E402
 from blindins.force_metrics import mean_contact_force, merge_mean_contact_force, sliding_mm  # noqa: E402
 
 PROTOCOL = "dreamin_piper_v1"
@@ -90,13 +91,14 @@ def _atomic_write_json(obj: dict, path: Path) -> None:
 # Controllers
 # ---------------------------------------------------------------------------------------------------------------
 def load_controller(spec: str, root: Path) -> tuple[str, object]:
-    """`name=straight_push` or `name=<ckpt.pt>` (train_cam_dyna `ckpt_r{r}.pt`: GRU actor state incl. act_scale)."""
+    """`name=straight_push` or `name=<ckpt.pt>` (train_cam_dyna `ckpt_r{r}.pt`: GRU actor state incl. act_scale and
+    f_scale)."""
     name, target = (s.strip() for s in spec.split("=", 1))
     if target == "straight_push":
         from blindins.closed_loop_spiral import StraightPushController
         ctrl = StraightPushController()
     else:
-        from blindins.gru_policy import BlindGRUPolicy
+        from blindins.gru_policy import POLICY_OBS_DIM, BlindGRUPolicy
         p = Path(target) if Path(target).is_absolute() else root / target
         ck = torch.load(p.resolve(), map_location="cpu", weights_only=True)
         if ck.get("protocol") != PROTOCOL:
@@ -107,10 +109,13 @@ def load_controller(spec: str, root: Path) -> tuple[str, object]:
         w_in = sd.get("in_proj.0.weight")
         if w_in is None or "gru.weight_hh" not in sd:
             raise ValueError(f"CKPT GUARD: {name} ({p}) is not a BlindGRUPolicy state_dict")
-        if int(w_in.shape[1]) != OBS_DIM:
-            raise ValueError(f"CKPT GUARD: {name} ({p}) policy input dim {int(w_in.shape[1])} != {OBS_DIM} (x_g, "
-                             "HANDOFF 9.7): checkpoint from the old observation design")
-        ctrl = BlindGRUPolicy(hidden_dim=int(sd["gru.weight_hh"].shape[1]))
+        if int(w_in.shape[1]) != POLICY_OBS_DIM:
+            raise ValueError(f"CKPT GUARD: {name} ({p}) policy input dim {int(w_in.shape[1])} != {POLICY_OBS_DIM} "
+                             "([x_g, F_obs], HANDOFF 12): checkpoint from an old observation design")
+        f_scale = sd.get("f_scale")
+        if f_scale is None or f_scale.numel() != 1 or not (math.isfinite(float(f_scale)) and float(f_scale) > 0.0):
+            raise ValueError(f"CKPT GUARD: {name} ({p}) missing or invalid policy f_scale ({f_scale!r}, HANDOFF 12)")
+        ctrl = BlindGRUPolicy(obs_dim=POLICY_OBS_DIM, hidden_dim=int(sd["gru.weight_hh"].shape[1]))
         ctrl.load_state_dict(sd, strict=True)
         ctrl.eval()
     a_s = ctrl.act_scale
@@ -207,7 +212,7 @@ def run_episode(env, spec, ctrl, steps: int, ep_rng_seed: int) -> dict:
     poses, f_mag = [ep.x.copy()], [0.0]          # pose x_0 in free air (start box)
     rec = None
     for _t in range(int(steps)):
-        obs_t = torch.from_numpy((ep.x + eps).astype(np.float32)[None, :])
+        obs_t = torch.from_numpy(np.r_[ep.x + eps, ep.f_obs].astype(np.float32)[None, :])
         with torch.no_grad():
             a_t, _ = ctrl.act(obs_t, noise=False)
         a = a_t.detach().cpu().numpy()[0].astype(np.float64)
@@ -447,7 +452,7 @@ def main() -> None:
         "protocol": PROTOCOL, "complete": False,
         "seed": int(args.seed), "steps": int(args.steps), "u_cap_mm": float(args.u_cap), "limit": int(args.limit),
         "inject_radius_mm": float(args.inject_radius_mm), "inject_semantics": "independent_scenes_v2_plus_lateral_injection_on_eps",
-        "hole_from": args.hole_from, "rot_lever_mm": float(ROT_LEVER_MM), "obs": "x_g",
+        "hole_from": args.hole_from, "rot_lever_mm": float(ROT_LEVER_MM), "obs": "x_g+f_obs",
         "act_scale": ACT_SCALE.tolist(), "box": BOX.tolist(), "controllers": args.ctrl, "diag_only": False,
         "suites": {},
     }

@@ -9,8 +9,9 @@ Modes (`--mode`):
 Zero leakage as v2: `dev` / `test` grasps are blocked everywhere (WM fitting, imagined starts, Gate-0, online workers);
 deployed `ckpt_r{r}.pt` holds only the actor.
 
-PiPER (HANDOFF_dreamin_piper.md 1.2, 1.4, 9.7, 10): policy observation per step = x_g = x + eps (6 numbers,
-normalised as v2); critic = the same 6-D observation + 25-D privileged state (`pack_priv`). WM input 13-D (zero-width
+PiPER (HANDOFF_dreamin_piper.md 1.2, 1.4, 9.7, 10, 12): policy observation per step = [x_g, F_obs] (7 numbers; x_g =
+x + eps normalised as v2, F_obs = |noisy force vector| at the end of the previous step divided by the WM force scale; a
+sensor input only, no thresholds); critic = the 6-D x_g + 25-D privileged state (`pack_priv`). WM input 13-D (zero-width
 `cond`), outputs dx and |F|_t+1, the noise-free contact force magnitude at the end of the step. No contact rules. Each
 imagined step mirrors `blindins.piper_episode.PiperEpisode.step`: 0.9 mm limit -> cmd limits -> WM step; force stop
 if the predicted |F|_t+1 > 14.7 N (failure), else success if the strict pose holds at the end of the step (both ->
@@ -65,6 +66,7 @@ from blindins.core import (  # noqa: E402
     FREE_SPACE_GATE_MM,
     GPUMonitor,
     HIST,
+    F_OBS_SIGMA_RANGE,
     OBS_DIM,
     ROT_LEVER_MM,
     RewardCfg,
@@ -76,7 +78,9 @@ from blindins.core import (  # noqa: E402
     XG0_LAT_HALF_MM,
     apply_cmd_limits,
     assert_test_split_integrity,
+    imagined_f_obs,
     reward,
+    sample_f_obs_sigma,
     strict_pose,
 )
 from blindins.action_limits import F_STOP_N, TRANS_STEP_MAX_MM, limit_action_t  # noqa: E402
@@ -89,7 +93,7 @@ from blindins.force_metrics import (  # noqa: E402
     sliding_mm,
     stop_agreement,
 )
-from blindins.gru_policy import AsymGRUValue, BlindGRUPolicy  # noqa: E402
+from blindins.gru_policy import POLICY_OBS_DIM, AsymGRUValue, BlindGRUPolicy  # noqa: E402
 from blindins.piper_grasps import load_split_grasps  # noqa: E402
 from blindins.v2_sim import DiskErrorSampler  # noqa: E402
 from piper_sim.insertion import port_spec  # noqa: E402
@@ -99,6 +103,9 @@ TRAIN_PROTOCOL = "dreamin_piper_v1"
 # Step limit, force stop and force cost (HANDOFF 10) stored in train_state.pt and checked on resume
 _LIMIT_CONSTS = {"TRANS_STEP_MAX_MM": float(TRANS_STEP_MAX_MM), "F_STOP_N": float(F_STOP_N),
                  "w_f": float(RewardCfg().w_f)}
+# Policy observation (HANDOFF 12) stored in train_state.pt and checked on resume
+_OBS_CONSTS = {"policy_obs_dim": int(POLICY_OBS_DIM), "f_obs_sigma_range": [float(v) for v in F_OBS_SIGMA_RANGE],
+               "f_obs_law": "sim |F_true + n|, imagination |F_hat e_ax + n|, n ~ N(0, sigma_ep^2 I3), F_obs_0 = |n|"}
 # PiPER: v2 pack_priv_32 minus pin(1) and cond(6) (port / grasp identity) = 25
 PRIV_DIM = 25  # Stationary infinite-horizon PEB critic (Pardo et al., ICML 2018; no t_frac)
 U_CAP_MIN = 1.25
@@ -159,6 +166,17 @@ def _atomic_write_json(obj: dict, path: Path) -> None:
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def _check_policy_obs_dim(sd: dict, where: str) -> None:
+    """Checkpoint guard (HANDOFF 12): the GRU policy takes [x_g, F_obs] (input dim 7) and stores a valid f_scale."""
+    w_in = sd.get("in_proj.0.weight")
+    if w_in is None or int(w_in.shape[1]) != int(POLICY_OBS_DIM):
+        raise ValueError(f"CKPT GUARD ({where}): policy input dim "
+                         f"{None if w_in is None else int(w_in.shape[1])} != {POLICY_OBS_DIM} ([x_g, F_obs])")
+    f_scale = sd.get("f_scale")
+    if f_scale is None or f_scale.numel() != 1 or not (math.isfinite(float(f_scale)) and float(f_scale) > 0.0):
+        raise ValueError(f"CKPT GUARD ({where}): missing or invalid policy f_scale {f_scale!r}")
 
 
 def _append_jsonl(obj: dict, path: Path) -> None:
@@ -358,8 +376,10 @@ def collect_imagined_rollout(
 ) -> dict[str, torch.Tensor]:
     """Roll out `B` parallel `H`-step imagined episodes inside `wm` (HANDOFF 9.7, 10).
 
-    Each step mirrors `blindins.piper_episode.PiperEpisode.step` (no contact rules): observation x_g = x + eps;
-    a_exec = 0.9 mm limit of the policy action -> cmd limits -> WM step (dx and the noise-free |F| at the end of the
+    Each step mirrors `blindins.piper_episode.PiperEpisode.step` (no contact rules): policy observation
+    [x_g, F_obs] with x_g = x + eps and F_obs the force reading at the end of the previous step (HANDOFF 12: per-episode
+    sigma_ep ~ U[0.1, 0.4]; F_obs_0 = |n| in free air; F_obs_t+1 = |F_hat_t+1 e_ax + n| with the clamped WM |F|);
+    the critic sees x_g and the privileged state. a_exec = 0.9 mm limit of the policy action -> cmd limits -> WM step (dx and the noise-free |F| at the end of the
     step, same member choice). Force stop if the predicted |F| > 14.7 N (failure; wins over success), else success if
     the strict pose holds at the end of the step. r_t = r_t(v2) - w_f * |F|_t; the terminating step pays
     r_T / (1 - gamma) (force term included; force stop: without the strict +1 term). Finished envs are frozen;
@@ -386,7 +406,7 @@ def collect_imagined_rollout(
         policy.reset(B)
         h_v: torch.Tensor | None = None
 
-        obs_seq = torch.empty((H, B, OBS_DIM), dtype=torch.float32, device=device)
+        obs_seq = torch.empty((H, B, POLICY_OBS_DIM), dtype=torch.float32, device=device)
         priv_seq = torch.empty((H, B, PRIV_DIM), dtype=torch.float32, device=device)
         act_u_seq = torch.empty((H, B, 6), dtype=torch.float32, device=device)
         logp_seq = torch.empty((H, B), dtype=torch.float32, device=device)
@@ -402,13 +422,16 @@ def collect_imagined_rollout(
         fail_any = torch.zeros((B,), dtype=torch.bool, device=device)
         f_contact_sum = torch.zeros((), dtype=torch.float32, device=device)  # |F| summed over contact steps
         n_contact = torch.zeros((), dtype=torch.float32, device=device)
+        f_sigma = sample_f_obs_sigma(B, device)                     # per-episode Bota noise std (HANDOFF 12)
+        f_obs = imagined_f_obs(torch.zeros((B,), device=device), f_sigma)  # F_obs_0: free-air reading |n|
 
         for t in range(H):
             x_cur = hx[:, -1]
-            obs_t = x_cur + eps
+            xg_t = x_cur + eps
+            obs_t = torch.cat([xg_t, f_obs[:, None]], dim=-1)
             pre, _ = policy.step_blind(obs_t)
             s_priv_t = pack_priv(x_cur, eps, cmd, pin, u_cap, mi_prev)
-            v_t, h_v = critic.step_value(obs_t, s_priv_t, h_v)
+            v_t, h_v = critic.step_value(xg_t, s_priv_t, h_v)
 
             if explore_random:
                 u_act = torch.randn((B, 6), device=device) * 0.65
@@ -457,6 +480,7 @@ def collect_imagined_rollout(
             xn = torch.where(am, xn_new, x_cur)
             cmd = torch.where(am, cmd_new, prev_cmd)
             mi_prev = torch.where(alive, mi, mi_prev)
+            f_obs = torch.where(alive, imagined_f_obs(f_mag, f_sigma), f_obs)  # reading at the end of this step
 
             fr = xn[:, 0] + pin
             lat = torch.linalg.norm(xn[:, 1:3], dim=-1)
@@ -524,7 +548,7 @@ def ppo_update(
     Critic epochs are decoupled from actor `target_kl` early stopping so KL spikes never starve value learning.
     When `update_actor=False`, executes actor-frozen critic warmup (Ren et al., ICLR 2025; Zhou et al., ICLR 2025).
     """
-    obs = batch["obs"]      # (H, B, 6) x_g
+    obs = batch["obs"]      # (H, B, 7) [x_g, F_obs]; the critic uses x_g = obs[..., :6]
     priv = batch["priv"]    # (H, B, PRIV_DIM)
     act_u = batch["act_u"]  # (H, B, 6)
     logp_old = batch["logp"]
@@ -612,7 +636,7 @@ def ppo_update(
 
             if do_critic:
                 # Unclipped Huber loss on O(100) returns (Engstrom et al., ICLR 2020; Andrychowicz et al., ICLR 2021)
-                v_pred = critic.forward_seq(ob_m, pr_m)
+                v_pred = critic.forward_seq(ob_m[..., :OBS_DIM], pr_m)
                 v_loss = 0.5 * _masked_mean(F.smooth_l1_loss(v_pred, ret_m, beta=5.0, reduction="none"), al_m)
 
                 opt_v.zero_grad(set_to_none=True)
@@ -659,7 +683,7 @@ def _real_rollout_worker(job: tuple) -> dict:
         raise ValueError(f"LEAKAGE VIOLATION in online worker: gid={gid_meta} ({grasp_rec['grasp']}) not in train split!")
 
     torch.set_num_threads(1)
-    pi = BlindGRUPolicy(hidden_dim=int(hidden_dim))
+    pi = BlindGRUPolicy(obs_dim=POLICY_OBS_DIM, hidden_dim=int(hidden_dim))
     pi.load_state_dict(policy_sd_cpu, strict=True)
     pi.eval()
     act_scale_np = pi.act_scale.detach().cpu().numpy().astype(np.float64)
@@ -707,9 +731,10 @@ def _real_rollout_worker(job: tuple) -> dict:
             stop_ax = stop_lat = False
             n_steps = 0
             for t in range(steps):
-                xg = (ep.x + eps).astype(np.float32)  # HANDOFF 9.7: observation = x_g
+                # HANDOFF 12: observation = [x_g, F_obs] (F_obs = reading at the end of the previous step / reset)
+                obs = np.append(ep.x + eps, ep.f_obs).astype(np.float32)
                 with torch.no_grad():
-                    pre_t, _ = pi.step_blind(torch.from_numpy(xg[None, :]))
+                    pre_t, _ = pi.step_blind(torch.from_numpy(obs[None, :]))
                     mu_np = np.tanh(pre_t.numpy()[0].astype(np.float64))
                 u_act = mu_np + std_np * rng.standard_normal(6) if stochastic else mu_np
 
@@ -1312,7 +1337,7 @@ def main() -> None:
     freeze_wm = args.mode in ("cat_ar_frozen_gru", "cont_mse_frozen_gru")
     expected_wm_type = "cat_ar_resmlp_ens" if is_cat else "cont_mse_resmlp_ens"
 
-    policy = BlindGRUPolicy(hidden_dim=int(args.gru_hidden)).to(device)
+    policy = BlindGRUPolicy(obs_dim=POLICY_OBS_DIM, hidden_dim=int(args.gru_hidden)).to(device)
     critic = AsymGRUValue(priv_dim=PRIV_DIM, gru_dim=128, hidden=256).to(device)
     init_ls = (
         float(args.init_log_std)
@@ -1403,6 +1428,9 @@ def main() -> None:
             raise ValueError(f"Resume min_p mismatch: checkpoint={ck.get('min_p')!r} vs args={args.min_p!r}")
         if ck.get("limit_consts") != _LIMIT_CONSTS:
             raise ValueError(f"Resume limit_consts mismatch: checkpoint={ck.get('limit_consts')!r} vs {_LIMIT_CONSTS!r}")
+        if ck.get("obs_consts") != _OBS_CONSTS:
+            raise ValueError(f"Resume obs_consts mismatch: checkpoint={ck.get('obs_consts')!r} vs {_OBS_CONSTS!r}")
+        _check_policy_obs_dim(ck["policy"], f"resume {state_path}")
         saved_gids = {int(k) for k in ck.get("grasp_stats", {}).keys()}
         if not saved_gids.issubset(split_gids["train"]):
             raise ValueError(f"LEAKAGE VIOLATION in saved grasp_stats: {sorted(saved_gids - split_gids['train'])}")
@@ -1529,10 +1557,10 @@ def main() -> None:
                 log_std_max=log_std_max,
             )
             _alive_m = exp_batch["alive"].reshape(-1) > 0.5  # PiPER: stats over real (pre-termination) steps only
-            obs_flat = exp_batch["obs"].reshape(-1, OBS_DIM)[_alive_m]
+            xg_flat = exp_batch["obs"].reshape(-1, POLICY_OBS_DIM)[_alive_m][:, :OBS_DIM]
             priv_flat = exp_batch["priv"].reshape(-1, PRIV_DIM)[_alive_m]
-            policy.set_stats(obs_flat)
-            critic.set_stats(obs_flat, priv_flat)
+            policy.set_stats(xg_flat, f_scale=float(wm.f_scale.item()))  # F_obs / WM force scale (HANDOFF 12)
+            critic.set_stats(xg_flat, priv_flat)
             stats_initialized = True
 
         cfg_meta = vars(args).copy()
@@ -1545,8 +1573,11 @@ def main() -> None:
         cfg_meta["limit_consts"] = dict(_LIMIT_CONSTS)
         cfg_meta["reward"] = ("r_t = r_t(v2) - w_f * |F|_t (WM |F|, no noise); r_T / (1 - gamma) on the success / "
                               "force-stop step (force stop: no strict +1); truncation at H bootstraps")
-        cfg_meta["obs_dim"] = OBS_DIM
-        cfg_meta["wm_force_scale_n"] = round(float(np.std(f_f)), 5)
+        cfg_meta["obs_dim"] = POLICY_OBS_DIM
+        cfg_meta["obs_consts"] = dict(_OBS_CONSTS)
+        cfg_meta["critic_obs_dim"] = OBS_DIM
+        cfg_meta["wm_force_scale_n"] = round(float(wm.f_scale.item()), 5)
+        cfg_meta["policy_f_scale_n"] = round(float(policy.f_scale.item()), 5)
         cfg_meta["use_free_space_gate"] = bool(use_free_space_gate)
         cfg_meta["min_fr_mm"] = float(min_fr_mm)
         cfg_meta["free_space_gate_mm"] = float(FREE_SPACE_GATE_MM)
@@ -1722,6 +1753,8 @@ def main() -> None:
                 "policy": {k: v.detach().cpu().clone() for k, v in policy.state_dict().items()},
                 "policy_type": "gru",
                 "gru_hidden": int(args.gru_hidden),
+                "obs_dim": int(POLICY_OBS_DIM),  # [x_g, F_obs]; F_obs scale = the policy's f_scale buffer
+                "f_scale": float(policy.f_scale.item()),
                 "mode": args.mode,
                 "seed": int(args.seed),
                 "min_p": float(args.min_p),
@@ -1730,6 +1763,7 @@ def main() -> None:
                 "train_real_strict": real_res["strict_rate"],
                 "train_real_det_strict": real_res["det_strict_rate"],
             }
+            _check_policy_obs_dim(deploy_ck["policy"], f"ckpt_r{r_idx}.pt")
             _atomic_torch_save(deploy_ck, out_dir / f"ckpt_r{r_idx}.pt")
 
             rec_log = {
@@ -1773,6 +1807,7 @@ def main() -> None:
                 "min_p": float(args.min_p),
                 "horizon": int(args.horizon),
                 "limit_consts": dict(_LIMIT_CONSTS),
+                "obs_consts": dict(_OBS_CONSTS),
                 "completed_round": int(r_idx),
                 "policy": deploy_ck["policy"],
                 "critic": {k: v.detach().cpu().clone() for k, v in critic.state_dict().items()},

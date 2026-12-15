@@ -10,7 +10,8 @@ Synthetic trajectories with dx = 0.5 * (cmd - x) and the force target f = 3 * ma
 4. Bundle round trip keeps the force scale and output; a bundle without force scale is rejected.
 5. step(..., return_force=True): shape (B,), last element, same member choice as dx (Cont TS1 member / mean;
    Cat member mean = predict_force).
-6. Gate-0 diagnostics (cat_wm.run_gate0_diagnostics) still run on the force-aware models with an x_g policy.
+6. Gate-0 diagnostics (cat_wm.run_gate0_diagnostics) still run on the force-aware models with a [x_g, F_obs] policy;
+   the policy gets F_obs = |F_hat e_ax + n| from the WM force (HANDOFF 12).
 """
 from __future__ import annotations
 
@@ -230,9 +231,26 @@ def _check_step_and_bundle(kind: str, wm, va):
 
 
 def _check_gate0(wm, kind: str):
-    """The Gate-0 diagnostics still run with the 7-tuple extraction and an x_g policy."""
+    """The Gate-0 diagnostics still run with the 7-tuple extraction and a [x_g, F_obs] policy (HANDOFF 12)."""
+    import torch.nn as nn
+
     from blindins.cat_wm import run_gate0_diagnostics
-    from blindins.gru_policy import BlindGRUPolicy
+    from blindins.core import ACT_SCALE
+    from blindins.gru_policy import POLICY_OBS_DIM, BlindGRUPolicy
+
+    class _Rec(nn.Module):
+        """Records the observations; pushes axially."""
+
+        def __init__(self):
+            super().__init__()
+            self.act_scale = torch.tensor(ACT_SCALE)
+            self.obs = []
+
+        def act(self, obs, noise=True):
+            self.obs.append(obs.clone())
+            a = torch.zeros((obs.shape[0], 6), device=obs.device)
+            a[:, 0] = 0.9
+            return a, None
 
     z = _make_data(n_traj=80, T=40, seed=7)
     z["traj"] = z["traj"].astype(np.int64)
@@ -248,9 +266,16 @@ def _check_gate0(wm, kind: str):
         "pin": torch.full((B,), PIN, device=DEV), "cond": torch.zeros((B, 0), device=DEV),
         "grasp": torch.as_tensor(z["grasp"][i0], device=DEV),
     }
-    rep = run_gate0_diagnostics(wm, z, is_test, cond, val_mask, eval_start, {"actor": BlindGRUPolicy().to(DEV)},
+    actor = BlindGRUPolicy(obs_dim=POLICY_OBS_DIM, hidden_dim=192).to(DEV)
+    actor.set_stats(torch.randn(64, 6, device=DEV), f_scale=float(wm.f_scale))
+    rec = _Rec()
+    rep = run_gate0_diagnostics(wm, z, is_test, cond, val_mask, eval_start, {"actor": actor, "rec": rec},
                                 DEV, roll_horizon=6)
     assert rep["open_loop"] and "actor" in rep["policies"] and "n_drop" in rep["val_dropin_canary"], (kind, rep.keys())
+    obs = torch.stack(rec.obs)  # (6, B, 7)
+    assert obs.shape == (6, B, POLICY_OBS_DIM) and bool(torch.isfinite(obs).all()) and bool((obs[..., 6] > 0).all())
+    assert torch.allclose(obs[0, :, :6], hx0[:, -1])  # x_g = x + eps (eps = 0)
+    assert float(obs[0, :, 6].max()) < 6 * 0.4  # F_obs_0: free-air reading |n|
 
 
 def test_unset_force_scale_rejected():

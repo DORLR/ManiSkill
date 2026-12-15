@@ -329,7 +329,7 @@ class Script:
 
 # ------------------------------------------------------------------------------------------------ one job
 ROW_KEYS_EP = ("pin_mm", "k_ep", "u_cap", "bota_sigma")          # per episode, repeated per row
-ROW_KEYS_F32 = ("f_ax_next", "f_true_ax_next", "f_mag_next", "fmax_ax", "fmax_lat")
+ROW_KEYS_F32 = ("f_ax_next", "f_true_ax_next", "f_mag_next", "f_obs_next", "fmax_ax", "fmax_lat")
 ROW_KEYS_BOOL = ("strict_true",)
 
 

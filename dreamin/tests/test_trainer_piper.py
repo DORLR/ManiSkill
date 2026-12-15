@@ -1,7 +1,9 @@
 """Unit checks for scripts/train_cam_dyna.py under HANDOFF 9.7 / 10 (no contact rules): GAE with termination,
 imagination with the WM |F| output (reward r_t(v2) - w_f |F|_t, force stop at predicted |F| > 14.7 N, success at the
 end of a step, terminal reward r_T / (1 - gamma) incl. the force term, no strict +1 on a force stop, frozen finished
-envs, truncation bootstrap), 6-D x_g observation, 25-D critic state, the 10.5 force telemetry, PPO update.
+envs, truncation bootstrap), 7-D policy observation [x_g, F_obs] with the HANDOFF 12 imagined force reading (sigma_ep
+~ U[0.1, 0.4] per episode, F_obs_0 = |n|, F_obs_t+1 = |F_hat e_ax + n|), 6-D x_g + 25-D critic state, the 10.5 force
+telemetry, PPO update, checkpoint guard.
 Run: PYTHONPATH=R:R/dreamin python -m pytest dreamin/tests/test_trainer_piper.py"""
 from __future__ import annotations
 
@@ -135,7 +137,7 @@ class _StubSampler:
 
 
 class _PushPolicy(nn.Module):
-    """Stand-in for BlindGRUPolicy's stepping API: constant axial push tanh(pre) = (0.9, 0, ...); checks obs = x_g."""
+    """Stand-in for BlindGRUPolicy's stepping API: constant axial push tanh(pre) = (0.9, 0, ...); records the 7-D obs."""
 
     def __init__(self, ax=0.9):
         super().__init__()
@@ -148,16 +150,16 @@ class _PushPolicy(nn.Module):
         pass
 
     def step_blind(self, obs):
-        assert obs.ndim == 2 and obs.shape[1] == tcd.OBS_DIM
+        assert obs.ndim == 2 and obs.shape[1] == tcd.POLICY_OBS_DIM == 7
         self.obs.append(obs.clone())
         return self.pre.expand(obs.shape[0], 6).clone(), obs
 
 
 class _ConstCritic(nn.Module):
-    """Stand-in for AsymGRUValue's stepping API: V = 1 everywhere (checks the 6-D obs and the 25-D state)."""
+    """Stand-in for AsymGRUValue's stepping API: V = 1 everywhere (checks the 6-D x_g and the 25-D state)."""
 
     def step_value(self, obs, s_priv, h_v):
-        assert obs.shape[1] == tcd.OBS_DIM and s_priv.shape[1] == tcd.PRIV_DIM == 25
+        assert obs.shape[1] == tcd.OBS_DIM == 6 and s_priv.shape[1] == tcd.PRIV_DIM == 25
         return torch.ones(obs.shape[0]), h_v
 
 
@@ -175,7 +177,8 @@ def _check_masks(ib):
         T = int(d[0]) + 1 if len(d) else al.shape[0]
         assert al[:T, b].all() and not al[T:, b].any()
     assert np.all(ib["rew"].numpy()[al < 0.5] == 0.0)
-    assert ib["obs"].shape[-1] == 6 and ib["priv"].shape[-1] == 25
+    assert ib["obs"].shape[-1] == 7 and ib["priv"].shape[-1] == 25
+    assert bool(torch.isfinite(ib["obs"]).all()) and bool((ib["obs"][..., 6] >= 0).all())
     done_any = torch.from_numpy(dn.sum(0) > 0)
     assert torch.all(ib["last_val"][done_any] == 0) and torch.all(ib["last_val"][~done_any] == 1)
 
@@ -217,11 +220,13 @@ def test_free_push_seats_with_terminal_reward():
         f_t = float(wm.f_out[t][b])
         r_v2 = float(reward(wm.x_out[t][b:b + 1], torch.zeros(1, 6), torch.full((1,), PIN), cfg)[0])
         assert abs(float(ib["rew"][t, b]) - (r_v2 - cfg.w_f * f_t) / (1.0 - cfg.gamma)) < 1e-4
-    # policy observation = x_g = x + eps (eps = 0 here) at the start of each step
+    # policy observation [x_g, F_obs]: x_g = x + eps (eps = 0 here) at the start of each step; PPO stores what the
+    # policy saw
     pol = _PushPolicy()
     wm2 = _StubWM("hole", k=4.0)
     ib2 = _rollout(wm2, _StubSampler([-10.0, -6.0, -3.0], lat_mm=0.2), H=80, cfg=cfg, policy=pol)
-    assert torch.allclose(ib2["obs"][0], wm2.x_in[0]) and torch.allclose(ib2["obs"][5], wm2.x_in[5])
+    assert torch.allclose(ib2["obs"][0, :, :6], wm2.x_in[0]) and torch.allclose(ib2["obs"][5, :, :6], wm2.x_in[5])
+    assert torch.equal(torch.stack(pol.obs), ib2["obs"])
 
 
 def test_finished_envs_are_frozen():
@@ -297,6 +302,53 @@ def test_hard_push_force_stop_is_failure_without_bonus():
     assert float(ib4["fail_force_rate"]) == 1.0 and torch.all(ib4["done"][0] == 1)
 
 
+def test_imagined_f_obs_law_reaches_policy():
+    """HANDOFF 12: F_obs_0 = |n| (free air), F_obs_t+1 = |F_hat_t e_ax + n|, n ~ N(0, sigma_ep^2 I3), sigma_ep ~
+    U[0.1, 0.4] fixed per imagined episode; F_hat = the clamped WM |F| of the step; the policy gets exactly ib["obs"]."""
+    B, H = 2048, 30
+    # F_hat = 0: Maxwell mean E|n| = sigma sqrt(8 / pi), E sigma = 0.25 -> 0.399 N; a negative output is no contact
+    for f_c in (0.0, -5.0):
+        ib = _rollout(_StubWM("stuck", f_const=f_c), _StubSampler([-30.0] * B), H=H)
+        fo = ib["obs"][..., 6]
+        assert bool((fo > 0).all())
+        assert abs(float(fo[0].mean()) - 0.25 * np.sqrt(8.0 / np.pi)) < 0.02, float(fo[0].mean())  # reset reading
+        assert abs(float(fo[1:].mean()) - 0.25 * np.sqrt(8.0 / np.pi)) < 0.01, float(fo[1:].mean())
+    # large F_hat: F_obs ~ F_hat + n_ax; per-episode std = sigma_ep in [0.1, 0.4], fixed within the episode
+    f_c = 10.0
+    pol = _PushPolicy()
+    ib = _rollout(_StubWM("stuck", f_const=f_c), _StubSampler([-30.0] * 512), H=60, policy=pol)
+    fo = ib["obs"][1:, :, 6]
+    assert float(ib["timeout_rate"]) == 1.0
+    assert abs(float(fo.mean()) - f_c) < 0.02 and float((fo - f_c).abs().max()) < 6 * 0.4
+    sd = fo.std(dim=0)
+    assert 0.05 < float(sd.min()) and float(sd.max()) < 0.6
+    assert float(torch.quantile(sd, 0.1)) < 0.2 and float(torch.quantile(sd, 0.9)) > 0.3
+    assert torch.equal(torch.stack(pol.obs), ib["obs"])  # the policy gets the 7-D obs that PPO stores
+    # F_obs_t+1 follows the WM force of step t (face push on a stub spring)
+    wm = _StubWM("hole", k=4.0)
+    ib = _rollout(wm, _StubSampler([-2.0] * 64, lat_mm=1.0), H=20)
+    f_hat = torch.stack(wm.f_out[:19])  # (19, 64)
+    assert float((ib["obs"][1:, :, 6] - f_hat).abs().max()) < 6 * 0.4
+    assert float(f_hat.max()) > 3.0
+
+
+def test_policy_checkpoint_guard():
+    """Deploy / resume guard: GRU input dim 7 and a valid f_scale buffer."""
+    pol = BlindGRUPolicy(obs_dim=tcd.POLICY_OBS_DIM, hidden_dim=32)
+    pol.set_stats(torch.randn(64, 6), f_scale=2.5)
+    sd = pol.state_dict()
+    tcd._check_policy_obs_dim(sd, "test")
+    assert abs(float(sd["f_scale"]) - 2.5) < 1e-6
+    bad = dict(sd)
+    bad["in_proj.0.weight"] = sd["in_proj.0.weight"][:, :6]
+    for b in (bad, {k: v for k, v in sd.items() if k != "f_scale"}):
+        try:
+            tcd._check_policy_obs_dim(b, "test")
+            raise AssertionError("guard accepted a bad policy state_dict")
+        except ValueError:
+            pass
+
+
 def test_pack_priv_has_no_identity():
     B = 4
     x = torch.randn(B, 6)
@@ -305,18 +357,18 @@ def test_pack_priv_has_no_identity():
 
 
 def test_ppo_update_on_imagined_batch_with_real_networks():
-    """Real BlindGRUPolicy / AsymGRUValue on 6-D x_g: rollout, normalisation stats over alive steps, PPO update."""
+    """Real BlindGRUPolicy on [x_g, F_obs] / AsymGRUValue on x_g: rollout, stats over alive steps, PPO update."""
     torch.manual_seed(0)
-    pol = BlindGRUPolicy(hidden_dim=32)
+    pol = BlindGRUPolicy(obs_dim=tcd.POLICY_OBS_DIM, hidden_dim=32)
     cri = AsymGRUValue(priv_dim=tcd.PRIV_DIM, gru_dim=32, hidden=32)
     log_std = nn.Parameter(torch.full((6,), tcd.LOG_STD_INIT))
     sampler = _StubSampler([-10.0, -6.0, -3.0, -1.0] * 4, lat_mm=0.2)
     ib = tcd.collect_imagined_rollout(_StubWM("hole"), pol, cri, log_std, sampler, B=16, H=24, rew_cfg=RewardCfg(),
                                       min_p=0.15, device=CPU, explore_random=True)
     m = ib["alive"].reshape(-1) > 0.5
-    obs_flat = ib["obs"].reshape(-1, tcd.OBS_DIM)[m]
-    pol.set_stats(obs_flat)
-    cri.set_stats(obs_flat, ib["priv"].reshape(-1, tcd.PRIV_DIM)[m])
+    xg_flat = ib["obs"].reshape(-1, tcd.POLICY_OBS_DIM)[m][:, :tcd.OBS_DIM]
+    pol.set_stats(xg_flat, f_scale=4.0)
+    cri.set_stats(xg_flat, ib["priv"].reshape(-1, tcd.PRIV_DIM)[m])
     ib = tcd.collect_imagined_rollout(_StubWM("hole"), pol, cri, log_std, sampler, B=16, H=24, rew_cfg=RewardCfg(),
                                       min_p=0.15, device=CPU)
     _check_ppo = tcd.ppo_update(pol, cri, log_std, torch.optim.Adam(list(pol.parameters()) + [log_std], lr=1e-4),
