@@ -40,6 +40,9 @@ F_RETREAT_N = 3.0
 ENTER_MM = 2.0
 NEAR_SEAT_XG_MM = -6.0           # x_g axial >= this counts as entered (HANDOFF 7.4)
 PIN_CLEARANCE_MM = 0.5           # per side (WMInsertion-v2 ports.CLEARANCE_M)
+# Alignment tolerance used by the imagination F_hat only: clearance 0.5 + 0.3 mm reading error (Qingxin 2026-12-15,
+# after the smoke5 acceptance sweep: 0.5 -> rule2 P 0.63 fail; 0.8 -> R/P 0.88/0.97 and 0.90/0.99 pass at +-2 steps)
+F_HAT_ALIGN_TOL_MM = 0.8
 ROT_LEVER_MM = 17.0
 RETREAT_CLEAR_MM = 1.5
 RETREAT_STEP_MM = 0.9
@@ -112,7 +115,7 @@ def aligned_np(x: np.ndarray, pins_yz_mm: np.ndarray, pin_mm: float) -> bool:
     R = _rotvec_mat_np(np.asarray(x[3:6], float) / ROT_LEVER_MM)
     tips = np.column_stack([np.full(len(pins_yz_mm), float(pin_mm)), np.asarray(pins_yz_mm, float)])
     off = np.asarray(x[:3], float)[None, :] + tips @ R.T - tips
-    return bool(np.all(np.abs(off[:, 1:]) <= PIN_CLEARANCE_MM))
+    return bool(np.all(np.abs(off[:, 1:]) <= F_HAT_ALIGN_TOL_MM))
 
 
 def hole_latch_np(latch_prev: bool, past_prev: bool, x: np.ndarray, pins_yz_mm, pin_mm: float):
@@ -212,7 +215,7 @@ def aligned_t(x: torch.Tensor, pins_yz_mm: torch.Tensor, pin_mask: torch.Tensor,
     R = _rotvec_mat_t(x[:, 3:6] / ROT_LEVER_MM)
     tips = torch.cat([pin_mm[:, None, None].expand(-1, pins_yz_mm.shape[1], 1), pins_yz_mm], dim=-1)
     off = x[:, None, :3] + tips @ R.transpose(1, 2) - tips
-    ok = (off[..., 1:].abs() <= PIN_CLEARANCE_MM).all(dim=-1) | ~pin_mask
+    ok = (off[..., 1:].abs() <= F_HAT_ALIGN_TOL_MM).all(dim=-1) | ~pin_mask
     return ok.all(dim=-1)
 
 

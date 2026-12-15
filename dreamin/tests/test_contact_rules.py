@@ -364,7 +364,7 @@ def test_hole_latch_scenario():
     assert not past and not latch and bb                               # in front, currently aligned
     latch, past, bb = cr.hole_latch_np(latch, past, X(-15.8, 0.3), pins, L)
     assert past and latch and bb                                       # crossing while aligned -> latched
-    for y in (0.6, 1.0, 2.0):                                          # lateral reading grows while past: kept
+    for y in (0.9, 1.2, 2.0):                                            # lateral reading grows while past: kept
         latch, past, bb = cr.hole_latch_np(latch, past, X(-15.0, y), pins, L)
         assert past and latch and bb and not cr.aligned_np(X(-15.0, y), pins, L)
     latch, past, bb = cr.hole_latch_np(latch, past, X(-16.2, 1.0), pins, L)

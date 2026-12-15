@@ -55,3 +55,7 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   * Residual risk: latch decided on reading-based x at the face crossing (reading lateral error 0.5-0.7 mm vs 0.5 mm
     clearance) - the acceptance check will tell.
   Sub-agents B/D/E updating to the new interfaces; then multi-agent review.
+- 2026-12-15 ~02:00 F_hat alignment tolerance 0.8 mm (Qingxin; HANDOFF 7.7), imagination formula only.
+  Selected on smoke5 (36 trajs): 0.5 -> rule2 R/P(+-2) 0.96/0.63 FAIL; 0.8 -> rule2 0.88/0.97, rule1 0.90/0.99.
+  Condition (7.7): re-check on FRESH data (new collector episodes + the policy's own trajectories), both rules
+  R and P >= 0.8 within +-2 steps, else stop and ask. Unit tests 18/18 (contact rules), 6/6 (trainer).

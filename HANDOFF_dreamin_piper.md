@@ -250,3 +250,9 @@ B. The 14.7 N stop in imagination uses k_ep · max(0, c_ax − z_block) WITHOUT 
    fails as in sim). Rules 1 and 2 keep the factor.
 C. z_touch is set only when two consecutive control-step readings are ≥ 1 N (position of the first); rule 2 (≥ 3 N
    retreat) still fires on a single reading. Identical in sim, imagination and real.
+
+### 7.7 Alignment tolerance in F̂ (Qingxin, 2026-12-15 ~02:30 Toronto)
+Per-pin alignment tolerance inside F̂ = 0.8 mm (0.5 mm clearance + ~0.3 mm reading error). Chosen on the agent's first
+check (0.5 mm: rule 2 R/P 0.96/0.63 fail; 0.8 mm: 0.88/0.97 and rule 1 0.90/0.99 pass). Because it was picked on that
+data, the smoke re-check must use fresh data (new collector episodes + the policy's own trajectories); pass = recall and
+precision ≥ 0.8 for both rules within ±2 steps; otherwise stop and ask.
