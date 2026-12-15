@@ -17,8 +17,9 @@ Last update: see the bottom of the file. Every number below comes from `results_
   - There were no lateral force stops and no torque stops in any evaluation.
   - Test force-stop rate: 41–57 % for Cont, 47–78 % for Cat.
 - **This is above Section 11's 10 % line.** The gate is reported only. It is not a code bug; the diagnosis is in Section 3.
-- **The extra run** (Cont, seed 0, offline pool with scripted presses up to 16 N, Section 4) is still running; its
-  results are appended at the end if it finishes before 08:30.
+- **The extra run** (Cont, seed 0, offline pool with scripted presses up to 16 N; Sections 4 and 7) gets 51.7 % on
+  test, against 47.8 % for the same seed on the normal pool. It has the same force-stop problem, so data alone does not
+  fix it.
 
 ## 1. What was done tonight
 1. **Section 10** (no hand-written rules; reward −0.02·|F|; WM force target |F|; cell 14.7 N stop):
@@ -162,7 +163,7 @@ Checkpoints were selected on dev only, by pooled dev + dev_inj macro (`results_p
   - `results_piper/x_dev_sweep.json`
   - `results_piper/x_selected_dev.json`
   - `results_piper/x_final_eval.json`
-- Results are in Section 7 below.
+- Results: Section 7.
 
 ## 5. Bugs fixed and decisions taken tonight (`notes/DECISIONS_auto.md` rows 17–30)
 - **Bugs fixed:**
@@ -360,8 +361,60 @@ Checkpoints were selected on dev only, by pooled dev + dev_inj macro (`results_p
 | 3 | 0.07 | 0.02 (0.02/0.00) | 0.00 | 0.01 | 0.00 | 0.00 | 2.5 | 50.0 | 0.90 |
 | 4 | 0.07 | 0.01 (0.01/0.00) | 0.00 | 0.14 | 0.00 | 0.00 | 3.9 | 74.5 | 0.92 |
 
-## 7. Extra run results
-(pending — extra run still training at the time of this update)
+## 7. Extra run results (press-16 pool; Cont MSE seed 0)
+- **Run history:**
+  - training finished at 06:57 (rounds 5–17 with 12 workers, after the pause);
+  - its own dev sweep, selection and final evaluation finished at 07:12.
+- **Outputs:** `results_piper/x_dev_sweep.json`, `x_selected_dev.json`, `x_final_eval.json`.
+- **Dev selection:** r17, pooled dev macro 0.433. For comparison, the same seed on the normal pool (cont_mse_s0 r17)
+  scored 0.413.
+- **Test scenes:** identical to the main evaluation (same seeds, same broken test_inj scene).
+
+| suite | press-16 pool: success (CI95) | force stop | normal pool, cont_mse_s0: success | force stop |
+|---|---|---|---|---|
+| test (180) | **0.517** (0.44–0.59) | 0.46 | 0.478 | 0.49 |
+| test_inj (180) | 0.350 (0.28–0.42) | 0.57 | 0.367 | 0.51 |
+| unseen_f (72) | **0.417** (0.31–0.53) | 0.51 | 0.333 | 0.65 |
+| unseen_g (276) | 0.366 (0.31–0.42) | 0.48 | 0.442 | 0.49 |
+
+**Reading:**
+- **The two pools perform about the same.** The press-16 pool is better on test and unseen_f, worse on unseen_g and about
+  equal on test_inj. All differences are inside the 95 % CIs, and there is only 1 seed.
+- **Learning is faster.** Sim success at rounds 7 / 9 / 13 is 0.31 / 0.31 / 0.43, against 0.22 at round 9 and 0.32 at
+  round 13 for cont_mse_s0.
+- **The force-stop problem is NOT solved by data alone:**
+  - sim online force stops stay at 0.46–0.67 from round 5 on;
+  - mean contact |F| is 10–11 N;
+  - imagined force stops are 0.10–0.15;
+  - at round 17, one-step WM stop recall is 0 exact and 0.06 at ±2 steps; contact Fz RMSE is 2.06 N with a bias of
+    +0.33 N.
+- **So the gap is mainly cause 2 of Section 3** (the end-of-step, noise-free imagined stop versus the any-tick, noisy
+  sim stop), together with the small force price. Fixing it needs Qingxin's design decision (Section 3, questions 1–2).
+
+Per-round table:
+
+#### x_cont_mse_s0_press16
+
+| round | success | force stop (ax/lat) | torque stop | img success | img force stop | img torque stop | mean contact F (N) | sliding mm/ep | critic EV |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | 0.00 | 0.03 (0.00/0.03) | 0.00 | 0.00 | 0.00 | 0.00 | 3.0 | 33.8 | 0.00 |
+| 1 | 0.01 | 0.00 (0.00/0.00) | 0.00 | 0.00 | 0.00 | 0.00 | 2.3 | 35.4 | -0.00 |
+| 2 | 0.02 | 0.00 (0.00/0.00) | 0.00 | 0.00 | 0.00 | 0.00 | 2.0 | 33.1 | 0.00 |
+| 3 | 0.07 | 0.02 (0.02/0.00) | 0.00 | 0.01 | 0.00 | 0.00 | 2.5 | 50.0 | 0.90 |
+| 4 | 0.07 | 0.01 (0.01/0.00) | 0.00 | 0.14 | 0.00 | 0.00 | 3.9 | 74.5 | 0.92 |
+| 5 | 0.14 | 0.46 (0.46/0.00) | 0.00 | 0.54 | 0.34 | 0.00 | 10.0 | 61.0 | 0.91 |
+| 6 | 0.19 | 0.46 (0.46/0.00) | 0.00 | 0.58 | 0.37 | 0.00 | 10.7 | 42.1 | 0.90 |
+| 7 | 0.31 | 0.49 (0.49/0.00) | 0.00 | 0.72 | 0.15 | 0.00 | 10.2 | 39.4 | 0.91 |
+| 8 | 0.33 | 0.61 (0.61/0.00) | 0.00 | 0.86 | 0.10 | 0.00 | 10.1 | 28.9 | 0.87 |
+| 9 | 0.31 | 0.64 (0.64/0.00) | 0.00 | 0.88 | 0.11 | 0.00 | 10.4 | 27.7 | 0.81 |
+| 10 | 0.40 | 0.54 (0.54/0.00) | 0.00 | 0.86 | 0.12 | 0.00 | 10.4 | 29.0 | 0.81 |
+| 11 | 0.31 | 0.64 (0.64/0.00) | 0.00 | 0.85 | 0.13 | 0.00 | 10.7 | 29.3 | 0.78 |
+| 12 | 0.28 | 0.67 (0.67/0.00) | 0.00 | 0.85 | 0.14 | 0.00 | 11.0 | 25.5 | 0.77 |
+| 13 | 0.43 | 0.56 (0.56/0.00) | 0.00 | 0.87 | 0.13 | 0.00 | 10.6 | 21.1 | 0.77 |
+| 14 | 0.40 | 0.60 (0.60/0.00) | 0.00 | 0.87 | 0.13 | 0.00 | 10.7 | 20.2 | 0.75 |
+| 15 | 0.38 | 0.59 (0.59/0.00) | 0.00 | 0.85 | 0.15 | 0.00 | 11.0 | 24.1 | 0.74 |
+| 16 | 0.47 | 0.50 (0.50/0.00) | 0.00 | 0.87 | 0.13 | 0.00 | 10.9 | 22.4 | 0.76 |
+| 17 | 0.46 | 0.52 (0.52/0.00) | 0.00 | 0.88 | 0.11 | 0.00 | 10.8 | 24.5 | 0.78 |
 
 ---
-Last update: 2026-12-15 06:40 Toronto
+Last update: 2026-12-15 07:13 Toronto (all runs and evaluations finished).

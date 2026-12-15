@@ -139,3 +139,6 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   Failures are almost all axial 14.7 N force stops (test 41-78 %); no lateral or torque stops. One test_inj scene failed at
   setup (IK at seated pose) and counts as a failure for all. Report: notes/MORNING_REPORT.md. Extra press-16 run resumed
   06:39 at round 5 with 12 workers (tmux qingxin-extra2); its dev sweep + final eval follow automatically (ETA ~07:30).
+- 2026-12-15 07:15 Toronto: extra press-16 run done (training 06:57, eval 07:12): test 0.517 (cont_mse_s0 on the normal
+  pool: 0.478); force stops unchanged (~0.46-0.6), WM stop recall still ~0 -> data alone does not close the gap.
+  ALL WORK DONE; nothing running from this session. Report final: notes/MORNING_REPORT.md.
