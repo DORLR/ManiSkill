@@ -26,7 +26,8 @@ import torch
 import torch.nn as nn
 
 HIST = 8
-ACT_SCALE = np.array([1.2, 1.0, 1.0, 0.08, 0.08, 0.08], np.float32)  # mm per step (v2)
+ACT_SCALE = np.array([0.9, 0.9, 0.9, 0.08, 0.08, 0.08], np.float32)  # mm per step (PiPER: 0.9 mm, Handoff 1.2;
+# the 3-D translation norm <= 0.9 mm is applied by contact_rules.limit_action_* in the environment step)
 BOX = np.array([55.0, 14.0, 14.0, 3.0, 3.0, 3.0], np.float32)       # mm box around g (v2)
 U_CAP = 2.0
 NOISE_STD = 0.1
@@ -52,6 +53,9 @@ XG0_AXIAL_MM = -(L_HOVER_NOM_MM + HOVER_GAP_MM)  # Policy-frame start axial coor
 EPS_LAT_RADIUS_MM = 5.0           # Training lateral offset disk radius (area-uniform, 4-quadrant balanced)
 EPS_AX_MM = 1.5                   # Training axial offset half-range (covers +-1 mm grasp jitter + camera plane noise)
 EPS_ROT_MM = 0.75                 # Training rotation offset 3D-norm max at ROT_LEVER (~2.53 deg; covers real max ~2.3 deg)
+# PiPER episode start box in g (Handoff 1.2): axial U[-35, -25] mm, lateral U[-2, 2] mm each, rotation 0
+XG0_AX_RANGE_MM = (-35.0, -25.0)
+XG0_LAT_HALF_MM = 2.0
 FREE_SPACE_GATE_MM = 4.0          # face_rel < -gate => contact-free; WM uses linear free-space kinematics
 # Fixed, repeatable grasp (environment's narrow-pitch band center + fixed grasp position) + small jitter
 FIXED_GRASP_PITCH_DEG = -35.0
@@ -151,6 +155,11 @@ class RewardCfg:
     w_c: float = 0.0025
     gamma: float = 0.99
     lam: float = 0.95
+    # PiPER (Handoff 2.1/2.2, defaults per Section 5): on the step that ends the episode by success add
+    # bonus x (remaining steps to the horizon) ("remaining") or nothing ("none"); retreat penalty per step in which
+    # rule 2 overrides the action (0.0 = off).
+    terminal_bonus: str = "remaining"
+    retreat_penalty: float = 0.0
 
 
 def strict_pose(x: torch.Tensor, pin_mm: torch.Tensor) -> torch.Tensor:

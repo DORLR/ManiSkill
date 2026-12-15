@@ -193,3 +193,18 @@ Status file: `STATUS_dreamin_piper.md` in the working directory, updated at each
 5. Same resource caps as Section 0 (GPU 0 only, ≤ 60 GB there; ≤ 48 GB RAM hard limit; ≤ 16 threads, nice 19;
    storage3, check df). Ask before raising them.
 6. When the final evaluation is done, write the results report (English file + Chinese summary on screen) and stop.
+
+## 6. Work in parallel with sub-agents (Qingxin, 2026-12-15 ~00:10 Toronto)
+
+"你最好干活也是几个智能体吧分工做了，一个智能体聚合，最后多智能体审核，加快开发进度"
+
+1. You are the integrator. Split the remaining development (Section 4 step 3) into independent pieces with clear
+   interfaces, e.g. (a) episode + contact-rule module in the sim, (b) the same rules + F̂ inside imagination and the
+   terminal-bonus / termination logic in the learning code, (c) WM / critic input changes (cond removal, nogate),
+   (d) the rule-obeying offline collector + force logging, (e) smoke and calibration scripts.
+2. Run them as parallel sub-agents (Agent tool), each in its own git worktree or on disjoint files, each given the
+   relevant handoff sections, the interface it must meet, and the hard rules of Section 0 (no touching others'
+   processes, GPU 0 only, storage3 only, resource caps count for all sub-agents together, no model/reward/rule
+   change beyond this file).
+3. You merge, resolve conflicts, run the unit checks, then the multi-agent review (independent reviewers + referee,
+   Section 4 step 4) on the merged code; fix → re-review until clean; then smoke; then Section 5.

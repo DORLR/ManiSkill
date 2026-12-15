@@ -49,8 +49,16 @@ from blindins.core import (
 
 # Pure-Markov 19D input features per transition (zero copycat history shortcut!):
 #   x(6) + face_rel(1) + u_now(6) + cond(6) = 19
-CAT_WM_IN_DIM = 6 + 1 + 6 + 6
-CAT_WM_FEATURE_MODE = "markov19"
+# PiPER port (Handoff 1.4): the 6-D port/grasp `cond` is removed. The former cond slot is an optional "extra"
+# input of width `extra_dim` (0 in every training run -> 13-D input [x(6), face_rel(1), u_now(6)]; 18 only for the
+# Handoff 2.3 measurement with the last 3 executed command leads). Callers pass (N, extra_dim) tensors as `cond`.
+CAT_WM_BASE_DIM = 6 + 1 + 6
+CAT_WM_IN_DIM = CAT_WM_BASE_DIM
+CAT_WM_FEATURE_MODE = "markov13"
+
+
+def wm_feature_mode(extra_dim: int) -> str:
+    return CAT_WM_FEATURE_MODE if int(extra_dim) == 0 else f"{CAT_WM_FEATURE_MODE}+x{int(extra_dim)}"
 # Feature clamp for u_now: keeps full +/-3.0mm offline pos range AND un-blindfolds rot leads up to U_CAP=2.0mm
 CAT_WM_U_FEAT_CAP = np.array([3.0, 3.0, 3.0, float(U_CAP), float(U_CAP), float(U_CAP)], dtype=np.float32)
 CAT_WM_U_FEAT_CAP.setflags(write=False)
@@ -301,7 +309,8 @@ class CatARWorldModelEnsemble(nn.Module):
         head_hidden: int = 128,
         seed: int = 0,
         default_min_p: float = 0.15,
-        use_free_space_gate: bool = True,
+        use_free_space_gate: bool = False,
+        extra_dim: int = 0,
     ):
         super().__init__()
         bins_t = torch.as_tensor(bins, dtype=torch.float32).detach().cpu().clone()
@@ -335,8 +344,11 @@ class CatARWorldModelEnsemble(nn.Module):
             raise ValueError("A_lin and B_lin must be finite (6, 6) matrices")
         if not (math.isfinite(float(default_min_p)) and float(default_min_p) > 0.0):
             raise ValueError(f"default_min_p must be finite > 0, got {default_min_p}")
-        self.in_dim = int(CAT_WM_IN_DIM)
-        self.feature_mode = CAT_WM_FEATURE_MODE
+        if use_free_space_gate:
+            raise ValueError("PiPER port: the free-space linear law is removed (Handoff 1.4); use_free_space_gate must be False")
+        self.extra_dim = int(extra_dim)
+        self.in_dim = int(CAT_WM_BASE_DIM) + self.extra_dim
+        self.feature_mode = wm_feature_mode(self.extra_dim)
         self.n_members = int(n_members)
         self.width = int(width)
         self.depth = int(depth)
@@ -771,6 +783,7 @@ class CatARWorldModelEnsemble(nn.Module):
                 "n_bins": self.n_bins,
                 "default_min_p": float(self.default_min_p),
                 "use_free_space_gate": bool(self.use_free_space_gate),
+                "extra_dim": int(self.extra_dim),
             },
             "state_dict": {k: v.detach().cpu().clone() for k, v in self.state_dict().items()},
         }
@@ -780,7 +793,8 @@ class CatARWorldModelEnsemble(nn.Module):
         if bundle.get("wm_type") != "cat_ar_resmlp_ens":
             raise ValueError(f"Unexpected wm_type: {bundle.get('wm_type')!r}")
         cfg = bundle["cfg"]
-        if not (cfg.get("feature_mode") == CAT_WM_FEATURE_MODE and int(cfg.get("in_dim", -1)) == CAT_WM_IN_DIM):
+        _xd = int(cfg.get("extra_dim", -1))
+        if not (_xd >= 0 and cfg.get("feature_mode") == wm_feature_mode(_xd) and int(cfg.get("in_dim", -1)) == CAT_WM_BASE_DIM + _xd):
             raise ValueError(
                 f"Incompatible WM bundle feature_mode={cfg.get('feature_mode')!r} in_dim={cfg.get('in_dim')!r}; "
                 f"expected feature_mode={CAT_WM_FEATURE_MODE!r} in_dim={CAT_WM_IN_DIM}."
@@ -798,6 +812,7 @@ class CatARWorldModelEnsemble(nn.Module):
             head_hidden=cfg["head_hidden"],
             default_min_p=float(cfg.get("default_min_p", 0.15)),
             use_free_space_gate=bool(cfg.get("use_free_space_gate", True)),
+            extra_dim=_xd,
         ).to(_resolve_device(device))
         ens.load_state_dict(sd, strict=True)
         ens.eval()

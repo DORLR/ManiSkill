@@ -69,11 +69,22 @@ def pose_from_state(q, H_ref, R):
     return T
 
 
+_EXTRA_SPECS: dict = {}
+
+
+def register_port_spec(name: str, spec) -> None:
+    """Register an extra connector shape (unseen eval suites). `spec` must offer pin_length_m, pin_boxes,
+    housing_box, housing_half_size_m, and work with ports.partition_socket (a WMInsertion-v2 PortSpec-like)."""
+    _EXTRA_SPECS[str(name)] = spec
+
+
 def port_spec(name: str):
-    """A-D from WMInsertion-v2 ports.py; unseen shapes (F.., G..) from blindins.unseen_shapes / wm.sim.ports_ext."""
+    """A-D from WMInsertion-v2 ports.py; extra shapes registered with register_port_spec."""
     from mani_skill.envs.tasks.tabletop.wminsertion_v2 import ports
     if name in ports.PORT_SPECS:
         return ports.PORT_SPECS[name]
+    if name in _EXTRA_SPECS:
+        return _EXTRA_SPECS[name]
     raise KeyError(f"unknown port {name!r}; register unseen shapes first")
 
 

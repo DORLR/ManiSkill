@@ -19,8 +19,10 @@ import torch
 import torch.nn as nn
 
 from blindins.cat_wm import (
+    CAT_WM_BASE_DIM,
     CAT_WM_FEATURE_MODE,
     CAT_WM_IN_DIM,
+    wm_feature_mode,
     CAT_WM_U_FEAT_CAP,
     PreLNResBlock,
     _fork_cuda_devices,
@@ -75,7 +77,8 @@ class ContMSEWorldModelEnsemble(nn.Module):
         head_hidden: int = 128,
         seed: int = 0,
         default_min_p: float = 0.15,
-        use_free_space_gate: bool = True,
+        use_free_space_gate: bool = False,
+        extra_dim: int = 0,
     ):
         super().__init__()
         dx_sd_t = torch.as_tensor(dx_sd, dtype=torch.float32).detach().cpu().clone()
@@ -95,8 +98,11 @@ class ContMSEWorldModelEnsemble(nn.Module):
             raise ValueError("A_lin and B_lin must be finite (6, 6) matrices")
         if not (math.isfinite(float(default_min_p)) and float(default_min_p) > 0.0):
             raise ValueError(f"default_min_p must be finite > 0, got {default_min_p}")
-        self.in_dim = int(CAT_WM_IN_DIM)
-        self.feature_mode = CAT_WM_FEATURE_MODE
+        if use_free_space_gate:
+            raise ValueError("PiPER port: the free-space linear law is removed (Handoff 1.4); use_free_space_gate must be False")
+        self.extra_dim = int(extra_dim)
+        self.in_dim = int(CAT_WM_BASE_DIM) + self.extra_dim
+        self.feature_mode = wm_feature_mode(self.extra_dim)
         self.n_members = int(n_members)
         self.width = int(width)
         self.depth = int(depth)
@@ -431,6 +437,7 @@ class ContMSEWorldModelEnsemble(nn.Module):
                 "head_hidden": self.head_hidden,
                 "default_min_p": float(self.default_min_p),
                 "use_free_space_gate": bool(self.use_free_space_gate),
+                "extra_dim": int(self.extra_dim),
             },
             "state_dict": {k: v.detach().cpu().clone() for k, v in self.state_dict().items()},
         }
@@ -440,7 +447,8 @@ class ContMSEWorldModelEnsemble(nn.Module):
         if bundle.get("wm_type") != "cont_mse_resmlp_ens":
             raise ValueError(f"Unexpected wm_type: {bundle.get('wm_type')!r}")
         cfg = bundle["cfg"]
-        if not (cfg.get("feature_mode") == CAT_WM_FEATURE_MODE and int(cfg.get("in_dim", -1)) == CAT_WM_IN_DIM):
+        _xd = int(cfg.get("extra_dim", -1))
+        if not (_xd >= 0 and cfg.get("feature_mode") == wm_feature_mode(_xd) and int(cfg.get("in_dim", -1)) == CAT_WM_BASE_DIM + _xd):
             raise ValueError(
                 f"Incompatible WM bundle feature_mode={cfg.get('feature_mode')!r} in_dim={cfg.get('in_dim')!r}"
             )
@@ -455,6 +463,7 @@ class ContMSEWorldModelEnsemble(nn.Module):
             head_hidden=cfg["head_hidden"],
             default_min_p=float(cfg.get("default_min_p", 0.15)),
             use_free_space_gate=bool(cfg.get("use_free_space_gate", True)),
+            extra_dim=_xd,
         ).to(_resolve_device(device))
         ens.load_state_dict(sd, strict=True)
         ens.eval()

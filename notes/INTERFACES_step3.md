@@ -1,0 +1,47 @@
+# Step 3 interfaces (integrator: main session). Sub-agents MUST meet these and MUST NOT edit files they do not own.
+
+Repo root `R = /mnt/storage3/qingxin/dreamin_piper`. Python: `R/envs/wmins_piper/bin/python`.
+Run code with `PYTHONPATH=R:R/dreamin` (packages `piper_sim`, `blindins`). `dreamin/` = verbatim DreamIn v2 copy
+(commit e3f15c2) being ported; `git diff e3f15c2 -- dreamin/` shows every port change.
+
+## Already done (owned by the integrator; read, import, do not edit)
+- `piper_sim/cell.py` PiPER cell physics (validated, notes/gate_report.md). Delay U[0,40] ms (Qingxin decision).
+- `piper_sim/insertion.py`: `PiperInsertion` (one per worker process; caches one articulation per port),
+  `EpisodeSpec`, `sample_episode_spec(rng, port, hole_yz_m, eps, u_cap, xg0=None, seed=None)` (start box, grasp
+  jitter, cell params, k_ep U[3,6]), `register_port_spec(name, spec)`, `SCALE`, `FORCE_STOP_N`.
+  `env.reset(spec)` -> x0 (mm, lever-mm, from joint readings); `env.pin_mm`; `env.truth()`; `env.force_port()`.
+- `dreamin/blindins/contact_rules.py`: rules numpy + torch (`limit_action_np/_t`, `apply_rules_np/_t`,
+  `RuleStateNP`, `init_rule_state_t`, `f_hat_np/_t`, `apply_cmd_limits_np`), constants (F_STOP_N 14.7,
+  STRICT_HOLD_STEPS 10, ...).
+- `dreamin/blindins/piper_episode.py`: `PiperEpisode(env, spec)`; `.step(a_mm)` applies limit -> rules -> cmd limits
+  (BOX around g, u_cap) -> IK -> 5 ticks; returns a record dict (x, cmd_exec, a_exec, f_ax, f_hat, f_ax_next,
+  f_true_ax_next, fmax_ax, fmax_lat, rule1, rule2, touch_set, entered, strict_true, held, success, fail_force, ...);
+  attributes `.x .cmd .done .success .fail_force .held .t .ik_fails .pin_mm .k_ep .eps .u_cap`. `a_mm` is the policy
+  action in mm (= u * act_scale); the step does the 0.9 mm norm limit itself.
+- `dreamin/blindins/piper_grasps.py`: `load_split_grasps()` -> {"train"(32), "dev"(9), "test"(12)} records with
+  grasp, port, port_id, gid, split, episode_seed, hole_yz_m.
+- `dreamin/blindins/core.py`: ACT_SCALE = [0.9,0.9,0.9,.08,.08,.08]; `XG0_AX_RANGE_MM=(-35,-25)`,
+  `XG0_LAT_HALF_MM=2`; `RewardCfg.terminal_bonus` ("remaining"|"none"), `RewardCfg.retreat_penalty` (0.0).
+- `dreamin/blindins/cat_wm.py`, `cont_wm.py`: the 6-D cond is gone. The old `cond` argument slot is now an "extra"
+  input of width `extra_dim` (constructor arg, default 0 -> 13-D input). Every caller passes a `(N, 0)` float32
+  array/tensor where `cond` used to go (`TransitionBank(cap, cond_dim=0, ...)`). `use_free_space_gate` must be False
+  (constructor raises otherwise). The A_lin/B_lin anchor stays, used only for r_pred in the reward.
+
+## Offline dataset format (collector writes, trainer reads) - `data/piper_train_states.npz`
+Keys: `protocol` = "dreamin_piper_v1" (0-d str), `rot_lever_mm` = 17.0, and per row (one row per step t of a
+trajectory; row t holds the state BEFORE step t): `x` (N,6) f32, `xc` (N,6) f32 = executed command of step t (post rules
+/limits/IK-hold), `dx` (N,6) = x[t+1]-x[t], `traj` (N,) int32 global trajectory id, `t` (N,) int16, `grasp` (N,) int16
+gid, `port` (N,) int8 port id, `pin_mm` (N,) f32, `k_ep` (N,) f32, `u_cap` (N,) f32, `f_ax` (N,) f32 (Bota axial
+reading used by the rules at step t), `f_hat` (N,) f32, `f_ax_next`, `f_true_ax_next`, `fmax_ax`, `fmax_lat` (N,) f32,
+`rule1`, `rule2`, `touch_set`, `entered`, `strict_true` (N,) bool, `mode` (N,) int8 primitive id. No `cond` key.
+Plus `<out>_meta.json` with `complete: true`, protocol, counts, act_scale, box, u_cap_range, rule-fire rates, force
+stats, timing.
+
+## Online transitions (worker -> trainer), same as v2 but cond = (n, 0).
+
+## Resource rules for every sub-agent (Section 0 of HANDOFF; caps are shared by all agents together)
+- Only short tests. Each agent: <= 4 CPU threads (`OMP_NUM_THREADS=4`, Pool workers <= 4), `nice -n 19`, inside
+  `systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0`. GPU: only `CUDA_VISIBLE_DEVICES=0`, < 4 GB,
+  only if needed. Never touch processes you did not start. Write only under R (storage3). Do not git commit.
+- No change to the model, reward, rules or success criterion beyond HANDOFF_dreamin_piper.md. If something seems
+  to need one, stop and report it instead.
