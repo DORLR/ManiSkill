@@ -33,3 +33,13 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   WMInsertion-v2 ports.py, hole offsets from v2 `sample_hole_offset(episode_seed)`, grasp jitter, box start,
   k_ep -> hidden k_b via servo stiffness along the axis (k_s 36-67 N/mm), force stop 14.7 N axial or lateral per
   100 Hz tick); `dreamin/blindins/contact_rules.py` (rules numpy + torch). Step 17 ms, reset 0.04 s.
+- 2026-12-15 ~00:20 Handoff Section 6 applied: integrator + 3 parallel sub-agents on disjoint files
+  (B: dreamin/scripts/train_cam_dyna.py port — imagination rules/F_hat/termination/terminal bonus, critic 25-D,
+  PiPER worker; D: dreamin/scripts/piper_collect_offline.py — touch/retreat/shift collector with force logs;
+  E: piper_eval.py, piper_unseen.py, tests/test_contact_rules.py, piper_wm_cmdhist_check.py). Contract:
+  notes/INTERFACES_step3.md. Integrator-owned shared modules committed (52ed05f).
+  Interpretation choices to report: rule 2 overrides the ACTION (cmd increment) with -0.9 axial (literal), so
+  retreat motion starts after the lead unwinds; z_touch also resets on voluntary back-off to z_touch-1.5;
+  sim F_t = Bota axial (noisy) at last 100 Hz tick; force stop = any tick |F_ax| or |F_lat| > 14.7 N (Ramy's cell
+  has both axial and lateral 14.7 N hard stops); with 0.9 mm/step approach, force jumps 0 -> ~3.8 N in one step so
+  rule 2 usually fires without rule 1 first.
