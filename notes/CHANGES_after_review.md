@@ -2,8 +2,8 @@
 
 Baseline: DreamIn v2 = `dreamin-v2-baselines @ 180f0cb`, copied verbatim in commit `e3f15c2` (`dreamin/`).
 Full diff: `git diff e3f15c2 HEAD -- dreamin/` plus the new files listed below. Provenance table with v2 file:line for
-every touched function: `notes/review_r1_v2fidelity.md` section (a). Decisions by Qingxin: HANDOFF 1-8.1 and
-STATUS; decisions taken by the agent: `notes/DECISIONS_auto.md`.
+every touched function: `notes/review_r1_v2fidelity.md` section (a). Decisions by Qingxin: HANDOFF 1-9.7 (Section 9 = simplified design,
+supersedes 1.3, 2.1, 2.2, 5.2, 7.x, 8.1-2/3) and STATUS; decisions taken by the agent: `notes/DECISIONS_auto.md`.
 
 ## 1. Environment (simulator) — new
 
@@ -12,64 +12,74 @@ STATUS; decisions taken by the agent: `notes/DECISIONS_auto.md`.
 | ManiSkill Franka + CAD-free board replaced by a sapien 3 (PhysX CPU) PiPER cell: BRAID 50 ms linear interpolation of the 20 Hz command, transport delay U[0,40] ms, stick-slip deadband on the encoder readings, hidden 6-DoF spring chain between encoders and tool, servo stiffness, gravity off, Bota force = contact impulse/dt + noise (sigma U[0.1, 0.4] N per episode, cell.py), 100 Hz ticks | HANDOFF 1.1; delay U[0,40] decided by Qingxin 12-14 (replaces U[45,125]) | `piper_sim/cell.py`, `piper_sim/build_urdf.py`, `piper_sim/validation/*` |
 | Validation gate vs Ramy's records (free motion, rest error, press slope) | HANDOFF 1.1 | `notes/gate_report.md` |
 | Insertion task: same four ports as WMInsertion-v2 (pins 14/16/18/20 mm, 0.5 mm clearance), hole offset `sample_hole_offset(episode_seed)`, layout 45 deg down, goal (0.48, 0, 0.12); per-episode contact stiffness k_ep U[3,6] N/mm via series hidden spring; force stop when any 100 Hz tick has axial or lateral force > 14.7 N | HANDOFF 1.1-1.3, DECISIONS #3, #4 | `piper_sim/insertion.py` |
-| One sim step = limit -> rules -> command limits -> IK -> 5 ticks; success = true strict pose held 10 consecutive steps (terminates); force stop terminates as failure and wins over success on the same step | HANDOFF 1.2; DECISIONS #12 (review R1) | `dreamin/blindins/piper_episode.py` |
+| One sim step = limit -> rules -> command limits -> IK -> 5 ticks; success = strict TRUE pose at the end of a step (terminates, no hold); force stop terminates as failure and wins over success on the same step; the rules read the last tick's Bota reading | HANDOFF 9.2; DECISIONS #12 | `dreamin/blindins/piper_episode.py` |
 | Grasps: same split.json (train 32 / dev 9 / test 12), grasp jitter per episode | HANDOFF 1.2; DECISIONS #5 | `dreamin/blindins/piper_grasps.py` |
 
-## 2. Rules (identical in sim, imagination and on the robot) — new
+## 2. Rules (identical in sim, imagination and on the robot) — new (HANDOFF 9.1)
 
 | change | reason | files |
 |---|---|---|
-| Per-step 3-D translation norm <= 0.9 mm applied to the action before the rules (rotation as v2: tanh x 0.08 bounds the deterministic action, exploration noise unclipped, ~1-2 % of components exceed 0.08) | HANDOFF 1.2; review R2 | `contact_rules.py` `limit_action_*` |
-| Touch registers after 2 consecutive readings >= 1 N (position of the first) or one reading >= 3 N; resets on back-off to z_touch - 1.5 mm | HANDOFF 1.3 + Qingxin answer C; DECISIONS #2 | `contact_rules.py` |
-| Entered = advanced >= 2 mm past z_touch OR x_g axial >= -6 mm | HANDOFF 7.4 + Qingxin Q2 and correction | same |
-| Rule 1 (F >= 1 N, not entered): lateral/rotational action zeroed; Rule 2 (F >= 3 N, not entered): action overridden by (-0.9, 0, ...) until back 1.5 mm behind z_touch | HANDOFF 1.3; DECISIONS #1 | same |
-| Rule force F_t = Bota axial reading at the last tick of the step | DECISIONS #3 | `piper_episode.py` |
+| Per-step 3-D translation norm <= 0.9 mm applied to the action before the rules (rotation as v2: tanh x 0.08 bounds the deterministic action, exploration noise unclipped) | HANDOFF 1.2 | `blindins/contact_rules.py` |
+| R2: F_t >= 3 N (not already retreating) -> actions replaced by (-0.9, 0, 0, 0, 0, 0) until the axial position is 1.5 mm behind the R2 position, then the policy resumes | 9.1 | same |
+| R1: otherwise F_t >= 1 N -> lateral and rotation components of the action set to 0 | 9.1 | same |
+| F_t = axial force at the end of step t: Bota reading at the last tick (sim / robot), WM force + Bota noise (imagination) | 9.1 | `piper_episode.py`, `train_cam_dyna.py` |
 
-## 3. Imagination — changed
+## 3. Episode end, reward and imagination — changed (HANDOFF 9.2, 9.3)
 
 | change | reason | files |
 |---|---|---|
-| Same 0.9 mm limit and rules as the sim, driven by F_hat = k_ep * max(0, c_ax - z_block) * [not entered]; z_block = 0 if all pins aligned within 0.8 mm (judged when the tips cross the face, latched while past) else -L | HANDOFF 7, 7.4, answers A/B, 7.7 (0.8 mm chosen on smoke5: rule2 R/P 0.88/0.97, rule1 0.90/0.99 at +-2 steps; 0.5 mm failed P 0.63) | `contact_rules.py`, `train_cam_dyna.py collect_imagined_rollout` |
-| Imagined force stop: k_ep * max(0, c_ax - z_block) > 14.7 N (no entered factor), axial only (sim also stops on lateral; review R5) | answer B | same |
-| Termination (success / force) with done masks; GAE cut at done; finished envs frozen; PPO losses and normalisation statistics over alive steps only (reduces exactly to v2 without termination) | HANDOFF 1.2 | `train_cam_dyna.py` `_compute_gae`, `_masked_mean`, `ppo_update` |
-| Success bonus "remaining" = bonus x (H-1-t) on the success step; retreat penalty flag (0.0) | HANDOFF 2.1, 2.2, 5.2; kept by Qingxin 8.1-2 | `core.py RewardCfg`, `train_cam_dyna.py` |
-| Force stop gives value 0 with no penalty (new; v2 had no termination) | kept by Qingxin 8.1-3; smoke gate: force-stop rates ~0 | same |
+| Termination: success = strict pose at the end of a step; force stop (sim any tick axial or lateral > 14.7 N; imagination predicted noisy axial F > 14.7 N) = failure; both -> failure. Imagination judges strict on the WM-predicted encoder pose (no true pose there); the sim/eval-vs-encoder mismatch is reported | 9.2; Qingxin 12-15 (keep true pose, report mismatch); DECISIONS #16 | `piper_episode.py`, `train_cam_dyna.py` |
+| Terminal reward r_T / (1 - gamma) on the done step, r_T = v2 per-step reward of that step; on a force-stop step r_T excludes the strict +1; truncation at 240 bootstraps as v2 | 9.2; Qingxin 12-15 | `train_cam_dyna.py` |
+| GAE cut at done; finished envs frozen; PPO losses and normalisation statistics over alive steps only (reduces exactly to v2 without termination) | 9.2 | `train_cam_dyna.py` |
+| Imagination force: WM force output (same member choice as dx: Cont TS1 member, Cat member mean) + N(0, sigma_ep^2), sigma_ep ~ U[0.1, 0.4] N per env; F_0 = free-air noise | 9.3 | `train_cam_dyna.py` |
 
 ## 4. Networks: inputs / outputs
 
 | change | reason | files |
 |---|---|---|
-| WM input 19-D -> 13-D [x(6), face_rel, u_now(6)]: grasp condition (6) removed; output unchanged | HANDOFF 1.4 | `cat_wm.py`, `cont_wm.py` |
-| WM free-space gate removed (constructor raises if on); linear anchor kept only for r_pred (v2 nogate path); WM training mask min_fr -40 mm | HANDOFF 1.4; review R10, R19 | same, `train_cam_dyna.py` |
-| Optional extra WM input width (0 in production; 18 only for the command-history measurement) | HANDOFF 2.3 / 5.2 | same, `scripts/piper_wm_cmdhist_check.py` |
-| Critic privileged input 32-D -> 25-D (pin column and grasp condition removed). The critic can still infer the pin length (= port) as fr - x0 | HANDOFF 1.4; kept by Qingxin 8.1-1 (review R3) | `train_cam_dyna.py pack_priv` |
-| Policy o23 / GRU 192 unchanged | HANDOFF 1.4 | — |
-| ACT_SCALE translation 1.2/1.0/1.0 -> 0.9/0.9/0.9 mm (std now in the same mm units on all axes) | interpretation of HANDOFF 1.2; review R18 | `core.py` |
-| Bug fix: zero-width cond reshape in gate-0 diagnostics | needed for 13-D | `cat_wm.py` |
+| Policy observation = x_g (6 numbers, goal frame) per step; GRU 192; normalisation by fixed v2-rule statistics; the 17 other o23 numbers (cmd - x, last executed action, coverage) and their builders deleted | HANDOFF 9.7 | `gru_policy.py`, `core.py`, `train_cam_dyna.py`, `piper_eval.py` |
+| Critic: privileged 25-D input (32-D v2 minus pin and grasp condition; the pin is still inferable as fr - x0, kept by Qingxin) + the 6-D policy observation | HANDOFF 1.4, 8.1-1, 9.7; DECISIONS #13 | `train_cam_dyna.py pack_priv`, `gru_policy.py` |
+| WM input 19-D -> 13-D [x(6), face_rel, u_now(6)] (grasp condition removed); free-space gate removed (linear anchor kept for r_pred, v2 nogate path) | HANDOFF 1.4 | `cat_wm.py`, `cont_wm.py` |
+| WM output: dx (unchanged) + F_t+1 (noise-free axial force at the end of the step). Cont: 7th output of the MSE head; Cat: small MSE head on the shared trunk; force normalised by its std (stored in the bundle); loss weight 1 | HANDOFF 9.3; DECISIONS #15 | `cat_wm.py`, `cont_wm.py` |
+| ACT_SCALE translation 1.2/1.0/1.0 -> 0.9/0.9/0.9 | interpretation of HANDOFF 1.2 | `core.py` |
+| Optional extra WM input width only in the command-history measurement script (result 0.84 / 0.83 >= 0.7: input unchanged) | HANDOFF 2.3 / 5.2 | `scripts/piper_wm_cmdhist_check.py` |
 
 ## 5. Data
 
 | change | reason | files |
 |---|---|---|
-| Offline pool: same size (32 grasps x 40 trajectories x 120 steps = 153,600 rows, 4 jitter blocks) but rule-obeying scripted primitives (search 35 %, hole entry 30 %, free air 20 %, rot 15 %), executed command stored, force / F_hat / alignment logged; npz protocol `dreamin_piper_v1`; collector seed 20261214 | HANDOFF 1.5; DECISIONS #8 | `scripts/piper_collect_offline.py` |
-| Last row of each offline trajectory is not a WM transition (as v2) | review R41 | `cat_wm.py` |
+| Offline pool: same size (32 grasps x 40 trajectories x 120 steps = 153,600 rows, 4 jitter blocks), collected under the two rules with scripted primitives (search 35 %, hole entry 30 %, free air 20 %, rot 15 %); executed command, readings, noise-free force and per-row Bota sigma stored; protocol `dreamin_piper_v1`; collector seed 20261214 | HANDOFF 1.5, 9.4; DECISIONS #8 | `scripts/piper_collect_offline.py` |
+| The terminal step of each offline trajectory (success / force stop) is a WM transition (stored dx), unlike v2 | review S9 (parity P2) | `cat_wm.py`, callers |
 
 ## 6. Training settings
 
 | change | reason | files |
 |---|---|---|
-| Runs: cont_mse_s{0,1,2}, cat_ar_mp03_s{0,1,2}, cat_ar_mp15_s0; 18 rounds x 96 online episodes; ensemble 5; everything else v2 (PPO, GAE, WM schedule, round structure) | HANDOFF 5.1; v2_run_stage1/2.sh; DECISIONS #10 (review R16) | `scripts/piper_pipeline.sh` |
-| Start box x_g axial U[-35,-25] mm, lateral +-2 mm; u_cap U[1.25,2] train, 2.0 eval; horizon 240 | HANDOFF 1.2 | `core.py`, `train_cam_dyna.py` sampler |
-| Only Cont / Cat GRU modes ported (modelfree, MLP, IL and stress lanes not ported) | HANDOFF 1.4 / 5.1 name Cont and Cat only; review R7 | `train_cam_dyna.py` |
-| Resume refuses mismatching reward settings or rule constants | review R17 | `train_cam_dyna.py` |
+| Runs: cont_mse_s{0,1,2}, cat_ar_mp03_s{0,1,2}, cat_ar_mp15_s0; 18 rounds x 96 online episodes; ensemble 5; PPO, GAE, WM schedule, round structure as v2 | HANDOFF 5.1; v2_run_stage1/2.sh; DECISIONS #10 | `scripts/piper_pipeline.sh` |
+| Start box x_g axial U[-35,-25] mm, lateral +-2 mm; u_cap U[1.25,2] train, 2.0 eval; horizon 240 | HANDOFF 1.2 | `core.py`, `train_cam_dyna.py` |
+| Only the Cont / Cat GRU modes exist (MLP and model-free lanes deleted) | HANDOFF 1.4 / 5.1 | `train_cam_dyna.py` |
+| Resume refuses mismatching rule constants / Bota sigma range | review R17 | `train_cam_dyna.py` |
+| Per-round telemetry: WM-force rule agreement on the policy's own episodes (9.5), force-stop rates (imagined, sim axial / lateral), rule rates, critic explained variance, true-vs-encoder strict mismatch | 9.5 | `train_cam_dyna.py` |
 
 ## 7. Evaluation
 
 | change | reason | files |
 |---|---|---|
-| Same suites, episode lists and injection sizes as v2 (dev 90, dev_inj 90, test 180, test_inj 180, unseen_f 72, unseen_g 276; verified against v2 archives); no look/hover/camera phase: eps sampled as in v2's error model; *_inj = independent scenes + area-uniform 0-5 mm lateral injection | HANDOFF 1.2 "same eval"; DECISIONS #6, #7, #11 (review R15) | `scripts/piper_eval.py`, `blindins/piper_unseen.py` |
-| Metric "strict" = success (strict pose held 10 steps); dev selection logic unchanged | HANDOFF 1.2; review R20 | `scripts/v2_select_dev.py` |
-| F vs F_hat rule agreement (sec. 7.2) and force-stop agreement logged | HANDOFF 7.2 | `piper_eval.py`, `train_cam_dyna.py` |
+| Same suites, episode lists and injection sizes as v2 (dev 90, dev_inj 90, test 180, test_inj 180, unseen_f 72, unseen_g 276); *_inj = independent scenes + area-uniform 0-5 mm lateral injection; no look/hover/camera phase (eps from v2's error model) | HANDOFF 1.2; DECISIONS #6, #11 | `scripts/piper_eval.py`, `blindins/piper_unseen.py` |
+| Metric "strict" = success (strict pose at the end of a step); dev selection logic unchanged; force-stop rate with axial / lateral split per suite | 9.2, 9.5 | `piper_eval.py`, `v2_select_dev.py` |
+| straight_push baseline steers on x_g only | 9.7; DECISIONS #14 | `closed_loop_spiral.py` |
+| 9.5 collector-data check: one-step WM force + noise vs the true reading, R1 / R2 agreement | 9.5 | `scripts/piper_wm_force_check.py`, `blindins/force_agreement.py` |
+
+## 7b. Deleted (HANDOFF 9.6: obsolete code removed, not flagged)
+
+- Section 7 imagination force formula F_hat, per-pin alignment test, alignment latch, 0.8 mm tolerance, imagined stop
+  formula, "entered" (z_touch + 2 mm, near-seat x_g >= -6 mm), two-reading touch filter, z_touch reset, per-episode
+  imagined k_ep and pin layouts, the 10-step strict hold, the "remaining steps" success bonus and the retreat-penalty
+  flag, with their tests, npz keys and metrics.
+- Policy features cmd - x, last executed action, coverage (o23 -> 6) and the 8-frame stack builders; MLPPolicy and the
+  MLP critic; the model-free training lane; no-op CLI flags; the BC warm-start path.
+- Unused v2 modules: dreamerv3, gen_policy, norender, wm_glue, v2 eval / collector / smoke scripts and stage shell
+  scripts, camera / hover helpers (originals stay in `third_party/ms_dreamin-v2-baselines` and git history).
 
 ## 8. Review findings and their resolution
 

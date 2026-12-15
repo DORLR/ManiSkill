@@ -39,25 +39,28 @@ def _make_data(n_traj: int = 300, T: int = 24, seed: int = 0):
     """Flat offline-npz-like rows; x[t+1] = x[t] + 0.5 * (xc[t] - x[t]); f_true_ax_next[t] = 3 max(0, x_ax[t] + 16)."""
     rng = np.random.default_rng(seed)
     lead_sd = np.array([0.8, 0.5, 0.5, 0.05, 0.05, 0.05])
-    xs, xcs = [], []
+    xs, xcs, dxs = [], [], []
     for _ in range(n_traj):
         x = np.zeros((T, 6))
         xc = np.zeros((T, 6))
         x[0, 0] = rng.uniform(-21.0, -13.0)
         x[0, 1:3] = rng.uniform(-3.0, 3.0, 2)
+        dx = np.zeros((T, 6))
         for t in range(T):
             xc[t] = x[t] + rng.normal(0.0, 1.0, 6) * lead_sd
             xc[t, 0] = x[t, 0] + rng.uniform(-0.8, 1.0)
+            dx[t] = 0.5 * (xc[t] - x[t])  # stored for every row, also the last one (no x[T])
             if t + 1 < T:
-                x[t + 1] = x[t] + 0.5 * (xc[t] - x[t])
+                x[t + 1] = x[t] + dx[t]
         xs.append(x)
         xcs.append(xc)
+        dxs.append(dx)
     x = np.concatenate(xs).astype(np.float32)
     xc = np.concatenate(xcs).astype(np.float32)
     traj = np.repeat(np.arange(n_traj), T)
     t_arr = np.tile(np.arange(T), n_traj)
     return {
-        "x": x, "xc": xc, "traj": traj, "t": t_arr,
+        "x": x, "xc": xc, "dx": np.concatenate(dxs).astype(np.float32), "traj": traj, "t": t_arr,
         "pin_mm": np.full(len(x), PIN, np.float32),
         "f_true_ax_next": _force(x[:, 0]).astype(np.float32),
     }
@@ -66,7 +69,7 @@ def _make_data(n_traj: int = 300, T: int = 24, seed: int = 0):
 def _extract(z):
     cond = np.zeros((len(z["x"]), 0), np.float32)
     mask = np.ones(len(z["x"]), bool)
-    return extract_1step_transitions(z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], mask, z["f_true_ax_next"])
+    return extract_1step_transitions(z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], mask, z["f_true_ax_next"])
 
 
 def _tensors(tr):
@@ -116,8 +119,10 @@ def test_extract_returns_force_rows():
     assert f.shape == (len(hx),) and f.dtype == np.float32
     np.testing.assert_allclose(f, _force(hx[:, -1, 0]), atol=1e-5)
     np.testing.assert_allclose(dx, 0.5 * (_cmd - hx[:, -1]), atol=1e-5)
+    # every row t >= 3 is a transition, including the last row of each trajectory
+    assert len(hx) == 20 * (10 - 3)
     # empty extraction keeps the 7-tuple
-    short = {k: v[:3] for k, v in z.items()}
+    short = {k: v[:3] for k, v in z.items()}  # 3 rows < history of 4
     assert len(_extract(short)) == 7 and _extract(short)[6].shape == (0,)
 
 

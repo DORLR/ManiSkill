@@ -896,6 +896,7 @@ class CatARWorldModelEnsemble(nn.Module):
 def extract_1step_transitions(
     x: np.ndarray,
     xc: np.ndarray,
+    dx: np.ndarray,
     pin: np.ndarray,
     cond: np.ndarray,
     traj: np.ndarray,
@@ -908,9 +909,11 @@ def extract_1step_transitions(
        hist_x  = x[t0-3..t0]           (M, 4, 6)
        hist_xc = xc[t0-3..t0-1]        (M, 3, 6)
        cmd     = xc[t0]                (M, 6)
-       dx      = x[t0+1] - x[t0]       (M, 6)
+       dx      = dx[t0]                (M, 6)  stored x_next - x of step t0 (the npz `dx` column), so the
+                                               last row of a trajectory (success / force-stop) is kept
        f       = f[t0]                 (M,)  noise-free axial force at the end of step t0 (the offline npz
                                               key `f_true_ax_next`), same rows as dx
+    Rows t0-3..t0 must be consecutive steps of one trajectory with mask True.
     Returns (hist_x, hist_xc, cmd, cond, pin, dx, f).
     """
     if int(hist_back) < 1:
@@ -923,41 +926,35 @@ def extract_1step_transitions(
     f_arr = np.asarray(f)
     if f_arr.shape != (N,):
         raise ValueError(f"f must have shape ({N},), got {f_arr.shape}")
-    if N < hist_back + 2:
-        return (
-            np.zeros((0, hist_back + 1, 6), np.float32),
-            np.zeros((0, hist_back, 6), np.float32),
-            np.zeros((0, 6), np.float32),
-            np.zeros((0, cond.shape[1]), np.float32),
-            np.zeros((0,), np.float32),
-            np.zeros((0, 6), np.float32),
-            np.zeros((0,), np.float32),
-        )
+    dx_arr = np.asarray(dx)
+    if dx_arr.shape != (N, 6):
+        raise ValueError(f"dx must have shape ({N}, 6), got {dx_arr.shape}")
+    empty = (
+        np.zeros((0, hist_back + 1, 6), np.float32),
+        np.zeros((0, hist_back, 6), np.float32),
+        np.zeros((0, 6), np.float32),
+        np.zeros((0, cond.shape[1]), np.float32),
+        np.zeros((0,), np.float32),
+        np.zeros((0, 6), np.float32),
+        np.zeros((0,), np.float32),
+    )
+    if N < hist_back + 1:
+        return empty
     step_ok = (traj[:-1] == traj[1:]) & (t_i64[1:] == t_i64[:-1] + 1) & mask_b[:-1] & mask_b[1:]
     bad_cs = np.concatenate([[0], np.cumsum((~step_ok).astype(np.int32))])
-    span = hist_back + 1
-    seg_ok = (bad_cs[span:N] - bad_cs[: N - span]) == 0
+    seg_ok = (bad_cs[hist_back:N] - bad_cs[: N - hist_back]) == 0
     starts = np.flatnonzero(seg_ok) + hist_back
     if len(starts) == 0:
-        return (
-            np.zeros((0, hist_back + 1, 6), np.float32),
-            np.zeros((0, hist_back, 6), np.float32),
-            np.zeros((0, 6), np.float32),
-            np.zeros((0, cond.shape[1]), np.float32),
-            np.zeros((0,), np.float32),
-            np.zeros((0, 6), np.float32),
-            np.zeros((0,), np.float32),
-        )
+        return empty
     hx_idx = starts[:, None] + np.arange(-hist_back, 1)[None, :]   # [t0-3, t0-2, t0-1, t0]
     hxc_idx = starts[:, None] + np.arange(-hist_back, 0)[None, :]  # [t0-3, t0-2, t0-1]
-    dx = (x[starts + 1] - x[starts]).astype(np.float32)
     return (
         x[hx_idx].astype(np.float32),
         xc[hxc_idx].astype(np.float32),
         xc[starts].astype(np.float32),
         cond[starts].astype(np.float32),
         pin[starts].astype(np.float32),
-        dx,
+        dx_arr[starts].astype(np.float32),
         f_arr[starts].astype(np.float32),
     )
 
@@ -1439,7 +1436,7 @@ def _run_gate0_impl(
     # 2b. Held-out non-test VAL Hole-Sealing Canary: true faceplate drop-in recall vs solid-steel stop rate
     val_dropin_canary = {}
     hx_v, _hxc_v, cmd_v, cd_v, pn_v, dx_v, _f_v = extract_1step_transitions(
-        z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], in_val, z["f_true_ax_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], in_val, z["f_true_ax_next"]
     )
     if len(hx_v) > 0:
         vx0 = hx_v[:, -1]

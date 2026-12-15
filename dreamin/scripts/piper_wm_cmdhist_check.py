@@ -133,6 +133,7 @@ def main() -> None:
     if "protocol" in z.files and str(z["protocol"]) != "dreamin_piper_v1":
         raise ValueError(f"unexpected protocol {z['protocol']}")
     x, xc, pin = z["x"].astype(np.float32), z["xc"].astype(np.float32), z["pin_mm"].astype(np.float32)
+    dx_all = z["dx"].astype(np.float32)
     traj, t_arr = z["traj"].astype(np.int64), z["t"].astype(np.int64)
     ids = np.unique(traj)
     rng = np.random.default_rng(20261208)
@@ -141,8 +142,8 @@ def main() -> None:
     ws = workspace_mask_np(x, pin, min_fr_mm=args.min_fr_mm)
     cond0 = np.zeros((len(x), 0), np.float32)
     f_next = z["f_true_ax_next"].astype(np.float32)
-    fit = extract_1step_transitions(x, xc, pin, cond0, traj, t_arr, (~is_val) & ws, f_next)
-    val = extract_1step_transitions(x, xc, pin, cond0, traj, t_arr, is_val & ws, f_next)
+    fit = extract_1step_transitions(x, xc, dx_all, pin, cond0, traj, t_arr, (~is_val) & ws, f_next)
+    val = extract_1step_transitions(x, xc, dx_all, pin, cond0, traj, t_arr, is_val & ws, f_next)
     if args.max_rows and len(fit[0]) > args.max_rows:
         sel = np.random.default_rng(1).choice(len(fit[0]), args.max_rows, replace=False)
         fit = tuple(a[sel] for a in fit)

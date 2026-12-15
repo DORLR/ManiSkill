@@ -105,3 +105,7 @@ Done by the integrator (HEAD): `blindins/contact_rules.py` (R1/R2 only) and `bli
   success if strict at the end of the step, both -> failure; terminal reward r_T / (1 - gamma) on the done step
   (r_T = v2 per-step reward of that step); truncation at H bootstraps as v2. Critic: privileged input unchanged (25-D);
   its observation input becomes the 6-D policy obs.
+- Correction (review S9-04): policy / critic observation normalisation uses fixed statistics set once with the v2 rule
+  (column mean / std, std < 1e-2 -> 1), not running statistics. Offline npz keys (collector, Section 9): x, xc, dx, t,
+  traj, grasp, port, pin_mm, k_ep, u_cap, f_ax, f_ax_next, f_true_ax_next, bota_sigma, fmax_ax, fmax_lat, rule1, rule2,
+  r2_fire, strict_true, mode, protocol (no f_hat / touch_set / entered / aligned / f_stop_hat).

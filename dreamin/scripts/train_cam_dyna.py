@@ -1271,10 +1271,10 @@ def main() -> None:
     fit_mask = (~is_test) & (~val_mask) & ws
     val_tr_mask = (~is_test) & val_mask & ws
     hx_f, hxc_f, cmd_f, cd_f, pn_f, dx_f, f_f = extract_1step_transitions(
-        z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], fit_mask, f=z["f_true_ax_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], fit_mask, f=z["f_true_ax_next"]
     )
     hx_v, hxc_v, cmd_v, cd_v, pn_v, dx_v, f_v = extract_1step_transitions(
-        z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], val_tr_mask, f=z["f_true_ax_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], val_tr_mask, f=z["f_true_ax_next"]
     )
     if len(hx_f) < 1000 or len(hx_v) < 100:
         raise RuntimeError(f"Insufficient transitions: fit={len(hx_f)}, val={len(hx_v)}")
@@ -1285,10 +1285,10 @@ def main() -> None:
     free_fit_mask = (~is_test) & (~val_mask) & (fr_all < -float(FREE_SPACE_GATE_MM)) & finite_fs
     free_val_mask = (~is_test) & val_mask & (fr_all < -float(FREE_SPACE_GATE_MM)) & finite_fs
     hx_fs, _hxc_fs, cmd_fs, _cd_fs, pn_fs, dx_fs, _f_fs = extract_1step_transitions(
-        z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], free_fit_mask, f=z["f_true_ax_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], free_fit_mask, f=z["f_true_ax_next"]
     )
     hx_fsv, _hxc_fsv, cmd_fsv, _cd_fsv, pn_fsv, dx_fsv, _f_fsv = extract_1step_transitions(
-        z["x"], z["xc"], z["pin_mm"], cond, z["traj"], z["t"], free_val_mask, f=z["f_true_ax_next"]
+        z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], free_val_mask, f=z["f_true_ax_next"]
     )
     A_lin, B_lin = fit_free_space_anchor(hx_fs, cmd_fs, dx_fs, pin_mm=pn_fs)
     _free_fit = ((hx_fs[:, -1, 0] + pn_fs) < -float(FREE_SPACE_GATE_MM)) & ((hx_fs[:, -1, 0] + pn_fs + dx_fs[:, 0]) < -1.0)
