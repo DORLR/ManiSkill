@@ -59,3 +59,6 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   Selected on smoke5 (36 trajs): 0.5 -> rule2 R/P(+-2) 0.96/0.63 FAIL; 0.8 -> rule2 0.88/0.97, rule1 0.90/0.99.
   Condition (7.7): re-check on FRESH data (new collector episodes + the policy's own trajectories), both rules
   R and P >= 0.8 within +-2 steps, else stop and ask. Unit tests 18/18 (contact rules), 6/6 (trainer).
+- 2026-12-15 ~02:40 HANDOFF Section 8 read: no more questions on tuning-level choices (logged in
+  notes/DECISIONS_auto.md); finish review loop, write notes/CHANGES_after_review.md, print CHANGE REPORT READY,
+  then smoke + launch. Review round 1 running (4 reviewers: spec, v2 fidelity, physics, parity/leaks).

@@ -256,3 +256,16 @@ Per-pin alignment tolerance inside F̂ = 0.8 mm (0.5 mm clearance + ~0.3 mm read
 check (0.5 mm: rule 2 R/P 0.96/0.63 fail; 0.8 mm: 0.88/0.97 and rule 1 0.90/0.99 pass). Because it was picked on that
 data, the smoke re-check must use fresh data (new collector episodes + the policy's own trajectories); pass = recall and
 precision ≥ 0.8 for both rules within ±2 steps; otherwise stop and ask.
+
+## 8. Finish in one go (Qingxin, 2026-12-15 ~02:35 Toronto): "你一口气做完吧，审核完，然后告诉我你改了什么"
+
+1. Stop asking about tuning-level choices. For thresholds, tolerances and formula details of the rules / F̂, pick the
+   option your own measurements support (as you have been recommending), log each such decision with its numbers in
+   `notes/DECISIONS_auto.md`, and keep going. Still stop and ask only for: a hard rule of Section 0; a method-level
+   change (new network input/output, e.g. the WM force head; a reward term change; a success-criterion change); or a
+   failed acceptance check that no tuning-level choice fixes.
+2. Finish development, then the multi-agent review loop until clean.
+3. Right after the review is clean, write `notes/CHANGES_after_review.md`: a complete list of every change versus DreamIn
+   v2 (code, env, rules, reward, WM / policy / critic inputs and outputs, data, training settings), each with the reason
+   and the file(s); plus every review finding and how it was fixed. Then print the line `CHANGE REPORT READY` on screen.
+4. Then continue with the smoke run and Section 5 (launch) without waiting.
