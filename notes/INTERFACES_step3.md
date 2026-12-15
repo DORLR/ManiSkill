@@ -54,3 +54,19 @@ Acceptance check (smoke, sim rollouts): per rule (rule 2: F>=3 & not entered; ru
 from the sim force and from F_hat on the same steps: recall (true fires also fired by F_hat) and precision (F_hat fires
 also fired by true); pass if both >= 0.8 for both rules; count a fire within +-2 steps as matched and also report
 exact-step numbers.
+
+## CHANGE 2026-12-15 ~01:30 (HANDOFF 7.4 + Qingxin answers A/B/C) - supersedes the 00:45 block
+- Rules (sim = imagination = real): `apply_rules_np(a, f_ax, x_ax, st, xg_ax)` / `apply_rules_t(a, f_ax, x_ax, st, xg_ax)`.
+  entered = (z_touch set and x_ax - z_touch >= 2) OR xg_ax >= -6 mm (xg_ax = x_ax + eps_ax). Touch registration needs
+  two consecutive steps with F >= 1 N (z_touch = position of the first); a single F >= 3 N registers at once.
+  New rule state field `pend` (RuleStateNP.pend; torch state dict key "pend"). `entered_np/_t(x_ax, st, xg_ax)`.
+- Imagination force: alignment latch `hole_latch_t(latch_prev, past_prev, x, pins_yz_mm(B,P,2), pin_mask(B,P),
+  pin_mm) -> (latch, past, bottom_blocks)`; init latch=False, past = x0_ax > -L. Per step (pre-step state x_t):
+  latch, past, al = hole_latch_t(...x_t...); F_hat = f_hat_t(x_t, cmd_t, pin, k, entered_t(x_t_ax, st, xg_t_ax), al).
+  Stop after the WM step: update the latch with xn (this updated latch IS the next step's pre-step latch, update once
+  per state), fail = f_stop_t(cmd_exec, pin, k, al_next) > 14.7 (NO entered factor).
+  numpy twins: hole_latch_np, f_stop_np, f_hat_np(x, cmd, pin, k, entered, aligned).
+- Pin layout per port for imagination: `[[1000*v for v in p.center_yz_m] for p in port_spec(port).pins]` (mm, plug
+  frame), padded to P=4 with a mask.
+- PiperEpisode records now also carry `aligned` (bottom_blocks) and `f_stop_hat`. Offline npz adds keys `aligned`
+  (bool) and `f_stop_hat` (f32).

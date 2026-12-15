@@ -20,8 +20,10 @@ from blindins.contact_rules import (
     RuleStateNP,
     apply_cmd_limits_np,
     apply_rules_np,
+    hole_latch_np,
     entered_np,
     f_hat_np,
+    f_stop_np,
     limit_action_np,
 )
 from blindins.core import BOX
@@ -39,6 +41,8 @@ class PiperEpisode:
         self.pin_mm = float(env.pin_mm)
         self.k_ep = float(spec.k_ep_n_per_mm)
         self.rules = RuleStateNP()
+        self.latch, self.past = False, bool(self.x[0] > -self.pin_mm)
+        self.pins_yz_mm = np.array([[1000.0 * v for v in p.center_yz_m] for p in env.port.pins], float)
         self.f_ax = float(env.force_port(noisy=True)[0])   # reading before the first step (free air)
         self.held = 0
         self.t = 0
@@ -53,9 +57,12 @@ class PiperEpisode:
         if self.done:
             raise RuntimeError("step() after done")
         x, cmd = self.x, self.cmd
-        f_hat = f_hat_np(x, cmd, self.pin_mm, self.k_ep, entered_np(float(x[0]), self.rules))   # logged only (Section 7 check)
+        xg_ax = float(x[0] + self.eps[0])
+        self.latch, self.past, aligned = hole_latch_np(self.latch, self.past, x, self.pins_yz_mm, self.pin_mm)
+        # imagination force formula on the sim state, logged only (Section 7 acceptance check)
+        f_hat = f_hat_np(x, cmd, self.pin_mm, self.k_ep, entered_np(float(x[0]), self.rules, xg_ax), aligned)
         a_lim = limit_action_np(a)
-        a_exec, flags = apply_rules_np(a_lim, self.f_ax, float(x[0]), self.rules)
+        a_exec, flags = apply_rules_np(a_lim, self.f_ax, float(x[0]), self.rules, xg_ax)
         cmd_cand = apply_cmd_limits_np(cmd, a_exec, x, self.eps, BOX.astype(np.float64), self.u_cap)
         if self.env.command(cmd_cand):
             cmd_exec = cmd_cand
@@ -72,7 +79,7 @@ class PiperEpisode:
         rec = {
             "t": self.t, "x": x.copy(), "cmd_prev": cmd.copy(), "cmd_exec": np.asarray(cmd_exec, float).copy(),
             "x_next": x_next.copy(), "a_policy": np.asarray(a, float).copy(), "a_exec": a_exec.copy(),
-            "f_ax": self.f_ax, "f_hat": f_hat, "f_ax_next": fr["f_ax"], "f_true_ax_next": fr["f_true_ax"],
+            "f_ax": self.f_ax, "f_hat": f_hat, "f_stop_hat": f_stop_np(cmd, self.pin_mm, self.k_ep, aligned), "aligned": aligned, "f_ax_next": fr["f_ax"], "f_true_ax_next": fr["f_true_ax"],
             "fmax_ax": fr["fmax_ax"], "fmax_lat": fr["fmax_lat"], "f_true_max": fr["f_true_max"],
             "touch_set": flags["touch_set"], "entered": flags["entered"], "rule1": flags["rule1"],
             "rule2": flags["rule2"], "strict_true": tr["strict"], "depth_left_mm": tr["depth_left_mm"],

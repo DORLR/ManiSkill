@@ -242,3 +242,11 @@ happened. Rule change: "entered" is ALSO true when the policy-visible axial posi
 always happen at x_g,ax ≤ −12.5 mm: shortest pin 14 mm minus 1.5 mm axial camera error). When entered, rules 1 and 2
 are off; only the 14.7 N stop remains. This uses only x_g, so it is identical in sim, imagination and on the real robot.
 (A geometric "tips ≥ 2 mm past the face" criterion was considered and dropped: it needs the true pose.)
+
+### 7.6 Three rule fixes from the agent's tests (Qingxin, 2026-12-15 ~02:00 Toronto)
+A. Alignment for F̂ is judged once, when the pin tips cross the face plane from outside, and locked until the tips are
+   back outside the face (readings-based x is 0.5–0.7 mm off laterally inside the hole). Imagination-only.
+B. The 14.7 N stop in imagination uses k_ep · max(0, c_ax − z_block) WITHOUT the "not entered" factor (seated over-push
+   fails as in sim). Rules 1 and 2 keep the factor.
+C. z_touch is set only when two consecutive control-step readings are ≥ 1 N (position of the first); rule 2 (≥ 3 N
+   retreat) still fires on a single reading. Identical in sim, imagination and real.
