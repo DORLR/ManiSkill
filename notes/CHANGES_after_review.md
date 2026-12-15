@@ -175,3 +175,23 @@ imagination Bota noise), the collector's rule-driven retreat, the eval rule coun
 | pipeline minor 1 | retried step overwrote its log | append per attempt |
 | pipeline minor 2/3 | smoke outputs in runs_piper/ would skip training; a failed run stops the pipeline | smoke stays in scratchpad; watcher checks FAIL in pipeline_status.tsv |
 | pipeline nits | workers start together; min-p label; stop precision counts every step above 14.7; sliding on encoder pose | noted; reported where relevant |
+
+## 12. Section 12 (policy observation [x_g, F_obs]) — final (2026-12-15 Toronto)
+
+**What changed**: policy input 7-D = [x + eps, F_obs]; F_obs = |noisy Bota vector| at the last tick of the previous step
+(sim / robot: |F_true + n|; imagination: |F_hat e_ax + n|, n ~ N(0, sigma_ep^2 I3), sigma_ep ~ U[0.1, 0.4] per episode,
+F_obs_0 = one free-air reading); dim 6 normalised by the WM force scale `f_scale` (stored in the policy / checkpoint).
+Critic unchanged (6-D x_g + privileged). No thresholds or overrides from F_obs. Guards: checkpoint / resume require
+input dim 7 and a finite f_scale; eval rejects 6-D checkpoints. Collector also stores `f_obs_next`.
+**Deleted**: the 6-D-only policy path (core.OBS_DIM no longer used by the policy).
+
+**Review** (`notes/review_s12_parity.md`, `notes/review_s12_pipeline.md`; both CLEAN)
+
+| id | finding | resolution |
+|---|---|---|
+| parity minor | free-space gate replaces dx but not the WM force: a small free-air bias enters imagined F_obs (sim free air = |n|, ~0.43 N) | as designed (F_hat = WM prediction); smoke / morning report compare imagined vs sim F_obs levels |
+| parity nits | reset reading and imagination noise change RNG streams | reproducibility only; no change |
+| pipeline minor 1 | caps only in the header comment | launched with the exact systemd-run line (MemoryMax 48G, CPUQuota 1600 %, nice 19) in tmux qingxin-* |
+| pipeline minor 2 | resume does not check --states / eps / members | smoke outputs stay in the scratchpad, never runs_piper/ or data/ |
+| pipeline minor 3 | a failed run stops the pipeline after the others | watcher checks FAIL in pipeline_status.tsv; restart resumes |
+| pipeline nits | Cont min_p label; crashed dev episode counts as failure for all | labels only; <= 4/90 |
