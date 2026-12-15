@@ -70,3 +70,38 @@ exact-step numbers.
   frame), padded to P=4 with a mask.
 - PiperEpisode records now also carry `aligned` (bottom_blocks) and `f_stop_hat`. Offline npz adds keys `aligned`
   (bool) and `f_stop_hat` (f32).
+
+## SECTION 9 + 9.7 CONTRACT (2026-12-15 ~06:30) — supersedes every earlier rule / F_hat / bonus block above
+Done by the integrator (HEAD): `blindins/contact_rules.py` (R1/R2 only) and `blindins/piper_episode.py`.
+- Rules: `apply_rules_np(a, f_ax, x_ax, st)` / `apply_rules_t(a, f_ax, x_ax, st)`; state RuleStateNP(retreating, x_end) /
+  torch dict {"retreating", "x_end"} from `init_rule_state_t(B, device)`; flags {rule1, rule2, r2_fire}.
+  Constants F_R1_N 1, F_R2_N 3, RETREAT_CLEAR_MM 1.5, RETREAT_STEP_MM 0.9, TRANS_STEP_MAX_MM 0.9, F_STOP_N 14.7.
+  Gone: z_touch, pend, entered, alignment, latch, F_hat, f_stop, STRICT_HOLD_STEPS, NEAR_SEAT, F_HAT_ALIGN_TOL.
+- PiperEpisode: success = strict TRUE pose at the end of the step (no hold); force stop wins. Record keys: t, x, cmd_prev,
+  cmd_exec, x_next, a_policy, a_exec, f_ax (reading used by the rules = end of previous step), f_ax_next (reading at the
+  end of this step), f_true_ax_next (noise-free), fmax_ax, fmax_lat, f_true_max, rule1, rule2, r2_fire, strict_true,
+  depth_left_mm, lateral_mm, angle_deg, success, fail_force. Attribute `bota_sigma` (per-episode noise sd, N).
+- WM force output (owner: WM agent; files cat_wm.py, cont_wm.py):
+  * target of transition row t = `f_true_ax_next[t]` (noise-free axial force at the end of step t, N).
+  * `TransitionBank.push_np(hx, hxc, cmd, cond, pin, dx, f, round_id=..., ...)`; `sample()` returns
+    (hx, hxc, cmd, cond, pin, dx, f). `state_dict_cpu` includes f.
+  * transition extraction from an offline npz returns f alongside dx (same rows).
+  * `loss_member_batches` takes 7-tuples, adds MSE on f / F_SCALE (force scale stored in the bundle; set by
+    `set_force_stats(sd)` from the offline data); info gets "f_mse".
+  * `step(hist_x, hist_xc, cmd, cond, pin, min_p=..., return_mi=False, return_force=False)`: with return_force the last
+    returned element is f_next (B,) in N, noise-free, from the SAME member choice as dx (Cont: TS1 member; Cat: member mean
+    of the regression output).
+  * `predict_force(hist_x, hist_xc, cmd, cond, pin)` -> (B,) member-mean force, N (for the 9.5 one-step check).
+- Force agreement metric (owner: collector agent, new module `blindins/force_agreement.py`):
+  `rule_fire_agreement(f_true_reading, f_pred_noisy, tol=2) -> dict` per rule (R1 >= 1 N, R2 >= 3 N): n_true, n_pred,
+  recall/precision exact and +-tol; `merge_agreement(list)`, `agreement_rates(tot)`. Used by the collector check script,
+  the trainer (online episodes) and eval. Prediction "with noise" = WM force + N(0, bota_sigma_episode).
+- Policy (9.7; owner: policy agent; files core.py, gru_policy.py, piper_eval.py, closed_loop_spiral.py if needed):
+  obs per step = x_g = x + eps (6 numbers, goal frame), normalised as v2 (running mean/std over the 6 dims), GRU 192,
+  action 6 (ACT_SCALE unchanged). `BlindGRUPolicy(hidden_dim=192)` takes (B, 6) per step. Coverage / cmd / da features
+  and their builders are deleted. core.RewardCfg: delete terminal_bonus and retreat_penalty fields.
+- Trainer (owner: trainer agent; train_cam_dyna.py, tests/test_trainer_piper.py): imagination with WM force + noise
+  (sigma_ep ~ U[0.1, 0.4] per env), F_0 = N(0, sigma) free-air reading, rules on F_t, stop if noisy F_t+1 > 14.7 N,
+  success if strict at the end of the step, both -> failure; terminal reward r_T / (1 - gamma) on the done step
+  (r_T = v2 per-step reward of that step); truncation at H bootstraps as v2. Critic: privileged input unchanged (25-D);
+  its observation input becomes the 6-D policy obs.

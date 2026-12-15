@@ -321,3 +321,10 @@ rules is not reused for training).
 Implement with sub-agents (Section 6), delete the obsolete code instead of leaving flags, multi-agent review until clean,
 update notes/CHANGES_after_review.md (final, including what was deleted), then smoke. If the 9.5 gates pass, Section 5
 (launch without waiting) applies again.
+
+### 9.7 Policy input: pose + GRU (Qingxin, 2026-12-15 Toronto)
+Policy observation = x_g only (6 numbers: pose of the plug relative to the goal, in the goal frame, as already
+computed for o23). Drop the other 17 numbers of o23 (commanded pose, last executed action, and the rest). Keep the GRU
+(192) and the action output (3 translation + 3 rotation, same limits). Observation normalisation as v2 over the 6 dims.
+Critic unchanged (privileged, training only). WM unchanged. Delete the dropped-feature code paths rather than flagging
+them. Record in CHANGES_after_review.md. Smoke training may start now.
