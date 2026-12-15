@@ -192,6 +192,23 @@ def reading_stops(w_read: torch.Tensor, f_thr: float, m_thr: float) -> tuple[tor
     return fstop, tstop
 
 
+def tick_reading_stops(w_hat: torch.Tensor, sigma: torch.Tensor, b_ep: torch.Tensor, f_thr: float, m_thr: float,
+                       ticks: int = TICKS_PER_STEP) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Imagined cell stops over the `ticks` readings of one step (Qingxin 12-15, amends 14.1): reading_k = W_hat + b_ep
+    + n_k (independent noise draws on the same W_hat, like the cell's 5 ticks); force / torque stop if ANY reading
+    crosses the limits (`reading_stops`). Returns (force stop (B,), torque stop (B,), the LAST reading (B, 6) = the
+    policy's next W_obs and the WM's next input)."""
+    fs = torch.zeros(w_hat.shape[:-1], dtype=torch.bool, device=w_hat.device)
+    ts = torch.zeros_like(fs)
+    w_read = w_hat
+    for _ in range(int(ticks)):
+        w_read = imagined_w_obs(w_hat, sigma, b_ep)
+        f_k, t_k = reading_stops(w_read, f_thr, m_thr)
+        fs |= f_k
+        ts |= t_k
+    return fs, ts, w_read
+
+
 def assert_test_split_integrity(
     z: dict[str, np.ndarray],
     is_test: np.ndarray,

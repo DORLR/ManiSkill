@@ -84,6 +84,7 @@ def main():
 
     preds = {   # HANDOFF 14.1: the imagined reading W_hat + b + n over the cell limits
         "imagined_reading": _stop(w_hat + b + torch.randn_like(w_hat) * sigma),
+        "imagined_5_readings": np.logical_or.reduce([_stop(w_hat + b + torch.randn_like(w_hat) * sigma) for _ in range(5)]),
         "noisefree_w_hat": _stop(w_hat),
         "oracle_true_end_w_reading": _stop(w_true + b + torch.randn_like(w_true) * sigma),
     }

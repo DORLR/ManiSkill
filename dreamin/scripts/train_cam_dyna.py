@@ -85,6 +85,7 @@ from blindins.core import (  # noqa: E402
     assert_test_split_integrity,
     imagined_w_obs,
     reading_stops,
+    tick_reading_stops,
     wm_force_target,
     WM_F_DIM,
     WM_EXTRA_DIM,
@@ -126,7 +127,7 @@ _OBS_CONSTS = {"policy_obs_dim": int(POLICY_OBS_DIM), "w_dim": int(W_DIM),
                             "sigma_M^2 I3)), W_obs_0 = b_ep + n; policy dims 6..11 = W_obs / WM w_obs_scale (std W_obs); "
                             "WM loss on W / w_scale, w_scale = max(std W_true, floor)",
                "w_scale_floor": [round(float(v), 6) for v in W_SCALE_FLOOR],
-               "wm_force_target": "W_true (6), end of step (HANDOFF 14.1); imagined stop on the reading W_hat + b + n",
+               "wm_force_target": "W_true (6), end of step (HANDOFF 14.1); imagined stop: any of 5 readings W_hat + b + n_k",
                "wm_extra_input": "W_obs_t = noisy reading at the start of the step (imagination: own imagined reading)"}
 # PiPER: v2 pack_priv_32 minus pin(1) and cond(6) (port / grasp identity) = 25
 PRIV_DIM = 25  # Stationary infinite-horizon PEB critic (Pardo et al., ICML 2018; no t_frac)
@@ -477,9 +478,9 @@ def collect_imagined_rollout(
                                             return_mi=True, return_force=True)
             w_hat = f_hat[:, :W_DIM]                                     # end-of-step noise-free wrench
             f_mag = torch.linalg.norm(w_hat[:, :3], dim=-1)             # |F| for the reward (noise-free, HANDOFF 10.2)
-            # HANDOFF 14.1: the imagined READING (W_hat + b_ep + n, the policy's next input) against the cell limits
-            w_read = imagined_w_obs(w_hat, w_sigma, w_bias)
-            fstop_t, tstop_t = reading_stops(w_read, float(F_STOP_N), float(TORQUE_STOP_NM))
+            # HANDOFF 14.1 + 5 readings per step (Qingxin 12-15): 5 imagined readings W_hat + b_ep + n_k against the
+            # cell limits (any crossing stops, like the cell's 5 ticks); the last one is the policy's next input
+            fstop_t, tstop_t, w_read = tick_reading_stops(w_hat, w_sigma, w_bias, float(F_STOP_N), float(TORQUE_STOP_NM))
             fail_t = fstop_t | tstop_t
             strict_t = strict_pose(xn_new, pin)
             succ_t = strict_t & ~fail_t  # HANDOFF 9.2: both on one step -> failure
@@ -1116,8 +1117,7 @@ def force_telemetry(
     off_t = torch.as_tensor(np.concatenate(off_l), device=device)
     # HANDOFF 14.1: predicted stop = the imagined reading W_hat + offset + noise (this episode's sensor model) over the
     # cell limits; diagnostic: the same test on the noise-free W_hat
-    w_read_p = w_pred_t[:, :W_DIM] + off_t + torch.randn_like(off_t) * sig_t
-    fstop_p, tstop_p = reading_stops(w_read_p, float(F_STOP_N), float(TORQUE_STOP_NM))
+    fstop_p, tstop_p, _ = tick_reading_stops(w_pred_t[:, :W_DIM], sig_t, off_t, float(F_STOP_N), float(TORQUE_STOP_NM))
     fstop_nf, tstop_nf = reading_stops(w_pred_t[:, :W_DIM], float(F_STOP_N), float(TORQUE_STOP_NM))
     stop_pred = (fstop_p | tstop_p).cpu().numpy()
     stop_pred_nf = (fstop_nf | tstop_nf).cpu().numpy()

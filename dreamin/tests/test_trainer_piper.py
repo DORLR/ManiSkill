@@ -404,8 +404,8 @@ def test_imagined_stop_on_reading_with_offset(monkeypatch):
 
 
 def test_stop_reading_is_next_w_obs_and_cond():
-    """HANDOFF 14.1: the reading that the stop tests is the same tensor that becomes the next policy W_obs and the next
-    WM cond (one noise draw per step). Real sensor model, W_hat right at the limit (|Fz| = 14.7 N) so that about half
+    """HANDOFF 14.1 + 5 readings per step: the LAST of the 5 readings the stop tests is the tensor that becomes the next
+    policy W_obs and the next WM cond. Real sensor model, W_hat right at the limit (|Fz| = 14.7 N) so that about half
     of the readings cross it: for every env alive at step t, stop_t == reading_stops(W_obs_t+1), and W_obs_t+1 equals
     the WM cond at t + 1."""
     B, H = 512, 10
@@ -421,12 +421,16 @@ def test_stop_reading_is_next_w_obs_and_cond():
     for t in range(H - 1):
         fs, ts = reading_stops(obs_w[t + 1], F_STOP_N, TORQUE_STOP_NM)  # the reading made at the end of step t
         a = alive[t]
-        assert torch.equal(done[t][a], (fs | ts)[a]), t                 # stuck far before the face: done == stop
+        # 5 readings per step (Qingxin 12-15): the last reading is the next W_obs; if IT crosses, the step stopped
+        # (the other 4 readings can stop the step too, so done >= stop(last reading))
+        assert bool((done[t][a] | ~(fs | ts)[a]).all()), t
         # dead envs keep their frozen reading (the one that stopped them)
         assert torch.equal(obs_w[t + 1][~alive[t]], obs_w[t][~alive[t]])
         n_checked += int(a.sum())
     s_rate = float(ib["force_stop_rate"])
     assert 0.3 < s_rate < 1.0 and n_checked > B and float(ib["torque_stop_rate"]) == 0.0
+    # any-of-5 readings at the limit (per-episode offset b_z +-0.41 N shifts each env): most envs stop on step 0
+    assert float((done[0] & alive[0]).float().mean()) > 0.65
     # the noise-free W_hat sits exactly at the limit: a stop test on W_hat alone would never stop
     assert not bool(reading_stops(torch.stack(wm.w_out), F_STOP_N, TORQUE_STOP_NM)[0].any())
 
