@@ -1,0 +1,260 @@
+{
+  "protocol": "dreamin_piper_v1",
+  "complete": true,
+  "smoke_limit_grasps": 0,
+  "rot_lever_mm": 17.0,
+  "act_scale": [
+    0.8999999761581421,
+    0.8999999761581421,
+    0.8999999761581421,
+    0.07999999821186066,
+    0.07999999821186066,
+    0.07999999821186066
+  ],
+  "box": [
+    55.0,
+    14.0,
+    14.0,
+    3.0,
+    3.0,
+    3.0
+  ],
+  "u_cap_range": [
+    1.25,
+    2.0
+  ],
+  "xg0_box": {
+    "axial_mm": [
+      -35.0,
+      -25.0
+    ],
+    "lat_half_mm": 2.0
+  },
+  "eps_sampler": {
+    "kind": "area_uniform_lateral_disk_4quad",
+    "lat_radius_mm": 5.0,
+    "ax_half_range_mm": 1.5,
+    "rot_kind": "uniform_radius_sphere_3d",
+    "rot_max_norm_mm_at_lever": 0.75,
+    "rot_max_deg_at_lever": 2.53,
+    "rot_lever_mm": 17.0
+  },
+  "mode_ids": {
+    "search": 0,
+    "hole_entry": 1,
+    "free_air": 2,
+    "rot": 3
+  },
+  "mode_frac_planned": {
+    "search": 0.35,
+    "hole_entry": 0.3,
+    "free_air": 0.2,
+    "rot": 0.15
+  },
+  "seed": 990301,
+  "split": "/mnt/storage3/qingxin/dreamin_piper/dreamin/data_meta/split.json",
+  "trajs_per_grasp": 8,
+  "steps_per_traj": 120,
+  "jitter_blocks": 4,
+  "n_train_grasps": 32,
+  "total_rows": 30720,
+  "n_trajs": 289,
+  "rows_by_mode": {
+    "search": 11520,
+    "hole_entry": 7680,
+    "free_air": 7680,
+    "rot": 3840
+  },
+  "trajs_by_mode": {
+    "search": 100,
+    "hole_entry": 93,
+    "free_air": 64,
+    "rot": 32
+  },
+  "rows_by_grasp": {
+    "0": 960,
+    "2": 960,
+    "4": 960,
+    "5": 960,
+    "6": 960,
+    "7": 960,
+    "10": 960,
+    "12": 960,
+    "100": 960,
+    "103": 960,
+    "105": 960,
+    "106": 960,
+    "107": 960,
+    "110": 960,
+    "111": 960,
+    "112": 960,
+    "113": 960,
+    "117": 960,
+    "200": 960,
+    "201": 960,
+    "204": 960,
+    "206": 960,
+    "207": 960,
+    "209": 960,
+    "210": 960,
+    "211": 960,
+    "213": 960,
+    "305": 960,
+    "307": 960,
+    "308": 960,
+    "309": 960,
+    "310": 960
+  },
+  "rows_by_port": {
+    "A": 7680,
+    "B": 9600,
+    "C": 8640,
+    "D": 4800
+  },
+  "early_end": {
+    "trajs_early": 36,
+    "topup_trajs": 33,
+    "short_last_trajs": 29
+  },
+  "reset_failures": 0,
+  "ik_fails_total": 12,
+  "rule_rates_per_row": {
+    "rule1": 0.02275,
+    "rule2": 0.08737,
+    "r2_fire": 0.02165,
+    "strict_true": 0.00117
+  },
+  "rule_counts": {
+    "rule1": 699,
+    "rule2": 2684,
+    "r2_fire": 665,
+    "strict_true": 36
+  },
+  "r2_fires_per_traj": 2.301,
+  "rule_rates_by_mode": {
+    "search": {
+      "rule1": 0.03247,
+      "rule2": 0.12257,
+      "r2_fire": 0.02995,
+      "strict_true": 0.00035
+    },
+    "hole_entry": {
+      "rule1": 0.02409,
+      "rule2": 0.09479,
+      "r2_fire": 0.02396,
+      "strict_true": 0.00417
+    },
+    "free_air": {
+      "rule1": 0.00091,
+      "rule2": 0.0,
+      "r2_fire": 0.0,
+      "strict_true": 0.0
+    },
+    "rot": {
+      "rule1": 0.03464,
+      "rule2": 0.14167,
+      "r2_fire": 0.03542,
+      "strict_true": 0.0
+    }
+  },
+  "force_stop": {
+    "trajs": 0,
+    "axial_gt_14p7": 0,
+    "lateral_gt_14p7": 0,
+    "by_mode": {
+      "search": 0,
+      "hole_entry": 0,
+      "free_air": 0,
+      "rot": 0
+    }
+  },
+  "success": {
+    "trajs": 36,
+    "by_mode": {
+      "search": 4,
+      "hole_entry": 32,
+      "free_air": 0,
+      "rot": 0
+    },
+    "trajs_with_strict_row": 36
+  },
+  "rows_tip_inside_hole": 1124,
+  "force_stats": {
+    "fmax_ax_per_traj": {
+      "p50": 5.835,
+      "p90": 8.1126,
+      "p99": 10.1674,
+      "max": 11.0034,
+      "mean": 4.8576
+    },
+    "fmax_lat_per_traj": {
+      "p50": 0.8989,
+      "p90": 1.3819,
+      "p99": 1.697,
+      "max": 3.3091,
+      "mean": 0.938
+    },
+    "fmax_ax_per_row_contact": {
+      "p50": 3.5124,
+      "p90": 6.2406,
+      "p99": 8.7365,
+      "max": 11.0034,
+      "mean": 3.6609
+    },
+    "fmax_lat_per_row_contact": {
+      "p50": 0.528,
+      "p90": 0.8729,
+      "p99": 1.2003,
+      "max": 1.5543,
+      "mean": 0.5529
+    },
+    "trajs_fmax_gt_10n": 4,
+    "force_stop_n": 14.7
+  },
+  "motion": {
+    "free_rows": 19460,
+    "free_advancing_rows": 8292,
+    "median_abs_dx_ax_free": 0.2469,
+    "median_abs_dx_ax_free_advancing": 0.4326,
+    "p90_abs_dx_ax_free_advancing": 0.8508,
+    "median_trans_norm_dx_free": 0.5938,
+    "dx_abs_p95": [
+      0.9037,
+      0.7117,
+      0.893,
+      0.0615,
+      0.0612,
+      0.0566
+    ],
+    "dx_abs_max": [
+      1.4189,
+      1.7988,
+      1.8728,
+      0.1374,
+      0.1362,
+      0.1074
+    ],
+    "xc_minus_x_abs_p95": [
+      1.5515,
+      1.0857,
+      1.0361,
+      0.0899,
+      0.0907,
+      0.0834
+    ]
+  },
+  "coverage": {
+    "face_rel_bins": {
+      "<-10": 3219,
+      "-10..-2": 18556,
+      "-2..0": 5398,
+      ">=0": 3547
+    }
+  },
+  "timing": {
+    "elapsed_s": 64.0,
+    "workers": 12,
+    "sec_per_traj_mean": 2.315,
+    "sec_per_step_mean": 0.02178
+  }
+}

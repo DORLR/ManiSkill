@@ -1,0 +1,52 @@
+{
+ "wm": "/mnt/storage3/qingxin/tmp/claude-1000/s/416167843052/scratchpad/s95/run_cat/wm_r2.pt",
+ "wm_type": "cat_ar_resmlp_ens",
+ "npz": "/mnt/storage3/qingxin/tmp/claude-1000/s/416167843052/scratchpad/s95/check.npz",
+ "min_p": 0.03,
+ "seed": 0,
+ "rows_checked": 15360,
+ "trajs": 151,
+ "agreement_vs_f_ax_next": {
+  "tol": 2,
+  "R1": {
+   "n_true": 1150,
+   "n_pred": 1193,
+   "hit_true_exact": 1014,
+   "hit_pred_exact": 1014,
+   "hit_true_tol": 1126,
+   "hit_pred_tol": 1128,
+   "recall_exact": 0.8817,
+   "precision_exact": 0.85,
+   "recall_tol": 0.9791,
+   "precision_tol": 0.9455
+  },
+  "R2": {
+   "n_true": 656,
+   "n_pred": 584,
+   "hit_true_exact": 473,
+   "hit_pred_exact": 473,
+   "hit_true_tol": 585,
+   "hit_pred_tol": 552,
+   "recall_exact": 0.721,
+   "precision_exact": 0.8099,
+   "recall_tol": 0.8918,
+   "precision_tol": 0.9452
+  }
+ },
+ "force_rmse_n": {
+  "contact_rows": 1149,
+  "wm_vs_true_contact": 1.4601,
+  "wm_vs_true_all": 0.4488,
+  "wm_plus_noise_vs_reading_contact": 1.5094,
+  "wm_bias_contact": -0.5421
+ },
+ "gates": {
+  "R1_recall_tol": 0.9791,
+  "R1_precision_tol": 0.9455,
+  "R2_recall_tol": 0.8918,
+  "R2_precision_tol": 0.9452
+ },
+ "pass_line": 0.8,
+ "pass": true,
+ "elapsed_s": 0.9
+}

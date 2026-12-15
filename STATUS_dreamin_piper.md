@@ -103,3 +103,8 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   (WM trained on s9_pool, checked on another-seed collector npz): Cont R1 0.97/0.95, R2 0.94/0.91 (+-2), Cat R1 0.97/0.95,
   R2 0.91/0.92; contact RMSE ~1.4 N. Fixes being applied (terminal transitions, last-tick reading for rules, padding in
   the force check, mismatch telemetry, dead v2 code).
+- 2026-12-15 ~01:40 Toronto: 9.5 smoke done -> GATES NOT MET, stopped before launch (notes/smoke_s95_report.md).
+  Collector-data force check PASSES (Cont/Cat, all +-2 >= 0.87). Policy's own episodes: round 0 R2 precision 0.51 (Cont)
+  / 0.43 (Cat) = offline-WM over-prediction on face-pushing-with-R1 states (fixed after one online round: 0.92/0.90);
+  Cat round 1 R2 recall 0.75 (noise ceiling 0.88). Sim force stops 1-2 % of online episodes, ALL lateral; imagination
+  has no lateral force. Asked Qingxin.
