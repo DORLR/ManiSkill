@@ -13,6 +13,8 @@ c = 3 * max(0, x_ax + 16) N (Mz identically 0: its scale comes from the noise fl
 5. Bundle round trip keeps both scales and the output; a bundle without / with an invalid scale is rejected.
 6. step(..., return_force=True): shape (B, 7), last element, same member choice as dx (Cont TS1 member / mean;
    Cat member mean = predict_force).
+8. WM extra input (Qingxin 12-15): cond = W_obs_t (6), the noisy reading at the start of the step (npz key `w_obs`);
+   WMs are built with extra_dim = WM_EXTRA_DIM = 6 and banks with cond_dim = 6.
 7. Gate-0 diagnostics (cat_wm.run_gate0_diagnostics) run with a 12-D [x_g, W_obs] policy; W_obs = W_hat + b_ep + n.
 """
 from __future__ import annotations
@@ -30,7 +32,7 @@ import torch
 
 from blindins.cat_wm import CatARWorldModelEnsemble, TransitionBank, build_symlog_bins, extract_1step_transitions
 from blindins.cont_wm import ContMSEWorldModelEnsemble
-from blindins.core import W_SCALE_FLOOR, WM_F_DIM, wm_force_target, wrench_scales
+from blindins.core import W_SCALE_FLOOR, WM_EXTRA_DIM, WM_F_DIM, wm_force_target, wrench_scales
 
 DEV = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 PIN = 15.0
@@ -83,11 +85,13 @@ def _make_data(n_traj: int = 300, T: int = 24, seed: int = 0):
         "w_true_next": _force(x).astype(np.float32),
         "f_peak_next": _peak(x).astype(np.float32),
         "w_obs_next": (_force(x) + rng.normal(0.0, 1.0, (len(x), 6)) * np.r_[[0.25] * 3, [0.0095] * 3]).astype(np.float32),
+        # reading at the start of each row's step (WM extra input): noisy W at x[t] (synthetic stand-in)
+        "w_obs": (_force(x) + rng.normal(0.0, 1.0, (len(x), 6)) * np.r_[[0.25] * 3, [0.0095] * 3]).astype(np.float32),
     }
 
 
 def _extract(z):
-    cond = np.zeros((len(z["x"]), 0), np.float32)
+    cond = z["w_obs"]  # WM extra input W_obs_t
     mask = np.ones(len(z["x"]), bool)
     return extract_1step_transitions(z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"], mask,
                                      wm_force_target(z["w_true_next"], z["f_peak_next"]))
@@ -99,7 +103,8 @@ def _tensors(tr):
 
 def _build(kind: str, tr, seed: int = 0, w_obs=None):
     hx, hxc, cmd, cond, pin, dx, f = tr
-    kw = dict(A_lin=np.zeros((6, 6)), B_lin=np.zeros((6, 6)), n_members=3, width=96, depth=2, head_hidden=64, seed=seed)
+    kw = dict(A_lin=np.zeros((6, 6)), B_lin=np.zeros((6, 6)), n_members=3, width=96, depth=2, head_hidden=64, seed=seed,
+              extra_dim=WM_EXTRA_DIM)
     if kind == "cont":
         wm = ContMSEWorldModelEnsemble(dx_sd=dx.std(axis=0) + 1e-3, **kw)
     else:
@@ -127,7 +132,7 @@ def _train(wm, bank: TransitionBank, steps: int = 1500, batch: int = 256):
 
 
 def _bank(tr) -> TransitionBank:
-    bank = TransitionBank(cap=len(tr[0]) + 10, cond_dim=0, device=DEV)
+    bank = TransitionBank(cap=len(tr[0]) + 10, cond_dim=WM_EXTRA_DIM, device=DEV)
     bank.push_np(*tr, round_id=0)
     return bank
 
@@ -138,6 +143,9 @@ def test_extract_returns_force_rows():
     tr = _extract(z)
     assert len(tr) == 7
     hx, _hxc, _cmd, _cond, _pin, dx, f = tr
+    assert WM_EXTRA_DIM == 6 and _cond.shape == (len(hx), 6)
+    rows = np.flatnonzero(z["t"] >= 3)  # the transitions, in row order
+    np.testing.assert_array_equal(_cond, z["w_obs"][rows])  # cond = W_obs_t of the same row
     assert WM_F_DIM == 7 and f.shape == (len(hx), 7) and f.dtype == np.float32
     np.testing.assert_allclose(f, _target(hx[:, -1]), atol=1e-4)
     np.testing.assert_allclose(f[:, 6], _peak(hx[:, -1]), atol=1e-4)  # column 6 = p
@@ -148,7 +156,7 @@ def test_extract_returns_force_rows():
     short = {k: v[:3] for k, v in z.items()}  # 3 rows < history of 4
     assert len(_extract(short)) == 7 and _extract(short)[6].shape == (0, 7)
     # a (N,) |F| target (Section 10) and the wrench alone (N, 6) without p (12.1) are rejected
-    cond = np.zeros((len(z["x"]), 0), np.float32)
+    cond = z["w_obs"]
     for bad in (np.linalg.norm(z["w_true_next"][:, :3], axis=-1), z["w_true_next"]):
         try:
             extract_1step_transitions(z["x"], z["xc"], z["dx"], z["pin_mm"], cond, z["traj"], z["t"],
@@ -206,7 +214,7 @@ def test_bank_round_trip():
                                atol=1e-3, rtol=0)
     sd = bank.state_dict_cpu()
     assert "f" in sd and sd["f"].shape == (bank.size, 7)
-    bank2 = TransitionBank(cap=bank.cap, cond_dim=0, device=DEV)
+    bank2 = TransitionBank(cap=bank.cap, cond_dim=WM_EXTRA_DIM, device=DEV)
     bank2.load_state_dict_cpu(sd)
     assert bank2.size == bank.size and bank2.ptr == bank.ptr
     torch.testing.assert_close(bank2.f[: bank.size], bank.f[: bank.size])
@@ -219,7 +227,7 @@ def test_bank_round_trip():
     except ValueError:
         pass
     # ring overflow keeps hx/f aligned
-    small = TransitionBank(cap=50, cond_dim=0, device=DEV)
+    small = TransitionBank(cap=50, cond_dim=WM_EXTRA_DIM, device=DEV)
     small.push_np(*tr, round_id=0)
     torch.testing.assert_close(small.f, torch.as_tensor(_target(small.hx[:, -1].cpu().numpy()), device=DEV,
                                                         dtype=torch.float32), atol=1e-3, rtol=0)
@@ -344,13 +352,13 @@ def _check_gate0(wm, kind: str):
     z["grasp"] = (z["traj"] % 4).astype(np.int64)
     is_test = z["grasp"] == 3
     val_mask = (~is_test) & (z["traj"] % 8 == 1)
-    cond = np.zeros((len(z["x"]), 0), np.float32)
+    cond = z["w_obs"]
     B = 8
     i0 = np.flatnonzero((~is_test) & (z["t"] == 0))[:B]
     hx0 = torch.as_tensor(z["x"][i0], device=DEV)[:, None].expand(B, 9, 6).clone()
     eval_start = {
         "hist_x": hx0, "hist_xc": hx0.clone(), "eps": torch.zeros((B, 6), device=DEV),
-        "pin": torch.full((B,), PIN, device=DEV), "cond": torch.zeros((B, 0), device=DEV),
+        "pin": torch.full((B,), PIN, device=DEV), "cond": torch.zeros((B, WM_EXTRA_DIM), device=DEV),
         "grasp": torch.as_tensor(z["grasp"][i0], device=DEV),
     }
     actor = BlindGRUPolicy(obs_dim=POLICY_OBS_DIM, hidden_dim=192).to(DEV)

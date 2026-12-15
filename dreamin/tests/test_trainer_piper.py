@@ -21,7 +21,7 @@ _spec.loader.exec_module(tcd)
 
 from blindins.action_limits import F_STOP_N, limit_action_t  # noqa: E402
 from blindins.core import (  # noqa: E402
-    ACT_SCALE, BOX, HIST, TICKS_PER_STEP, RewardCfg, apply_cmd_limits, imagined_peak_stop, reward, strict_pose,
+    ACT_SCALE, BOX, HIST, TICKS_PER_STEP, WM_EXTRA_DIM, RewardCfg, apply_cmd_limits, imagined_peak_stop, reward, strict_pose,
 )
 from piper_sim.cell import (  # noqa: E402
     BOTA_OFFSET_F_N, BOTA_OFFSET_M_NM, BOTA_SIGMA_M_PER_F, TORQUE_STOP_NM,
@@ -92,6 +92,7 @@ class _StubWM(nn.Module):
     'stuck': the plug never moves; F = k * max(0, cmd_ax - x_ax).
     W = (0, 0, -F, 0, 0, 0); w_const (6,): if given, the wrench output is this constant instead.
     Force output (HANDOFF 13) [W, p] (7): the per-step peak p = |W[:3]| unless p_const is given.
+    WM extra input (Qingxin 12-15): cond (B, 6) = W_obs_t, recorded in cond_in.
     Records the state and command of every call (all envs, alive or not); f_out = |W[:3]|, w_out = W, p_out = p."""
 
     def __init__(self, mode, k=4.0, w_const=None, p_const=None):
@@ -100,9 +101,12 @@ class _StubWM(nn.Module):
         self.w_const = None if w_const is None else torch.as_tensor(w_const, dtype=torch.float32)
         self.p_const = None if p_const is None else float(p_const)
         self.x_in, self.cmd_in, self.x_out, self.f_out, self.w_out, self.p_out = [], [], [], [], [], []
+        self.cond_in = []
 
     def step(self, hx, hxc, cmd, cond, pin, min_p=0.15, return_mi=False, return_force=False):
-        assert hx.shape[1:] == (4, 6) and hxc.shape[1:] == (3, 6) and cond.shape[1] == 0
+        assert hx.shape[1:] == (4, 6) and hxc.shape[1:] == (3, 6)
+        assert WM_EXTRA_DIM == 6 and cond.shape == (hx.shape[0], 6) and bool(torch.isfinite(cond).all())
+        self.cond_in.append(cond.clone())
         x = hx[:, -1]
         xn = x.clone()
         if self.mode == "hole":
@@ -147,7 +151,7 @@ class _StubSampler:
             x0[:, 1] = self.lat
         h = x0[:, None, :].expand(B, HIST + 1, 6).contiguous()
         return {"hist_x": h, "hist_xc": h.clone(), "eps": torch.zeros((B, 6)), "pin": pin,
-                "cond": torch.zeros((B, 0)), "gid": torch.zeros(B, dtype=torch.int64),
+                "cond": torch.zeros((B, 6)), "gid": torch.zeros(B, dtype=torch.int64),
                 "port_id": torch.zeros(B, dtype=torch.int64), "u_cap": torch.full((B,), 2.0)}
 
 
@@ -461,6 +465,31 @@ def test_imagined_w_obs_law_reaches_policy():
     assert float(d[..., 3:].abs().max()) < BOTA_OFFSET_M_NM + 6 * 0.4 * BOTA_SIGMA_M_PER_F
 
 
+def test_imagination_feeds_imagined_reading_as_wm_cond(monkeypatch):
+    """Qingxin 12-15: the WM extra input in imagination is W_obs_t, the same imagined reading the policy sees at the
+    start of step t: W_obs_0 = b_ep + n (free air), W_obs_t = W_hat_(t-1) + b_ep + n_(t-1); the sampler's cond is not
+    used."""
+    # real sensor model: cond == the policy's W_obs (obs[..., 6:]) at every step, all envs (alive or frozen)
+    pol = _PushPolicy()
+    wm = _StubWM("hole", k=4.0)
+    ib = _rollout(wm, _StubSampler([-2.0] * 16 + [-10.0] * 16, lat_mm=1.0), H=20, policy=pol)
+    cond = torch.stack(wm.cond_in)                                   # (H, B, 6)
+    assert cond.shape == (20, 32, 6) and torch.equal(cond, ib["obs"][..., 6:])
+    assert float(cond[0].abs().min()) > 0.0                          # W_obs_0 = b_ep + n, not the zero placeholder
+    d = cond[1:] - torch.stack(wm.w_out[:19])                        # = b_ep + n_t
+    assert float(d[..., :3].abs().max()) < BOTA_OFFSET_F_N + 6 * 0.4 and float(cond[1:, :, 2].min()) < -3.0
+    # known sensor (sigma = 0, offset b): cond_0 = b exactly, cond_t = W_hat_(t-1) + b exactly
+    b = torch.tensor([0.1, -0.2, 0.3, 0.01, -0.02, 0.005])
+    monkeypatch.setattr(tcd, "sample_wrench_sensor",
+                        lambda B, device: (torch.zeros((B, 6), device=device), b.expand(B, 6).clone().to(device)))
+    wm2 = _StubWM("hole", k=4.0)
+    _rollout(wm2, _StubSampler([-2.0] * 4, lat_mm=1.0), H=10)
+    assert torch.equal(wm2.cond_in[0], b.expand(4, 6))
+    for t in range(1, 10):
+        torch.testing.assert_close(wm2.cond_in[t], wm2.w_out[t - 1] + b, atol=1e-6, rtol=0)
+    assert float(torch.stack(wm2.w_out[:9])[..., 2].min()) < -3.0    # the reading follows a real contact force
+
+
 def test_obs_consts_match_cell():
     oc = tcd._OBS_CONSTS
     assert oc["policy_obs_dim"] == 12 and oc["w_dim"] == 6 and oc["sigma_f_range"] == [0.1, 0.4]
@@ -537,8 +566,12 @@ def test_force_telemetry_history_rmse_and_stop_agreement():
     x_slide = x.copy()
     x_slide[1:, 1] = 0.1 * np.arange(T)  # lateral travel of 0.1 mm per step
     sens0 = {"bota_sigma": 0.0, "bota_offset": np.zeros(6, np.float32)}  # noise-free sensor: exact stop on p_hat
-    tel = [{"x": x, "xc": xc, "w_true_next": w, "f_peak_next": f.copy(), "fail_force": True, "pin": PIN, **sens0},
-           {"x": x_slide, "xc": xc, "w_true_next": w, "f_peak_next": f.copy(), "fail_force": True, "pin": PIN, **sens0}]
+    w_obs0 = np.random.default_rng(3).normal(0.0, 0.3, (T, 6)).astype(np.float32)  # reading at the start of each step
+    w_obs1 = w_obs0 + 1.0
+    tel = [{"x": x, "xc": xc, "w_true_next": w, "f_peak_next": f.copy(), "w_obs": w_obs0, "fail_force": True,
+            "pin": PIN, **sens0},
+           {"x": x_slide, "xc": xc, "w_true_next": w, "f_peak_next": f.copy(), "w_obs": w_obs1, "fail_force": True,
+            "pin": PIN, **sens0}]
     wm = _StubWM("stuck", k=4.0)
     out = tcd.force_telemetry(wm, tel, 0.15, CPU, chunk=7)
     assert out["n_steps"] == 2 * T and max(out["wm_w_rmse_contact"]) < 1e-5 and out["wm_f_rmse_contact_n"] < 1e-5
@@ -568,9 +601,12 @@ def test_force_telemetry_history_rmse_and_stop_agreement():
     assert abs(out["sim_sliding_mm_per_ep"] - 0.5 * 0.1 * n_pairs) < 1e-4
     hx = torch.cat(wm.x_in)  # the stub saw x[t] as the last history frame
     assert torch.allclose(hx[:T, 0], torch.full((T,), -PIN))
+    # the WM cond is each episode's own W_obs_t (the reading at the start of step t), in step order (chunk = 7)
+    assert torch.equal(torch.cat(wm.cond_in), torch.as_tensor(np.concatenate([w_obs0, w_obs1])))
     # torque: a constant predicted torque above 1.91 N m flags a stop on every step; the sim stopped on the last one
     wc = np.array([0, 0, -3.0, 0, 2.0, 0], np.float32)
     tel_t = [{"x": x, "xc": xc, "w_true_next": np.tile(wc, (T, 1)), "f_peak_next": np.full(T, 3.0, np.float32),
+              "w_obs": w_obs0,
               "fail_force": True, "pin": PIN, "bota_sigma": 0.25, "bota_offset": np.full(6, 0.01, np.float32)}]
     out_t = tcd.force_telemetry(_StubWM("stuck", w_const=wc), tel_t, 0.15, CPU)
     assert out_t["wm_pred_torque_stop_steps"] == T and out_t["wm_stop"]["recall_exact"] == 1.0

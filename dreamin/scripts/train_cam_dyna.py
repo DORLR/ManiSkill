@@ -87,6 +87,7 @@ from blindins.core import (  # noqa: E402
     imagined_peak_stop,
     wm_force_target,
     WM_F_DIM,
+    WM_EXTRA_DIM,
     reward,
     sample_wrench_sensor,
     strict_pose,
@@ -123,7 +124,9 @@ _OBS_CONSTS = {"policy_obs_dim": int(POLICY_OBS_DIM), "w_dim": int(W_DIM),
                "w_obs_law": "W_obs = W + b_ep + n_t (sim W_true, imagination W_hat), n_t ~ N(0, diag(sigma_F^2 I3, "
                             "sigma_M^2 I3)), W_obs_0 = b_ep + n; policy dims 6..11 = W_obs / WM w_obs_scale (std W_obs); "
                             "WM loss on W / w_scale, w_scale = max(std W_true, floor)",
-               "w_scale_floor": [round(float(v), 6) for v in W_SCALE_FLOOR]}
+               "w_scale_floor": [round(float(v), 6) for v in W_SCALE_FLOOR],
+               "wm_force_target": "[W_true (6), p = per-step noise-free peak stop force] (HANDOFF 13)",
+               "wm_extra_input": "W_obs_t = noisy reading at the start of the step (imagination: own imagined reading)"}
 # PiPER: v2 pack_priv_32 minus pin(1) and cond(6) (port / grasp identity) = 25
 PRIV_DIM = 25  # Stationary infinite-horizon PEB critic (Pardo et al., ICML 2018; no t_frac)
 U_CAP_MIN = 1.25
@@ -319,7 +322,8 @@ class TrainStandoffSampler:
         pin_b = self.pin[idx]
 
         # PiPER: no WM condition vector (zero-width slot)
-        cond_b = torch.zeros((B, 0), dtype=torch.float32, device=self.device)
+        cond_b = torch.zeros((B, WM_EXTRA_DIM), dtype=torch.float32, device=self.device)  # placeholder: the WM extra
+        # input is the reading W_obs_t, supplied per step by the caller (imagination / gate0), not by the sampler
 
         eps = self.eps_sampler.sample_torch(port_b)
         xg0 = torch.zeros((B, 6), dtype=torch.float32, device=self.device)
@@ -468,7 +472,7 @@ def collect_imagined_rollout(
             a_exec = limit_action_t(u_act * act_scale)
             prev_cmd = cmd
             cmd_new = apply_cmd_limits(cmd, a_exec, x_cur, eps, box, u_cap=u_cap)
-            xn_new, rp, mi, f_hat = wm.step(hx[:, -4:], hxc[:, -3:], cmd_new, cond, pin, min_p=min_p,
+            xn_new, rp, mi, f_hat = wm.step(hx[:, -4:], hxc[:, -3:], cmd_new, w_obs, pin, min_p=min_p,  # WM input W_obs_t
                                             return_mi=True, return_force=True)
             w_hat = f_hat[:, :W_DIM]                                     # end-of-step noise-free wrench
             _fstop_end_unused, tstop_t, f_mag = _wrench_stops(w_hat)    # torque stop + |F| for the reward (unchanged)
@@ -735,6 +739,7 @@ def _real_rollout_worker(job: tuple) -> dict:
         "dx": [],
         "f": [],
         "free_hx": [],
+        "cond": [],
         "free_cmd": [],
         "free_dx": [],
     }
@@ -758,6 +763,7 @@ def _real_rollout_worker(job: tuple) -> dict:
             x_traj = np.zeros((steps + 1, 6), dtype=np.float32)
             xc_traj = np.zeros((steps, 6), dtype=np.float32)
             w_true_next = np.zeros((steps, W_DIM), dtype=np.float32)
+            w_obs_now = np.zeros((steps, W_DIM), dtype=np.float32)   # reading at the start of each step (WM input)
             f_peak_next = np.zeros((steps,), dtype=np.float32)   # HANDOFF 13 per-step noise-free peak
             x_traj[0] = ep.x.astype(np.float32)
 
@@ -778,6 +784,7 @@ def _real_rollout_worker(job: tuple) -> dict:
                 x_traj[t + 1] = np.asarray(rec["x_next"], dtype=np.float32)
                 xc_traj[t] = np.asarray(rec["cmd_exec"], dtype=np.float32)
                 w_true_next[t] = np.asarray(rec["w_true_next"], dtype=np.float32)
+                w_obs_now[t] = np.asarray(rec["w_obs"], dtype=np.float32)
                 f_peak_next[t] = float(rec["f_peak_next"])
                 f_max = max(f_max, abs(float(rec["fmax_ax"])), abs(float(rec["fmax_lat"])))
                 if ep.fail_force:  # any cell stop on this step: split into axial / lateral force and torque
@@ -808,6 +815,7 @@ def _real_rollout_worker(job: tuple) -> dict:
                     "xc": xc_traj[:T_ep].copy(),
                     "w_true_next": w_true_next[:T_ep].copy(),
                     "f_peak_next": f_peak_next[:T_ep].copy(),
+                    "w_obs": w_obs_now[:T_ep].copy(),
                     "bota_sigma": float(spec.params.bota_sigma),                      # this episode's sensor model
                     "bota_offset": np.asarray(spec.params.bota_offset, np.float32).copy(),  # (HANDOFF 13 stop agreement)
                     "fail_force": bool(ep.fail_force),  # any cell stop; if True, the stop is on the last step T_ep - 1
@@ -825,6 +833,7 @@ def _real_rollout_worker(job: tuple) -> dict:
                         out["pin"].append(L_mm)
                         out["dx"].append(x_traj[t0 + 1] - x_traj[t0])
                         out["f"].append(np.r_[w_true_next[t0], f_peak_next[t0]].astype(np.float32))   # [W, p]
+                        out["cond"].append(w_obs_now[t0])                                              # WM input W_obs_t
             # Also record contact-free steps to validate & refit the linear free-space anchor (r_pred) online
             if T_ep >= 2:
                 for t0 in range(1, T_ep):
@@ -909,7 +918,7 @@ def collect_online_real_round(
         jobs.append((r, ep_specs, policy_sd_cpu, hidden_dim, log_std_np, steps, train_gids, float(min_fr_mm),
                      float(log_std_max)))
 
-    hx_all, hxc_all, cmd_all, pin_all, dx_all, f_all = [], [], [], [], [], []
+    hx_all, hxc_all, cmd_all, pin_all, dx_all, f_all, cond_all = [], [], [], [], [], [], []
     fhx_all, fcmd_all, fdx_all = [], [], []
     tel_eps: list[dict] = []
     by_port = {p: {"ok": 0, "strict": 0, "det_ok": 0, "det_strict": 0} for p in "ABCD"}
@@ -972,6 +981,7 @@ def collect_online_real_round(
             pin_all.append(np.asarray(res["pin"], dtype=np.float32))
             dx_all.append(np.asarray(res["dx"], dtype=np.float32))
             f_all.append(np.asarray(res["f"], dtype=np.float32).reshape(-1, WM_F_DIM))
+            cond_all.append(np.asarray(res["cond"], dtype=np.float32).reshape(-1, WM_EXTRA_DIM))
         if res.get("free_hx"):
             fhx_all.append(np.asarray(res["free_hx"], dtype=np.float32))
             fcmd_all.append(np.asarray(res["free_cmd"], dtype=np.float32))
@@ -996,7 +1006,7 @@ def collect_online_real_round(
             np.concatenate(hx_all, axis=0),
             np.concatenate(hxc_all, axis=0),
             np.concatenate(cmd_all, axis=0),
-            np.zeros((len(pin_cat), 0), dtype=np.float32),  # PiPER: zero-width cond
+            np.concatenate(cond_all, axis=0),  # WM extra input W_obs_t (Qingxin 12-15)
             pin_cat,
             np.concatenate(dx_all, axis=0),
             np.concatenate(f_all, axis=0),
@@ -1077,7 +1087,8 @@ def force_telemetry(
     cmd = torch.as_tensor(np.concatenate(cmd_l), device=device)
     pin = torch.as_tensor(np.concatenate(pin_l), device=device)
     N = hx.shape[0]
-    cond = torch.zeros((N, 0), dtype=torch.float32, device=device)
+    cond = torch.as_tensor(np.concatenate([np.asarray(e["w_obs"], np.float32).reshape(-1, WM_EXTRA_DIM) for e in eps_l]),
+                           device=device)   # WM extra input W_obs_t (the sim reading at the start of each step)
     was_tr = wm.training
     wm.eval()
     try:
@@ -1328,15 +1339,15 @@ def main() -> None:
             )
         if "cond" in raw_z:
             raise ValueError(f"{states_path} has a 'cond' array; the PiPER WM has no port/grasp condition")
-        for _wk in ("w_true_next", "w_obs_next", "f_peak_next"):
+        for _wk in ("w_true_next", "w_obs_next", "f_peak_next", "w_obs"):
             if _wk not in raw_z:
                 raise ValueError(f"{states_path} has no {_wk!r} (WM wrench target / obs scale, HANDOFF 12.1): "
                                  f"re-collect the pool")
         z = {k: raw_z[k] for k in ("x", "xc", "dx", "traj", "t", "grasp", "port", "pin_mm", "w_true_next",
-                                   "w_obs_next", "f_peak_next")}
+                                   "w_obs_next", "f_peak_next", "w_obs")}
     z["grasp"] = np.asarray(z["grasp"], dtype=np.int64)
     z["pin_mm"] = np.asarray(z["pin_mm"], dtype=np.float32)
-    for _wk in ("w_true_next", "w_obs_next"):
+    for _wk in ("w_true_next", "w_obs_next", "w_obs"):
         z[_wk] = np.asarray(z[_wk], dtype=np.float32)
         if z[_wk].shape != (len(z["x"]), W_DIM) or not bool(np.isfinite(z[_wk]).all()):
             raise ValueError(f"{states_path}: {_wk} must be finite ({len(z['x'])}, {W_DIM}), got {z[_wk].shape}")
@@ -1344,7 +1355,7 @@ def main() -> None:
     if z["f_peak_next"].shape != (len(z["x"]),) or not bool(np.isfinite(z["f_peak_next"]).all()):
         raise ValueError(f"{states_path}: f_peak_next must be finite ({len(z['x'])},), got {z['f_peak_next'].shape}")
     z["wm_f"] = wm_force_target(z["w_true_next"], z["f_peak_next"])   # WM force target [W, p] (HANDOFF 13)
-    cond = np.zeros((len(z["x"]), 0), dtype=np.float32)  # PiPER: zero-width WM condition slot
+    cond = z["w_obs"]  # WM extra input = W_obs_t, the reading at the start of the step (Qingxin 12-15)
     is_test = ~np.isin(z["grasp"], list(split_gids["train"]))
     assert_test_split_integrity(z, is_test, split_gids=split_gids)
     val_mask = make_train_val_mask(z["traj"], is_test, val_frac=0.10, seed=20261208)
@@ -1440,9 +1451,9 @@ def main() -> None:
     opt_pi = torch.optim.Adam(list(policy.parameters()) + [log_std], lr=float(args.pi_lr), eps=1e-5)
     opt_v = torch.optim.Adam(critic.parameters(), lr=float(args.v_lr), eps=1e-5)
 
-    base_bank = TransitionBank(cap=len(hx_f), cond_dim=0, device=device)
+    base_bank = TransitionBank(cap=len(hx_f), cond_dim=WM_EXTRA_DIM, device=device)
     base_bank.push_np(hx_f, hxc_f, cmd_f, cd_f, pn_f, dx_f, f_f, round_id=0, build_quads=True, build_face_strata=False)
-    online_bank: TransitionBank | None = None if freeze_wm else TransitionBank(cap=220_000, cond_dim=0, device=device)
+    online_bank: TransitionBank | None = None if freeze_wm else TransitionBank(cap=220_000, cond_dim=WM_EXTRA_DIM, device=device)
     val_tensors = tuple(
         torch.as_tensor(a, dtype=torch.float32, device=device) for a in (hx_v, hxc_v, cmd_v, cd_v, pn_v, dx_v)
     )
@@ -1463,6 +1474,7 @@ def main() -> None:
             seed=int(args.seed),
             default_min_p=float(args.min_p),
             use_free_space_gate=use_free_space_gate,
+            extra_dim=WM_EXTRA_DIM,
         ).to(device)
     else:
         dx_sd = np.maximum(dx_f.std(axis=0).astype(np.float32), 1e-3)
@@ -1476,6 +1488,7 @@ def main() -> None:
             seed=int(args.seed),
             default_min_p=float(args.min_p),
             use_free_space_gate=use_free_space_gate,
+            extra_dim=WM_EXTRA_DIM,
         ).to(device)
     wm.set_input_stats(
         base_bank.hx[: base_bank.size],

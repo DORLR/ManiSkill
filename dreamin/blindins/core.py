@@ -41,6 +41,7 @@ NOISE_STD = 0.1
 OBS_DIM = 6                   # x_g = x + eps: pose part of the policy observation and the critic's observation
 W_DIM = 6                     # Bota wrench (Fx, Fy, Fz, Mx, My, Mz), tool frame (HANDOFF 12.1)
 WM_F_DIM = W_DIM + 1          # WM force target / output: [W (6), p] with p = per-step peak stop force (HANDOFF 13)
+WM_EXTRA_DIM = W_DIM          # WM extra input = W_obs_t, the noisy reading at the start of the step (Qingxin 12-15)
 TICKS_PER_STEP = 5            # 100 Hz cell ticks per 20 Hz policy step (piper_sim SIM_STEPS_PER_ACTION)
 BOTA_SIGMA_F_RANGE = (0.1, 0.4)  # N, per-episode force noise std sigma_F ~ U[0.1, 0.4] (cell.sample_params bota_sigma)
 TILT_RAD_4DEG = math.radians(4.0)  # 4 deg tilt limit in radians (times ROT_LEVER_MM -> mm)

@@ -1343,6 +1343,8 @@ def _run_gate0_impl(
             errs_pos, errs_ug = [], []
             for k in range(H_ol):
                 ck = cmds[:, k]
+                # WM extra input = the logged reading at the start of step k (W_obs_t, Qingxin 12-15)
+                cd = torch.as_tensor(cond[pick + k], dtype=torch.float32, device=dev) if cond.shape[1] else cd
                 xn, _ = ens.step(hx, hxc, ck, cd, pn, min_p=mp_v)
                 errs_pos.append(torch.linalg.norm(xn[:, :3] - xtgt[:, k, :3], dim=-1))
                 # Per-axis positional compliance error (u_g = cmd - x_hat vs cmd - x_true)
@@ -1565,7 +1567,7 @@ def _run_gate0_impl(
                 a, _ = pi.act(torch.cat([x_cur + eps, w_obs], dim=-1), noise=False)  # [x_g, W_obs]
                 a = limit_action_t(a)                    # 0.9 mm translation limit as imagination / sim (Section 10)
                 cmd = apply_cmd_limits(cmd, a, x_cur, eps, box)
-                xn, rp, f_hat = ens.step(hx[:, -4:], hxc_full[:, -3:], cmd, cd, pn, min_p=min_p, return_force=True)
+                xn, rp, f_hat = ens.step(hx[:, -4:], hxc_full[:, -3:], cmd, w_obs, pn, min_p=min_p, return_force=True)  # WM input W_obs_t
                 w_obs = imagined_w_obs(f_hat[:, :W_DIM], w_sigma, w_bias)  # sensor input only: no force cost / stop here
                 ret = ret + reward(xn, rp, pn, rew_cfg)
                 fr = xn[:, 0] + pn

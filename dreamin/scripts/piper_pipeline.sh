@@ -37,7 +37,7 @@ pool_done() {  # the full offline pool without rules (HANDOFF 10) with the 6-axi
 assert m.get("complete") is True and m.get("total_rows") == 153600 and m.get("smoke_limit_grasps") == 0
 assert m.get("rules") == "none" and "force_stop" in m and "contact" in m and "rule_counts" not in m and "r2_fires_per_traj" not in m
 assert m.get("wrench") == "tool_point_6axis" and "torque_gt_1p91" in m["force_stop"]
-assert m.get("f_peak") == "per_step_noise_free_stop_quantity"
+assert m.get("f_peak") == "per_step_noise_free_stop_quantity" and m.get("w_obs_input") is True
 assert m.get("trajs_per_grasp") == 40 and m.get("steps_per_traj") == 120 and m.get("n_train_grasps") == 32 and m.get("seed") == 20261214' "$1" 2>/dev/null
 }
 run_step() {  # run_step <name> <done-file> <cmd...>
@@ -77,6 +77,8 @@ train() {  # train <name> <mode> <seed> [extra...]
 JOBS=("cont_mse_s0 cont_mse_gru 0" "cat_ar_mp03_s0 cat_ar_gru 0 --min-p 0.03" "cat_ar_mp15_s0 cat_ar_gru 0 --min-p 0.15"
       "cont_mse_s1 cont_mse_gru 1" "cat_ar_mp03_s1 cat_ar_gru 1 --min-p 0.03"
       "cont_mse_s2 cont_mse_gru 2" "cat_ar_mp03_s2 cat_ar_gru 2 --min-p 0.03")
+SEED0_ONLY="${SEED0_ONLY:-0}"   # HANDOFF 13 rerun (Qingxin 12-15): 1 = seed 0 only: cont_mse_s0, cat_ar_mp03_s0, cat_ar_mp15_s0
+[[ "$SEED0_ONLY" == 1 ]] && JOBS=("cont_mse_s0 cont_mse_gru 0" "cat_ar_mp03_s0 cat_ar_gru 0 --min-p 0.03" "cat_ar_mp15_s0 cat_ar_gru 0 --min-p 0.15")
 FAIL=0
 pids=()
 for j in "${JOBS[@]}"; do
@@ -98,7 +100,7 @@ for r in 3 5 7 9 11 13 15 17; do
     CTRL+=(--ctrl "cat_ar_s0@mp03_r$rr=$RUNS/cat_ar_mp03_s0/ckpt_r$r.pt")
     CTRL+=(--ctrl "cat_ar_s0@mp15_r$rr=$RUNS/cat_ar_mp15_s0/ckpt_r$r.pt")
 done
-for r in 7 11 13 15 17; do
+[[ "$SEED0_ONLY" == 1 ]] || for r in 7 11 13 15 17; do
     rr=$(printf %02d "$r")
     for s in 1 2; do
         CTRL+=(--ctrl "cat_ar_s$s@r$rr=$RUNS/cat_ar_mp03_s$s/ckpt_r$r.pt")

@@ -333,9 +333,9 @@ class Script:
 
 
 # ------------------------------------------------------------------------------------------------ one job
-ROW_KEYS_EP = ("pin_mm", "k_ep", "u_cap", "bota_sigma")          # per episode, repeated per row
+ROW_KEYS_EP = ("pin_mm", "k_ep", "u_cap", "bota_sigma", "bota_offset_fz")   # + Fz offset (HANDOFF 13 stop check)          # per episode, repeated per row
 ROW_KEYS_F32 = ("f_ax_next", "f_true_ax_next", "f_mag_next", "fmax_ax", "fmax_lat", "tmax", "f_peak_next")
-ROW_KEYS_W = ("w_obs_next", "w_true_next")                       # (n, 6) wrench Fx, Fy, Fz, Mx, My, Mz (HANDOFF 12.1)
+ROW_KEYS_W = ("w_obs", "w_obs_next", "w_true_next")   # w_obs = reading at the start of the step (WM input, Qingxin 12-15); (n, 6) wrench Fx, Fy, Fz, Mx, My, Mz (HANDOFF 12.1)
 ROW_KEYS_BOOL = ("strict_true", "fail_torque")
 
 
@@ -379,6 +379,7 @@ def _run_traj(env, grasp_rec: dict, mode: str, q_id: int, steps: int, rng, sampl
         "k_ep": np.full(n, ep.k_ep, np.float32),
         "u_cap": np.full(n, ep.u_cap, np.float32),
         "bota_sigma": np.full(n, ep.bota_sigma, np.float32),
+        "bota_offset_fz": np.full(n, float(ep.spec.params.bota_offset[2]), np.float32),
         "mode": np.full(n, MODE_ID[mode], np.int8),
     }
     for k in ROW_KEYS_F32:
@@ -634,7 +635,8 @@ def main() -> None:
         "complete": True,
         "rules": "none",                      # HANDOFF 10: no contact rules (pipeline refuses rule-era pools)
         "wrench": "tool_point_6axis",         # HANDOFF 12.1: w_true_next / w_obs_next (pipeline refuses older pools)
-        "f_peak": "per_step_noise_free_stop_quantity",   # HANDOFF 13: f_peak_next (pipeline refuses older pools)
+        "f_peak": "per_step_noise_free_stop_quantity",
+        "w_obs_input": True,                  # w_obs (reading at the start of each step) stored for the WM input   # HANDOFF 13: f_peak_next (pipeline refuses older pools)
         "smoke_limit_grasps": int(args.limit_grasps) if smoke else 0,
         "rot_lever_mm": float(ROT_LEVER_MM),
         "act_scale": ACT_SCALE.tolist(),
