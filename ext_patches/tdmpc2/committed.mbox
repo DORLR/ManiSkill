@@ -1,0 +1,632 @@
+From 7439343d57bc5cc1a236cecafd2b47fc5a1c9b58 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 19:54:15 -0500
+Subject: [PATCH 1/6] DreamIn v2 baseline integration
+
+---
+ tdmpc2/common/buffer.py |  4 +++-
+ tdmpc2/config.yaml      |  1 +
+ tdmpc2/envs/__init__.py |  3 ++-
+ tdmpc2/envs/blind.py    | 41 +++++++++++++++++++++++++++++++++++++++++
+ tdmpc2/train.py         | 31 +++++++++++++++++++++++++++++++
+ 5 files changed, 78 insertions(+), 2 deletions(-)
+ create mode 100644 tdmpc2/envs/blind.py
+
+diff --git a/tdmpc2/common/buffer.py b/tdmpc2/common/buffer.py
+index 4b16f6f..932bcea 100644
+--- a/tdmpc2/common/buffer.py
++++ b/tdmpc2/common/buffer.py
+@@ -13,7 +13,9 @@ class Buffer():
+ 	def __init__(self, cfg):
+ 		self.cfg = cfg
+ 		self._device = torch.device('cuda:0')
+-		self._capacity = min(cfg.buffer_size, cfg.steps)
++		# DreamIn v2 baseline: the buffer is pre-filled with the offline pool (154,880 rows) before the online
++		# steps, so capping capacity at cfg.steps would evict the pool; use the default buffer_size (1M) instead.
++		self._capacity = cfg.buffer_size if cfg.get('prefill', None) else min(cfg.buffer_size, cfg.steps)
+ 		self._sampler = SliceSampler(
+ 			num_slices=self.cfg.batch_size,
+ 			end_key=None,
+diff --git a/tdmpc2/config.yaml b/tdmpc2/config.yaml
+index ff15dbb..abac2cf 100755
+--- a/tdmpc2/config.yaml
++++ b/tdmpc2/config.yaml
+@@ -28,6 +28,7 @@ discount_min: 0.95
+ discount_max: 0.995
+ buffer_size: 1_000_000
+ exp_name: default
++prefill: null  # DreamIn v2 baseline: converted offline pool (npz) loaded into the buffer before training
+ data_dir: ???
+ 
+ # planning
+diff --git a/tdmpc2/envs/__init__.py b/tdmpc2/envs/__init__.py
+index 46f99a8..0d7eced 100644
+--- a/tdmpc2/envs/__init__.py
++++ b/tdmpc2/envs/__init__.py
+@@ -29,6 +29,7 @@ try:
+ 	from envs.mujoco import make_env as make_mujoco_env
+ except:
+ 	make_mujoco_env = missing_dependencies
++from envs.blind import make_env as make_blind_env  # DreamIn v2 baseline (import errors must not be silenced)
+ 
+ 
+ warnings.filterwarnings('ignore', category=DeprecationWarning)
+@@ -65,7 +66,7 @@ def make_env(cfg):
+ 
+ 	else:
+ 		env = None
+-		for fn in [make_dm_control_env, make_maniskill_env, make_metaworld_env, make_myosuite_env, make_mujoco_env]:
++		for fn in [make_dm_control_env, make_maniskill_env, make_metaworld_env, make_myosuite_env, make_mujoco_env, make_blind_env]:
+ 			try:
+ 				env = fn(cfg)
+ 			except ValueError:
+diff --git a/tdmpc2/envs/blind.py b/tdmpc2/envs/blind.py
+new file mode 100644
+index 0000000..b81e813
+--- /dev/null
++++ b/tdmpc2/envs/blind.py
+@@ -0,0 +1,41 @@
++"""DreamIn v2 baseline: the shared blind-insertion env (baselines/blind_env_core.py, served by a simulator
++process) as a TD-MPC2 task `blind-insert`. Memoryless state input: the last 8 o23 frames (184 numbers).
++Episodes end by a 240-step time limit (Timeout wrapper); never terminal (`terminated` False).
++"""
++import os
++
++import gymnasium as gym
++import numpy as np
++
++from baselines.blind_env_client import HORIZON, BlindEnvClient
++from envs.wrappers.timeout import Timeout
++
++
++class BlindTDEnv(gym.Env):
++	def __init__(self, cfg):
++		self._client = BlindEnvClient(seed=int(cfg.seed), obs_mode='stack8', log_path=os.environ.get('BLIND_SIM_LOG'))
++		self.observation_space = gym.spaces.Box(-np.inf, np.inf, (self._client.obs_dim,), np.float32)
++		self.action_space = gym.spaces.Box(-1.0, 1.0, (6,), np.float32)
++
++	def reset(self):
++		return self._client.reset()
++
++	def step(self, action):
++		obs, reward, done, info = self._client.step(action)
++		info = dict(info)
++		info['success'] = float(info.get('strict', False)) if done else 0.0
++		info['terminated'] = False
++		return obs, reward, done, info
++
++	def render(self, **kwargs):
++		raise NotImplementedError
++
++	def close(self):
++		self._client.close()
++
++
++def make_env(cfg):
++	if cfg.task != 'blind-insert':
++		raise ValueError('Unknown task:', cfg.task)
++	assert cfg.obs == 'state', 'This task only supports state observations.'
++	return Timeout(BlindTDEnv(cfg), max_episode_steps=HORIZON)
+diff --git a/tdmpc2/train.py b/tdmpc2/train.py
+index 5676349..4a893c5 100755
+--- a/tdmpc2/train.py
++++ b/tdmpc2/train.py
+@@ -57,7 +57,38 @@ def train(cfg: dict):
+ 		buffer=Buffer(cfg),
+ 		logger=Logger(cfg),
+ 	)
++	if cfg.get('prefill', None):
++		_prefill(trainer.buffer, cfg.prefill)
+ 	trainer.train()
++	# DreamIn v2 baseline: with wandb disabled the logger does not save the agent; save the final agent
++	# (the evaluated checkpoint, same rule as DreamIn's final round).
++	trainer.agent.save(trainer.logger.model_dir / 'final.pt')
++	print(f'Saved final agent to {trainer.logger.model_dir / "final.pt"}')
++
++
++def _prefill(buffer, path):
++	"""DreamIn v2 baseline: load the converted pool with Buffer.load, laid out like online episodes
++	(OnlineTrainer.to_td): row t = obs_t, the action a_{t-1} and reward r_{t-1} that led to it, terminated 0;
++	row 0 has NaN action/reward/terminated placeholders (never used: _prepare_batch drops index 0)."""
++	import numpy as np
++	from tensordict.tensordict import TensorDict
++	z = np.load(path)
++	obs, act, rew = z['stack8'], z['act'], z['rew']
++	N, T1 = obs.shape[:2]
++	action = np.full((N, T1, act.shape[-1]), np.nan, np.float32)
++	action[:, 1:] = act
++	reward = np.full((N, T1), np.nan, np.float32)
++	reward[:, 1:] = rew
++	terminated = np.zeros((N, T1), np.float32)
++	terminated[:, 0] = np.nan
++	td = TensorDict(
++		obs=torch.from_numpy(obs.astype(np.float32)),
++		action=torch.from_numpy(action),
++		reward=torch.from_numpy(reward),
++		terminated=torch.from_numpy(terminated),
++		batch_size=(N, T1))
++	n = buffer.load(td)
++	print(f'Prefilled buffer with {n} pool episodes ({N * (T1 - 1)} transitions); capacity {buffer.capacity:,}')
+ 	print('\nTraining completed successfully')
+ 
+ 
+-- 
+2.43.0
+
+
+From c58facf636fe4818d461b5f15d958cbb51dc0def Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 20:11:59 -0500
+Subject: [PATCH 2/6] move completion message after final save
+
+---
+ tdmpc2/train.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/tdmpc2/train.py b/tdmpc2/train.py
+index 4a893c5..9a4b290 100755
+--- a/tdmpc2/train.py
++++ b/tdmpc2/train.py
+@@ -64,6 +64,7 @@ def train(cfg: dict):
+ 	# (the evaluated checkpoint, same rule as DreamIn's final round).
+ 	trainer.agent.save(trainer.logger.model_dir / 'final.pt')
+ 	print(f'Saved final agent to {trainer.logger.model_dir / "final.pt"}')
++	print('\nTraining completed successfully')
+ 
+ 
+ def _prefill(buffer, path):
+@@ -89,7 +90,6 @@ def _prefill(buffer, path):
+ 		batch_size=(N, T1))
+ 	n = buffer.load(td)
+ 	print(f'Prefilled buffer with {n} pool episodes ({N * (T1 - 1)} transitions); capacity {buffer.capacity:,}')
+-	print('\nTraining completed successfully')
+ 
+ 
+ if __name__ == '__main__':
+-- 
+2.43.0
+
+
+From d696456e7d7d05a41fd6cb413800d2c1db60a341 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 20:27:16 -0500
+Subject: [PATCH 3/6] milestone snapshots
+
+---
+ tdmpc2/config.yaml               | 1 +
+ tdmpc2/trainer/online_trainer.py | 6 ++++++
+ 2 files changed, 7 insertions(+)
+
+diff --git a/tdmpc2/config.yaml b/tdmpc2/config.yaml
+index abac2cf..0997ce0 100755
+--- a/tdmpc2/config.yaml
++++ b/tdmpc2/config.yaml
+@@ -29,6 +29,7 @@ discount_max: 0.995
+ buffer_size: 1_000_000
+ exp_name: default
+ prefill: null  # DreamIn v2 baseline: converted offline pool (npz) loaded into the buffer before training
++milestone_every: 0  # DreamIn v2 baseline: also save the agent every n env steps (models/milestone_<n>.pt; 0: off)
+ data_dir: ???
+ 
+ # planning
+diff --git a/tdmpc2/trainer/online_trainer.py b/tdmpc2/trainer/online_trainer.py
+index 83128f7..e6d5c55 100755
+--- a/tdmpc2/trainer/online_trainer.py
++++ b/tdmpc2/trainer/online_trainer.py
+@@ -122,6 +122,12 @@ class OnlineTrainer(Trainer):
+ 					_train_metrics = self.agent.update(self.buffer)
+ 				train_metrics.update(_train_metrics)
+ 
++			# DreamIn v2 baseline: snapshot after exactly _step + 1 env steps (and their updates)
++			m_every = int(self.cfg.get('milestone_every', 0) or 0)
++			if m_every and (self._step + 1) % m_every == 0:
++				self.logger.model_dir.mkdir(parents=True, exist_ok=True)
++				self.agent.save(self.logger.model_dir / f'milestone_{self._step + 1}.pt')
++
+ 			self._step += 1
+ 
+ 		self.logger.finish(self.agent)
+-- 
+2.43.0
+
+
+From 834937566595b47886b7e066ddad19a52ebf9f45 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 20:47:42 -0500
+Subject: [PATCH 4/6] comment fix
+
+---
+ tdmpc2/train.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/tdmpc2/train.py b/tdmpc2/train.py
+index 9a4b290..1f73f41 100755
+--- a/tdmpc2/train.py
++++ b/tdmpc2/train.py
+@@ -60,7 +60,7 @@ def train(cfg: dict):
+ 	if cfg.get('prefill', None):
+ 		_prefill(trainer.buffer, cfg.prefill)
+ 	trainer.train()
+-	# DreamIn v2 baseline: with wandb disabled the logger does not save the agent; save the final agent
++	# DreamIn v2 baseline: explicit final save (the logger also writes models/final.pt with the same weights);
+ 	# (the evaluated checkpoint, same rule as DreamIn's final round).
+ 	trainer.agent.save(trainer.logger.model_dir / 'final.pt')
+ 	print(f'Saved final agent to {trainer.logger.model_dir / "final.pt"}')
+-- 
+2.43.0
+
+
+From 015a076777bbd8fe5062be1908ce4542c9074bc3 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Fri, 11 Dec 2026 00:03:56 -0500
+Subject: [PATCH 5/6] resume: full resume states at milestones / resume_every,
+ stop_at, resume
+
+---
+ tdmpc2/common/buffer.py          |  50 +++++++++++++
+ tdmpc2/config.yaml               |   3 +
+ tdmpc2/envs/__init__.py          |   5 +-
+ tdmpc2/envs/blind.py             |  21 ++++++
+ tdmpc2/train.py                  |  12 ++-
+ tdmpc2/trainer/online_trainer.py | 125 ++++++++++++++++++++++++++++++-
+ 6 files changed, 213 insertions(+), 3 deletions(-)
+
+diff --git a/tdmpc2/common/buffer.py b/tdmpc2/common/buffer.py
+index 932bcea..7b4202f 100644
+--- a/tdmpc2/common/buffer.py
++++ b/tdmpc2/common/buffer.py
+@@ -115,3 +115,53 @@ class Buffer():
+ 		"""Sample a batch of subsequences from the buffer."""
+ 		td = self._buffer.sample().view(-1, self.cfg.horizon+1).permute(1, 0)
+ 		return self._prepare_batch(td)
++
++	# DreamIn v2 baseline: resume support. The state of the torchrl buffer that later sampling depends on is the
++	# storage contents (rows [0, len)), its device (SliceSampler draws its random indices with the global torch RNG
++	# on the storage device), the writer cursor and the storage's last write cursor (used to split trajectories
++	# once the storage is full). The sampler itself is stateless here (cache_values=False, global RNG).
++
++	def resume_arrays(self):
++		"""Storage rows [0, len) as numpy arrays (copied to host memory; nothing extra is allocated on the GPU)."""
++		if self._num_eps == 0:
++			return {}
++		st = self._buffer._storage
++		n = len(st)
++		out = {}
++		for k in st._storage.keys():
++			v = st._storage.get(k)
++			assert isinstance(v, torch.Tensor), k
++			out[f'buf/{k}'] = v[:n].cpu().numpy()
++		return out
++
++	def resume_meta(self):
++		if self._num_eps == 0:
++			return dict(num_eps=0)
++		rb = self._buffer
++		lc = rb._storage._last_cursor
++		assert isinstance(lc, torch.Tensor), type(lc)
++		return dict(num_eps=self._num_eps, capacity=self._capacity, storage_device=str(self._storage_device),
++					len=len(rb._storage), cursor=int(rb._writer._cursor), write_count=int(rb._writer._write_count),
++					last_cursor=lc.cpu().numpy())
++
++	def resume_restore(self, meta, arrays, chunk=65536):
++		"""Rebuild the buffer from resume_meta()/resume_arrays() output (arrays: an open NpzFile). Rows are copied
++		to the storage device in chunks, so the GPU holds only the storage plus one chunk."""
++		self._num_eps = meta['num_eps']
++		if self._num_eps == 0:
++			return
++		assert meta['capacity'] == self._capacity, (meta['capacity'], self._capacity)
++		self._storage_device = torch.device(meta['storage_device'])
++		print(f'Buffer capacity: {self._capacity:,}; restoring {meta["len"]:,} rows to {self._storage_device}')
++		self._buffer = self._reserve_buffer(LazyTensorStorage(self._capacity, device=self._storage_device))
++		n = meta['len']
++		data = {k[len('buf/'):]: torch.from_numpy(arrays[k]) for k in arrays.files if k.startswith('buf/')}
++		assert all(v.shape[0] == n for v in data.values()), n
++		for i in range(0, n, chunk):
++			m = min(chunk, n - i)
++			self._buffer.extend(TensorDict({k: v[i:i+m] for k, v in data.items()}, batch_size=(m,)))
++		rb = self._buffer
++		assert len(rb._storage) == n, (len(rb._storage), n)
++		rb._writer._cursor = meta['cursor']
++		rb._writer._write_count = meta['write_count']
++		rb._storage._last_cursor = torch.from_numpy(meta['last_cursor'])
+diff --git a/tdmpc2/config.yaml b/tdmpc2/config.yaml
+index 0997ce0..ef01337 100755
+--- a/tdmpc2/config.yaml
++++ b/tdmpc2/config.yaml
+@@ -30,6 +30,9 @@ buffer_size: 1_000_000
+ exp_name: default
+ prefill: null  # DreamIn v2 baseline: converted offline pool (npz) loaded into the buffer before training
+ milestone_every: 0  # DreamIn v2 baseline: also save the agent every n env steps (models/milestone_<n>.pt; 0: off)
++resume: false  # DreamIn v2 baseline: continue from the newest resume state in <work_dir>/resume
++stop_at: 0  # DreamIn v2 baseline: stop after this many env steps (a multiple of milestone_every; 0: run to the end)
++resume_every: 0  # DreamIn v2 baseline: also save a resume state every n env steps (multiple of the episode; 0: milestones only)
+ data_dir: ???
+ 
+ # planning
+diff --git a/tdmpc2/envs/__init__.py b/tdmpc2/envs/__init__.py
+index 0d7eced..c83dec3 100644
+--- a/tdmpc2/envs/__init__.py
++++ b/tdmpc2/envs/__init__.py
+@@ -80,5 +80,8 @@ def make_env(cfg):
+ 		cfg.obs_shape = {cfg.get('obs', 'state'): env.observation_space.shape}
+ 	cfg.action_dim = env.action_space.shape[0]
+ 	cfg.episode_length = env.max_episode_steps
+-	cfg.seed_steps = max(1000, 5*cfg.episode_length)
++	# DreamIn v2 baseline: an explicit integer seed_steps=<n> override (used only by the small resume test) replaces
++	# the default heuristic; without it (all real runs) the official value is used.
++	if not isinstance(cfg.get('seed_steps', None), int):
++		cfg.seed_steps = max(1000, 5*cfg.episode_length)
+ 	return env
+diff --git a/tdmpc2/envs/blind.py b/tdmpc2/envs/blind.py
+index b81e813..c2e5b4d 100644
+--- a/tdmpc2/envs/blind.py
++++ b/tdmpc2/envs/blind.py
+@@ -1,6 +1,8 @@
+ """DreamIn v2 baseline: the shared blind-insertion env (baselines/blind_env_core.py, served by a simulator
+ process) as a TD-MPC2 task `blind-insert`. Memoryless state input: the last 8 o23 frames (184 numbers).
+ Episodes end by a 240-step time limit (Timeout wrapper); never terminal (`terminated` False).
++Resume support: resume_state() / load_resume_state() (simulator state at an episode boundary; reached from the
++trainer as env.unwrapped).
+ """
+ import os
+ 
+@@ -16,12 +18,31 @@ class BlindTDEnv(gym.Env):
+ 		self._client = BlindEnvClient(seed=int(cfg.seed), obs_mode='stack8', log_path=os.environ.get('BLIND_SIM_LOG'))
+ 		self.observation_space = gym.spaces.Box(-np.inf, np.inf, (self._client.obs_dim,), np.float32)
+ 		self.action_space = gym.spaces.Box(-1.0, 1.0, (6,), np.float32)
++		self._episode_over = False  # resume support: True between the end of an episode and the next reset
+ 
+ 	def reset(self):
++		self._episode_over = False
+ 		return self._client.reset()
+ 
++	def resume_state(self):
++		"""Simulator state for resuming, valid only right after an episode ended (before the next reset, which
++		may be an evaluation episode on this same env): the trainer restores it and then resets as usual."""
++		if not self._episode_over:
++			raise RuntimeError('resume_state() needs an episode boundary (episode ended, not yet reset)')
++		return self._client.get_state()
++
++	def load_resume_state(self, st):
++		"""Restore resume_state() output; the next call is reset()."""
++		self._client.set_state(st)
++		self._episode_over = True
++
++	def sim_stats(self):
++		return self._client.stats()
++
+ 	def step(self, action):
+ 		obs, reward, done, info = self._client.step(action)
++		if done:
++			self._episode_over = True
+ 		info = dict(info)
+ 		info['success'] = float(info.get('strict', False)) if done else 0.0
+ 		info['terminated'] = False
+diff --git a/tdmpc2/train.py b/tdmpc2/train.py
+index 1f73f41..056a930 100755
+--- a/tdmpc2/train.py
++++ b/tdmpc2/train.py
+@@ -44,6 +44,11 @@ def train(cfg: dict):
+ 	```
+ 	"""
+ 	assert torch.cuda.is_available()
++	if os.environ.get('BL_TORCH_DETERMINISTIC') == '1':
++		# DreamIn v2 baseline: only for the resume equivalence test (needs CUBLAS_WORKSPACE_CONFIG=:4096:8)
++		torch.use_deterministic_algorithms(True, warn_only=True)
++		torch.backends.cudnn.benchmark = False
++		print('torch deterministic algorithms ON')
+ 	assert cfg.steps > 0, 'Must train for at least 1 step.'
+ 	cfg = parse_cfg(cfg)
+ 	set_seed(cfg.seed)
+@@ -57,9 +62,14 @@ def train(cfg: dict):
+ 		buffer=Buffer(cfg),
+ 		logger=Logger(cfg),
+ 	)
+-	if cfg.get('prefill', None):
++	if cfg.get('resume', False):
++		# DreamIn v2 baseline: the saved buffer already holds the (remaining) pool rows: no pre-fill
++		trainer.load_resume()
++	elif cfg.get('prefill', None):
+ 		_prefill(trainer.buffer, cfg.prefill)
+ 	trainer.train()
++	if getattr(trainer, 'stopped', False):  # DreamIn v2 baseline: stopped at stop_at; continue with resume=true
++		return
+ 	# DreamIn v2 baseline: explicit final save (the logger also writes models/final.pt with the same weights);
+ 	# (the evaluated checkpoint, same rule as DreamIn's final round).
+ 	trainer.agent.save(trainer.logger.model_dir / 'final.pt')
+diff --git a/tdmpc2/trainer/online_trainer.py b/tdmpc2/trainer/online_trainer.py
+index e6d5c55..3e92866 100755
+--- a/tdmpc2/trainer/online_trainer.py
++++ b/tdmpc2/trainer/online_trainer.py
+@@ -1,3 +1,8 @@
++import dataclasses
++import io
++import random
++from collections import defaultdict
++from pathlib import Path
+ from time import time
+ 
+ import numpy as np
+@@ -5,6 +10,14 @@ import torch
+ from tensordict.tensordict import TensorDict
+ from trainer.base import Trainer
+ 
++from baselines import resume_util
++
++# DreamIn v2 baseline: settings a resumed run may change (everything else must equal the run that saved the state)
++_RESUME_FREE_KEYS = ('resume', 'stop_at', 'resume_every', 'work_dir', 'wandb_project', 'wandb_entity', 'wandb_silent',
++	'enable_wandb', 'save_video', 'save_csv', 'save_agent', 'checkpoint', 'data_dir')
++# per-log metrics that train() recomputes before every log (time-dependent; not part of the resume state)
++_COMMON_METRIC_KEYS = ('step', 'episode', 'elapsed_time', 'steps_per_second')
++
+ 
+ class OnlineTrainer(Trainer):
+ 	"""Trainer class for single-task online TD-MPC2 training."""
+@@ -14,6 +27,98 @@ class OnlineTrainer(Trainer):
+ 		self._step = 0
+ 		self._ep_idx = 0
+ 		self._start_time = time()
++		# DreamIn v2 baseline: resume (see _save_resume)
++		self.stopped = False  # True if train() returned at stop_at (no final save)
++		self._resume_loop = None  # loop-local state restored by load_resume
++		ep = self.cfg.episode_length
++		m_every, r_every, stop_at = self._resume_settings()
++		assert m_every % ep == 0, 'milestone_every must be a multiple of the episode length (resume states)'
++		assert r_every % ep == 0, 'resume_every must be a multiple of the episode length'
++		if stop_at:
++			assert m_every and stop_at % m_every == 0, 'stop_at must be a milestone'
++
++	def _resume_settings(self):
++		return (int(self.cfg.get('milestone_every', 0) or 0), int(self.cfg.get('resume_every', 0) or 0),
++				int(self.cfg.get('stop_at', 0) or 0))
++
++	def _resume_dir(self):
++		return str(Path(self.cfg.work_dir) / 'resume')
++
++	def _resume_flags(self):
++		"""Settings a resumed run must share with the run that saved the state."""
++		return {k: v for k, v in dataclasses.asdict(self.cfg).items() if k not in _RESUME_FREE_KEYS}
++
++	def _save_resume(self, train_metrics, eval_next, info):
++		"""DreamIn v2 baseline: save everything the remaining loop depends on. Called at the end of the iteration
++		that finished an episode (after self._step += 1), so the pending work of the next iteration is: the
++		evaluation if eval_next, logging the finished episode, adding it (self._tds) to the buffer, then the reset.
++		That work is NOT done here (the uninterrupted run is unchanged); the state holds its inputs instead: self._tds,
++		info, eval_next, train_metrics, and the simulator state right after the episode ended (the evaluation runs
++		on this same env, so restoring that state reproduces the evaluation episodes and the following reset)."""
++		ep = self.cfg.episode_length
++		assert len(self._tds) == ep + 1 and self._step % ep == 0, (len(self._tds), self._step)
++		tds = torch.cat(self._tds)
++		arrays = self.buffer.resume_arrays()
++		arrays.update({f'tds/{k}': v.numpy() for k, v in tds.items()})
++		agent = io.BytesIO()
++		torch.save(dict(model=self.agent.model.state_dict(), optim=self.agent.optim.state_dict(),
++						pi_optim=self.agent.pi_optim.state_dict(), scale=self.agent.scale.state_dict(),
++						prev_mean=self.agent._prev_mean), agent)
++		meta = dict(
++			agent=agent.getvalue(),
++			buffer=self.buffer.resume_meta(),
++			ep_idx=self._ep_idx,
++			eval_next=bool(eval_next),
++			info=dict(success=float(info['success']), terminated=float(info['terminated'])),
++			train_metrics={k: (v.item() if isinstance(v, torch.Tensor) else v) for k, v in train_metrics.items()
++						   if k not in _COMMON_METRIC_KEYS},
++			logger_eval=[np.array(x) for x in self.logger._eval],
++			torch_rng=torch.get_rng_state().numpy(),
++			cuda_rng=torch.cuda.get_rng_state(self.agent.device).numpy(),  # the agent, planner and buffer use cuda:0 only
++			np_rng=np.random.get_state(),
++			py_rng=random.getstate(),
++			act_rng=resume_util.rng_state(self.env.action_space.np_random),  # rand_act (seed steps, to_td placeholders)
++			env_state=self.env.unwrapped.resume_state(),
++			flags=self._resume_flags(),
++			elapsed_time=time() - self._start_time,
++		)
++		path = resume_util.save_state(self._resume_dir(), self._step, arrays, meta)
++		print(f'saved resume state {path}', flush=True)
++
++	def load_resume(self):
++		"""DreamIn v2 baseline: restore the newest resume state (replaces the pool pre-fill: the saved buffer holds
++		the pool rows that are still in it). Call before train()."""
++		step, arrs, meta = resume_util.load_latest(self._resume_dir())
++		ep = self.cfg.episode_length
++		# step == steps + 1: killed after the last state, before the final save -> empty loop, final save
++		assert step % ep == 0 and 0 < step <= self.cfg.steps + 1, step
++		flags = self._resume_flags()
++		assert meta['flags'] == flags, {k: (meta['flags'].get(k), flags.get(k)) for k in set(meta['flags']) | set(flags)
++										if meta['flags'].get(k) != flags.get(k)}
++		sd = torch.load(io.BytesIO(meta['agent']), map_location=self.agent.device, weights_only=False)
++		self.agent.load({'model': sd['model']})
++		self.agent.optim.load_state_dict(sd['optim'])
++		self.agent.pi_optim.load_state_dict(sd['pi_optim'])
++		self.agent.scale.load_state_dict(sd['scale'])
++		self.agent._prev_mean.copy_(sd['prev_mean'])
++		self.buffer.resume_restore(meta['buffer'], arrs)
++		tds = TensorDict({k[len('tds/'):]: torch.from_numpy(arrs[k]) for k in arrs.files if k.startswith('tds/')},
++						 batch_size=(ep + 1,))
++		arrs.close()
++		self._tds = [tds[i:i+1] for i in range(ep + 1)]
++		self._step, self._ep_idx = step, meta['ep_idx']
++		self._start_time = time() - meta['elapsed_time']
++		self.logger._eval = list(meta['logger_eval'])
++		info = defaultdict(float, success=meta['info']['success'], terminated=torch.tensor(meta['info']['terminated']))
++		self._resume_loop = dict(train_metrics=dict(meta['train_metrics']), eval_next=meta['eval_next'], info=info)
++		self.env.unwrapped.load_resume_state(meta['env_state'])
++		# random states last (nothing above draws random numbers, but keep it that way)
++		resume_util.set_rng_state(self.env.action_space.np_random, meta['act_rng'])
++		random.setstate(meta['py_rng'])
++		np.random.set_state(meta['np_rng'])
++		torch.set_rng_state(torch.from_numpy(meta['torch_rng']))
++		torch.cuda.set_rng_state(torch.from_numpy(meta['cuda_rng']), self.agent.device)
++		print(f'RESUMED at env step {step} from {self._resume_dir()}', flush=True)
+ 
+ 	def common_metrics(self):
+ 		"""Return a dictionary of current metrics."""
+@@ -74,6 +179,15 @@ class OnlineTrainer(Trainer):
+ 	def train(self):
+ 		"""Train a TD-MPC2 agent."""
+ 		train_metrics, done, eval_next = {}, True, False
++		m_every, r_every, stop_at = self._resume_settings()
++		if self._resume_loop is not None:
++			# DreamIn v2 baseline: resumed at an episode boundary (done=True); see _save_resume
++			train_metrics, eval_next, info = (self._resume_loop[k] for k in ('train_metrics', 'eval_next', 'info'))
++			self._resume_loop = None
++			if stop_at and stop_at <= self._step <= self.cfg.steps:
++				print(f'STOPPED at env_steps={self._step} (state already at stop_at)', flush=True)
++				self.stopped = True
++				return
+ 		while self._step <= self.cfg.steps:
+ 			# Evaluate agent periodically
+ 			if self._step % self.cfg.eval_freq == 0:
+@@ -123,11 +237,20 @@ class OnlineTrainer(Trainer):
+ 				train_metrics.update(_train_metrics)
+ 
+ 			# DreamIn v2 baseline: snapshot after exactly _step + 1 env steps (and their updates)
+-			m_every = int(self.cfg.get('milestone_every', 0) or 0)
+ 			if m_every and (self._step + 1) % m_every == 0:
+ 				self.logger.model_dir.mkdir(parents=True, exist_ok=True)
+ 				self.agent.save(self.logger.model_dir / f'milestone_{self._step + 1}.pt')
+ 
+ 			self._step += 1
+ 
++			# DreamIn v2 baseline: resume state at every milestone and every resume_every steps (episode boundaries)
++			if (m_every and self._step % m_every == 0) or (r_every and self._step % r_every == 0):
++				assert done, self._step
++				self._save_resume(train_metrics, eval_next, info)
++				if stop_at and self._step == stop_at and self._step <= self.cfg.steps:
++					print(f'STOPPED at env_steps={self._step} (resume with resume=true) '
++						  f'sim_stats={self.env.unwrapped.sim_stats()}', flush=True)
++					self.stopped = True
++					return
++
+ 		self.logger.finish(self.agent)
+-- 
+2.43.0
+
+
+From 3473461357d7f2e46a55e26e5a9a6e685335b282 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Fri, 11 Dec 2026 00:10:59 -0500
+Subject: [PATCH 6/6] resume: assert in-place parameter load
+
+---
+ tdmpc2/trainer/online_trainer.py | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/tdmpc2/trainer/online_trainer.py b/tdmpc2/trainer/online_trainer.py
+index 3e92866..97547d5 100755
+--- a/tdmpc2/trainer/online_trainer.py
++++ b/tdmpc2/trainer/online_trainer.py
+@@ -96,7 +96,10 @@ class OnlineTrainer(Trainer):
+ 		assert meta['flags'] == flags, {k: (meta['flags'].get(k), flags.get(k)) for k in set(meta['flags']) | set(flags)
+ 										if meta['flags'].get(k) != flags.get(k)}
+ 		sd = torch.load(io.BytesIO(meta['agent']), map_location=self.agent.device, weights_only=False)
++		ptrs = [p.data_ptr() for p in self.agent.model.parameters()]
+ 		self.agent.load({'model': sd['model']})
++		# the optimizers and the detached Q copies hold these tensors: loading must copy in place, never rebind
++		assert ptrs == [p.data_ptr() for p in self.agent.model.parameters()], 'model.load rebound parameters'
+ 		self.agent.optim.load_state_dict(sd['optim'])
+ 		self.agent.pi_optim.load_state_dict(sd['pi_optim'])
+ 		self.agent.scale.load_state_dict(sd['scale'])
+-- 
+2.43.0
+

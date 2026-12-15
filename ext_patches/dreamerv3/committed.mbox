@@ -1,0 +1,236 @@
+From d408efe1d0a04a1ad17ee8b09faeef525949f202 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 19:46:46 -0500
+Subject: [PATCH 1/4] DreamIn v2 baseline: blind suite registration + replay
+ prefill
+
+---
+ dreamerv3/configs.yaml |  2 ++
+ dreamerv3/main.py      |  1 +
+ embodied/run/train.py  | 45 ++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 48 insertions(+)
+
+diff --git a/dreamerv3/configs.yaml b/dreamerv3/configs.yaml
+index 786b67e..85dbb76 100644
+--- a/dreamerv3/configs.yaml
++++ b/dreamerv3/configs.yaml
+@@ -35,6 +35,7 @@ defaults:
+     minecraft: {size: [64, 64], break_speed: 100.0, logs: False, length: 36000}
+     dmc: {size: [64, 64], repeat: 1, proprio: True, image: True, camera: -1}
+     loconav: {size: [64, 64], repeat: 1, camera: -1}
++    blind: {use_seed: True, use_logdir: True}
+ 
+   replay:
+     size: 5e6
+@@ -57,6 +58,7 @@ defaults:
+     eval_eps: 1
+     report_batches: 1
+     from_checkpoint: ''
++    prefill: ''
+     episode_timeout: 180
+     actor_addr: 'localhost:{auto}'
+     replay_addr: 'localhost:{auto}'
+diff --git a/dreamerv3/main.py b/dreamerv3/main.py
+index 10476e8..383ac62 100644
+--- a/dreamerv3/main.py
++++ b/dreamerv3/main.py
+@@ -229,6 +229,7 @@ def make_env(config, index, **overrides):
+       'langroom': 'embodied.envs.langroom:LangRoom',
+       'procgen': 'embodied.envs.procgen:ProcGen',
+       'bsuite': 'embodied.envs.bsuite:BSuite',
++      'blind': 'baselines.dv3_blind_env:BlindDV3',  # DreamIn v2 baseline: shared env
+       'memmaze': lambda task, **kw: from_gym.FromGym(
+           f'MemoryMaze-{task}-v0', **kw),
+   }[suite]
+diff --git a/embodied/run/train.py b/embodied/run/train.py
+index fc791ec..c1aa8b4 100644
+--- a/embodied/run/train.py
++++ b/embodied/run/train.py
+@@ -88,6 +88,8 @@ def train(make_agent, make_replay, make_env, make_stream, make_logger, args):
+     elements.checkpoint.load(args.from_checkpoint, dict(
+         agent=bind(agent.load, regex=args.from_checkpoint_regex)))
+   cp.load_or_save()
++  if args.prefill and int(step) == 0 and len(replay) == 0:
++    _prefill_replay(agent, replay, args.prefill)
+ 
+   print('Start training loop')
+   policy = lambda *args: agent.policy(*args, mode='train')
+@@ -117,3 +119,46 @@ def train(make_agent, make_replay, make_env, make_stream, make_logger, args):
+       cp.save()
+ 
+   logger.close()
++
++
++def _prefill_replay(agent, replay, path):
++  """DreamIn v2 baseline: insert the converted offline pool into replay before online training.
++
++  Each pool episode becomes 121 steps laid out exactly as the Driver records an online episode: row t holds o23_t,
++  the action a_t chosen at o23_t (zeros on the last row, as the Driver masks actions on is_last), reward r_{t-1}
++  (0 on the first row), is_first on row 0, is_last on row 120, is_terminal False. The replay-context latents get
++  the RSSM's initial value (zeros, = dyn.initial); DreamerV3 overwrites stored latents with recomputed ones each
++  time a sequence is trained on (replay.update). The keys/shapes/dtypes of the policy outputs are taken from one
++  policy call so the rows match online rows exactly. Online queue insertion is disabled during prefill so the
++  'online' first-sampling priority keeps applying to real online data only.
++  """
++  data = np.load(path)
++  obs, act, rew = data['o23'], data['act'], data['rew']
++  N, T1, D = obs.shape
++  assert act.shape == (N, T1 - 1, 6) and rew.shape == (N, T1 - 1), (act.shape, rew.shape)
++  obs_space = agent.obs_space
++  probe = {k: np.zeros((1, *v.shape), v.dtype) for k, v in obs_space.items()}
++  probe['is_first'] = np.ones((1,), bool)
++  _, acts, outs = agent.policy(agent.init_policy(1), probe, mode='train')
++  outs = {k: v for k, v in outs.items() if k != 'finite'}
++  zeros = {k: np.zeros(np.asarray(v).shape[1:], np.asarray(v).dtype) for k, v in outs.items()}
++  adt = np.asarray(acts['action']).dtype
++  online = replay.online
++  replay.online = False
++  for i in range(N):
++    for t in range(T1):
++      last = t == T1 - 1
++      step = {
++          'state': obs[i, t].astype(np.float32),
++          'reward': np.float32(0.0 if t == 0 else rew[i, t - 1]),
++          'is_first': np.bool_(t == 0),
++          'is_last': np.bool_(last),
++          'is_terminal': np.bool_(False),
++          'action': (np.zeros(6) if last else act[i, t]).astype(adt),
++          **{k: v.copy() for k, v in zeros.items()},
++      }
++      assert set(step) == set(obs_space) | {'action'} | set(zeros), sorted(step)
++      replay.add(step, worker='offline_pool')
++  replay.online = online
++  print(f'Prefilled replay with {N} pool episodes ({N * T1} rows, {N * (T1 - 1)} transitions); '
++        f'replay size now {len(replay)}; context keys {sorted(zeros)}', flush=True)
+-- 
+2.43.0
+
+
+From 7f4b9955042c059b940d57df5be0db07db97aa1c Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 19:54:15 -0500
+Subject: [PATCH 2/4] save final checkpoint
+
+---
+ embodied/run/train.py | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/embodied/run/train.py b/embodied/run/train.py
+index c1aa8b4..65245e6 100644
+--- a/embodied/run/train.py
++++ b/embodied/run/train.py
+@@ -118,6 +118,9 @@ def train(make_agent, make_replay, make_env, make_stream, make_logger, args):
+     if should_save(step):
+       cp.save()
+ 
++  # DreamIn v2 baseline: save the final agent (the evaluated checkpoint, same rule as DreamIn's final round);
++  # upstream only saves every save_every seconds.
++  cp.save()
+   logger.close()
+ 
+ 
+-- 
+2.43.0
+
+
+From dd96b24ce1e3098e2dfe80b7d7ab7a0ac2aaddd0 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 20:25:58 -0500
+Subject: [PATCH 3/4] milestone agent snapshots
+
+---
+ dreamerv3/configs.yaml |  1 +
+ embodied/run/train.py  | 13 +++++++++++++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/dreamerv3/configs.yaml b/dreamerv3/configs.yaml
+index 85dbb76..c6dbc88 100644
+--- a/dreamerv3/configs.yaml
++++ b/dreamerv3/configs.yaml
+@@ -59,6 +59,7 @@ defaults:
+     report_batches: 1
+     from_checkpoint: ''
+     prefill: ''
++    milestones: ''
+     episode_timeout: 180
+     actor_addr: 'localhost:{auto}'
+     replay_addr: 'localhost:{auto}'
+diff --git a/embodied/run/train.py b/embodied/run/train.py
+index 65245e6..8802ed4 100644
+--- a/embodied/run/train.py
++++ b/embodied/run/train.py
+@@ -94,10 +94,23 @@ def train(make_agent, make_replay, make_env, make_stream, make_logger, args):
+   print('Start training loop')
+   policy = lambda *args: agent.policy(*args, mode='train')
+   driver.reset(agent.init_policy)
++  # DreamIn v2 baseline: agent-only snapshots at pre-registered step budgets (comma-separated run.milestones)
++  milestones = sorted(int(float(m)) for m in str(args.milestones).split(',') if m.strip())
++  milestones = [m for m in milestones if m > int(step)]
+   while step < args.steps:
+ 
+     driver(policy, steps=10)
+ 
++    while milestones and int(step) >= milestones[0]:
++      m = milestones.pop(0)
++      if int(step) != m:
++        print(f'WARNING: milestone {m} saved at step {int(step)}')
++      mcp = elements.Checkpoint(logdir / f'milestone_{m}')
++      mcp.step = step
++      mcp.agent = agent
++      mcp.save()
++      print(f'Saved milestone {m} (step {int(step)})')
++
+     if should_report(step) and len(replay):
+       agg = elements.Agg()
+       for _ in range(args.consec_report * args.report_batches):
+-- 
+2.43.0
+
+
+From 97c2c1ae73936f51534f2c66c8bd8a8b96641264 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 20:47:26 -0500
+Subject: [PATCH 4/4] count real sim steps; record in milestones
+
+---
+ embodied/run/train.py | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/embodied/run/train.py b/embodied/run/train.py
+index 8802ed4..cde5997 100644
+--- a/embodied/run/train.py
++++ b/embodied/run/train.py
+@@ -57,6 +57,10 @@ def train(make_agent, make_replay, make_env, make_stream, make_logger, args):
+   fns = [bind(make_env, i) for i in range(args.envs)]
+   driver = embodied.Driver(fns, parallel=not args.debug)
+   driver.on_step(lambda tran, _: step.increment())
++  # DreamIn v2 baseline: count real simulator steps (transitions that are not a reset observation); with resumes
++  # the 241-per-episode mapping of `step` is not exact (abandoned in-progress episodes), this counter is.
++  realsteps = elements.Counter()
++  driver.on_step(lambda tran, _: None if tran['is_first'] else realsteps.increment())
+   driver.on_step(lambda tran, _: policy_fps.step())
+   driver.on_step(replay.add)
+   driver.on_step(logfn)
+@@ -82,6 +86,7 @@ def train(make_agent, make_replay, make_env, make_stream, make_logger, args):
+ 
+   cp = elements.Checkpoint(logdir / 'ckpt')
+   cp.step = step
++  cp.realsteps = realsteps
+   cp.agent = agent
+   cp.replay = replay
+   if args.from_checkpoint:
+@@ -107,9 +112,10 @@ def train(make_agent, make_replay, make_env, make_stream, make_logger, args):
+         print(f'WARNING: milestone {m} saved at step {int(step)}')
+       mcp = elements.Checkpoint(logdir / f'milestone_{m}')
+       mcp.step = step
++      mcp.realsteps = realsteps
+       mcp.agent = agent
+       mcp.save()
+-      print(f'Saved milestone {m} (step {int(step)})')
++      print(f'Saved milestone {m} (step {int(step)}, real simulator steps {int(realsteps)})')
+ 
+     if should_report(step) and len(replay):
+       agg = elements.Agg()
+-- 
+2.43.0
+

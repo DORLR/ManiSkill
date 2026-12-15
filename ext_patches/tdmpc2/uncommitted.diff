@@ -1,0 +1,41 @@
+diff --git a/tdmpc2/config.yaml b/tdmpc2/config.yaml
+index ef01337..d9e141d 100755
+--- a/tdmpc2/config.yaml
++++ b/tdmpc2/config.yaml
+@@ -30,6 +30,8 @@ buffer_size: 1_000_000
+ exp_name: default
+ prefill: null  # DreamIn v2 baseline: converted offline pool (npz) loaded into the buffer before training
+ milestone_every: 0  # DreamIn v2 baseline: also save the agent every n env steps (models/milestone_<n>.pt; 0: off)
++snapshot_every: 0  # DreamIn v2 baseline (HANDOFF 32): extra agent-only snapshots (models/milestone_<n>.pt) every n env steps ...
++snapshot_until: 0  # ... while the step is <= snapshot_until (no resume state; 0: off)
+ resume: false  # DreamIn v2 baseline: continue from the newest resume state in <work_dir>/resume
+ stop_at: 0  # DreamIn v2 baseline: stop after this many env steps (a multiple of milestone_every; 0: run to the end)
+ resume_every: 0  # DreamIn v2 baseline: also save a resume state every n env steps (multiple of the episode; 0: milestones only)
+diff --git a/tdmpc2/train.py b/tdmpc2/train.py
+index 056a930..b691511 100755
+--- a/tdmpc2/train.py
++++ b/tdmpc2/train.py
+@@ -83,6 +83,8 @@ def _prefill(buffer, path):
+ 	row 0 has NaN action/reward/terminated placeholders (never used: _prepare_batch drops index 0)."""
+ 	import numpy as np
+ 	from tensordict.tensordict import TensorDict
++	from baselines.obs_norm import check_pool  # HANDOFF 31 P1: pool and env must use the same input standardisation
++	check_pool(path)
+ 	z = np.load(path)
+ 	obs, act, rew = z['stack8'], z['act'], z['rew']
+ 	N, T1 = obs.shape[:2]
+diff --git a/tdmpc2/trainer/online_trainer.py b/tdmpc2/trainer/online_trainer.py
+index 97547d5..ff586fd 100755
+--- a/tdmpc2/trainer/online_trainer.py
++++ b/tdmpc2/trainer/online_trainer.py
+@@ -240,7 +240,9 @@ class OnlineTrainer(Trainer):
+ 				train_metrics.update(_train_metrics)
+ 
+ 			# DreamIn v2 baseline: snapshot after exactly _step + 1 env steps (and their updates)
+-			if m_every and (self._step + 1) % m_every == 0:
++			s_every, s_until = int(self.cfg.get('snapshot_every', 0) or 0), int(self.cfg.get('snapshot_until', 0) or 0)
++			at_snapshot = s_every and (self._step + 1) % s_every == 0 and self._step + 1 <= s_until  # HANDOFF 32
++			if (m_every and (self._step + 1) % m_every == 0) or at_snapshot:
+ 				self.logger.model_dir.mkdir(parents=True, exist_ok=True)
+ 				self.agent.save(self.logger.model_dir / f'milestone_{self._step + 1}.pt')
+ 

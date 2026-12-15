@@ -1,0 +1,555 @@
+From bbb1681df463fc51fca915301ad081d5472f76f4 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 19:54:15 -0500
+Subject: [PATCH 01/10] DreamIn v2 baseline integration
+
+---
+ rlpd/data/pool_dataset.py | 41 +++++++++++++++++++++++++++++++++++++++
+ train_finetuning.py       | 23 ++++++++++++++++------
+ 2 files changed, 58 insertions(+), 6 deletions(-)
+ create mode 100644 rlpd/data/pool_dataset.py
+
+diff --git a/rlpd/data/pool_dataset.py b/rlpd/data/pool_dataset.py
+new file mode 100644
+index 0000000..bafef27
+--- /dev/null
++++ b/rlpd/data/pool_dataset.py
+@@ -0,0 +1,41 @@
++"""DreamIn v2 baseline: the converted offline pool as an RLPD Dataset.
++
++Same post-processing as D4RLDataset (actions clipped to +-(1 - 1e-5), dones at episode boundaries,
++masks = 1 - terminals; no terminals in the pool: every trajectory ends by time limit), but the dict comes
++from baselines.gym_blind_env.pool_d4rl_dict instead of d4rl.qlearning_dataset.
++"""
++import numpy as np
++
++from baselines.gym_blind_env import pool_d4rl_dict
++from rlpd.data.dataset import Dataset
++
++
++class PoolDataset(Dataset):
++    def __init__(self, path: str, clip_to_eps: bool = True, eps: float = 1e-5):
++        dataset_dict = pool_d4rl_dict(path)
++        timeouts = dataset_dict.pop("timeouts")
++
++        if clip_to_eps:
++            lim = 1 - eps
++            dataset_dict["actions"] = np.clip(dataset_dict["actions"], -lim, lim)
++
++        dones = np.full_like(dataset_dict["rewards"], False, dtype=bool)
++        for i in range(len(dones) - 1):
++            if (
++                np.linalg.norm(dataset_dict["observations"][i + 1] - dataset_dict["next_observations"][i]) > 1e-6
++                or dataset_dict["terminals"][i] == 1.0
++            ):
++                dones[i] = True
++        dones[-1] = True
++        # the pool's trajectory ends are exactly the timeouts (sanity check of the boundary detection above)
++        assert np.array_equal(dones, timeouts), "episode boundaries do not match timeouts"
++
++        dataset_dict["masks"] = 1.0 - dataset_dict["terminals"]
++        del dataset_dict["terminals"]
++
++        for k, v in dataset_dict.items():
++            dataset_dict[k] = v.astype(np.float32)
++
++        dataset_dict["dones"] = dones
++
++        super().__init__(dataset_dict)
+diff --git a/train_finetuning.py b/train_finetuning.py
+index 80b1b9c..4540f97 100644
+--- a/train_finetuning.py
++++ b/train_finetuning.py
+@@ -2,10 +2,7 @@
+ import os
+ import pickle
+ 
+-import d4rl
+-import d4rl.gym_mujoco
+-import d4rl.locomotion
+-import dmcgym
++# DreamIn v2 baseline: d4rl / dmcgym are not installed (no D4RL tasks); the shared blind-insertion env is used.
+ import gym
+ import numpy as np
+ import tqdm
+@@ -20,7 +17,10 @@ from ml_collections import config_flags
+ import wandb
+ from rlpd.agents import SACLearner
+ from rlpd.data import ReplayBuffer
+-from rlpd.data.d4rl_datasets import D4RLDataset
++from rlpd.data.pool_dataset import PoolDataset
++from baselines.gym_blind_env import register as register_blind_env
++
++register_blind_env()
+ 
+ try:
+     from rlpd.data.binary_datasets import BinaryDataset
+@@ -54,6 +54,9 @@ flags.DEFINE_integer("utd_ratio", 1, "Update to data ratio.")
+ flags.DEFINE_boolean(
+     "binary_include_bc", True, "Whether to include BC data in the binary datasets."
+ )
++# DreamIn v2 baseline: log_dir is read below but was never defined upstream; pool_path = converted offline pool
++flags.DEFINE_string("log_dir", "./logs", "Directory for checkpoints.")
++flags.DEFINE_string("pool_path", "", "Converted DreamIn v2 offline pool (npz).")
+ 
+ config_flags.DEFINE_config_file(
+     "config",
+@@ -108,7 +111,7 @@ def main(_):
+     if "binary" in FLAGS.env_name:
+         ds = BinaryDataset(env, include_bc_data=FLAGS.binary_include_bc)
+     else:
+-        ds = D4RLDataset(env)
++        ds = PoolDataset(FLAGS.pool_path)
+ 
+     eval_env = gym.make(FLAGS.env_name)
+     eval_env = wrap_gym(eval_env, rescale_actions=True)
+@@ -178,6 +181,7 @@ def main(_):
+             for k, v in info["episode"].items():
+                 decode = {"r": "return", "l": "length", "t": "time"}
+                 wandb.log({f"training/{decode[k]}": v}, step=i + FLAGS.pretrain_steps)
++            wandb.log({"training/strict": float(info["is_success"])}, step=i + FLAGS.pretrain_steps)
+ 
+         if i >= FLAGS.start_training:
+             online_batch = replay_buffer.sample(
+@@ -225,5 +229,12 @@ def main(_):
+                     print("Could not save agent buffer.")
+ 
+ 
++    # DreamIn v2 baseline: the final agent is the evaluated checkpoint (same rule as DreamIn's final round);
++    # upstream saves only at eval intervals. Saved without the silent try/except.
++    if FLAGS.checkpoint_model:
++        checkpoints.save_checkpoint(chkpt_dir, agent, step=FLAGS.max_steps + 1, keep=20, overwrite=True)
++    print(f"DONE env_steps={FLAGS.max_steps + 1} sim_stats={env.unwrapped.sim_stats()}", flush=True)
++
++
+ if __name__ == "__main__":
+     app.run(main)
+-- 
+2.43.0
+
+
+From 1dfce879db2aa482bfa6b0a01ced5295bee9f4b4 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 20:05:38 -0500
+Subject: [PATCH 02/10] review fixes
+
+---
+ rlpd/data/pool_dataset.py | 5 +++--
+ train_finetuning.py       | 7 ++++---
+ 2 files changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/rlpd/data/pool_dataset.py b/rlpd/data/pool_dataset.py
+index bafef27..24739c6 100644
+--- a/rlpd/data/pool_dataset.py
++++ b/rlpd/data/pool_dataset.py
+@@ -2,7 +2,8 @@
+ 
+ Same post-processing as D4RLDataset (actions clipped to +-(1 - 1e-5), dones at episode boundaries,
+ masks = 1 - terminals; no terminals in the pool: every trajectory ends by time limit), but the dict comes
+-from baselines.gym_blind_env.pool_d4rl_dict instead of d4rl.qlearning_dataset.
++from baselines.gym_blind_env.pool_d4rl_dict instead of d4rl.qlearning_dataset; like d4rl.qlearning_dataset
++(terminate_on_end=False) the time-limit transition of each trajectory is dropped (119 of 120 kept).
+ """
+ import numpy as np
+ 
+@@ -12,7 +13,7 @@ from rlpd.data.dataset import Dataset
+ 
+ class PoolDataset(Dataset):
+     def __init__(self, path: str, clip_to_eps: bool = True, eps: float = 1e-5):
+-        dataset_dict = pool_d4rl_dict(path)
++        dataset_dict = pool_d4rl_dict(path, drop_timeouts=True)
+         timeouts = dataset_dict.pop("timeouts")
+ 
+         if clip_to_eps:
+diff --git a/train_finetuning.py b/train_finetuning.py
+index 4540f97..22dad09 100644
+--- a/train_finetuning.py
++++ b/train_finetuning.py
+@@ -93,7 +93,9 @@ def main(_):
+     if hasattr(FLAGS.config, "critic_layer_norm") and FLAGS.config.critic_layer_norm:
+         exp_prefix += "_LN"
+ 
+-    log_dir = os.path.join(FLAGS.log_dir, exp_prefix)
++    # DreamIn v2 baseline: orbax (used by flax checkpoints) requires absolute paths
++    log_dir = os.path.join(os.path.abspath(FLAGS.log_dir), exp_prefix)
++    assert FLAGS.checkpoint_model, "DreamIn v2 baseline: --checkpoint_model is required (the final agent is evaluated)"
+ 
+     if FLAGS.checkpoint_model:
+         chkpt_dir = os.path.join(log_dir, "checkpoints")
+@@ -231,8 +233,7 @@ def main(_):
+ 
+     # DreamIn v2 baseline: the final agent is the evaluated checkpoint (same rule as DreamIn's final round);
+     # upstream saves only at eval intervals. Saved without the silent try/except.
+-    if FLAGS.checkpoint_model:
+-        checkpoints.save_checkpoint(chkpt_dir, agent, step=FLAGS.max_steps + 1, keep=20, overwrite=True)
++    checkpoints.save_checkpoint(chkpt_dir, agent, step=FLAGS.max_steps + 1, keep=20, overwrite=True)
+     print(f"DONE env_steps={FLAGS.max_steps + 1} sim_stats={env.unwrapped.sim_stats()}", flush=True)
+ 
+ 
+-- 
+2.43.0
+
+
+From b5646c0408b3a818578efae7ad4c76665a10d77e Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 20:26:45 -0500
+Subject: [PATCH 03/10] milestone snapshots
+
+---
+ train_finetuning.py | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/train_finetuning.py b/train_finetuning.py
+index 22dad09..9ba5996 100644
+--- a/train_finetuning.py
++++ b/train_finetuning.py
+@@ -56,6 +56,7 @@ flags.DEFINE_boolean(
+ )
+ # DreamIn v2 baseline: log_dir is read below but was never defined upstream; pool_path = converted offline pool
+ flags.DEFINE_string("log_dir", "./logs", "Directory for checkpoints.")
++flags.DEFINE_integer("milestone_every", 0, "DreamIn v2 baseline: also save the agent every n env steps (0: off).")
+ flags.DEFINE_string("pool_path", "", "Converted DreamIn v2 offline pool (npz).")
+ 
+ config_flags.DEFINE_config_file(
+@@ -204,6 +205,11 @@ def main(_):
+                 for k, v in update_info.items():
+                     wandb.log({f"training/{k}": v}, step=i + FLAGS.pretrain_steps)
+ 
++        if FLAGS.milestone_every and (i + 1) % FLAGS.milestone_every == 0:
++            # DreamIn v2 baseline: snapshot after exactly i + 1 env steps (and their updates)
++            checkpoints.save_checkpoint(os.path.join(log_dir, "milestones"), agent, step=i + 1, keep=1000,
++                                        overwrite=False)
++
+         if i % FLAGS.eval_interval == 0:
+             eval_info = evaluate(
+                 agent,
+-- 
+2.43.0
+
+
+From 74ff64b389a0d29be956a9a7c7b4d1c2dcb2e2f9 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 21:22:25 -0500
+Subject: [PATCH 04/10] log_dir is absl.logging's flag (upstream not buggy)
+
+---
+ train_finetuning.py | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/train_finetuning.py b/train_finetuning.py
+index 9ba5996..01bc8c8 100644
+--- a/train_finetuning.py
++++ b/train_finetuning.py
+@@ -54,8 +54,7 @@ flags.DEFINE_integer("utd_ratio", 1, "Update to data ratio.")
+ flags.DEFINE_boolean(
+     "binary_include_bc", True, "Whether to include BC data in the binary datasets."
+ )
+-# DreamIn v2 baseline: log_dir is read below but was never defined upstream; pool_path = converted offline pool
+-flags.DEFINE_string("log_dir", "./logs", "Directory for checkpoints.")
++# DreamIn v2 baseline: pool_path = converted offline pool. (`log_dir` is absl.logging's own flag, as upstream.)
+ flags.DEFINE_integer("milestone_every", 0, "DreamIn v2 baseline: also save the agent every n env steps (0: off).")
+ flags.DEFINE_string("pool_path", "", "Converted DreamIn v2 offline pool (npz).")
+ 
+@@ -95,6 +94,7 @@ def main(_):
+         exp_prefix += "_LN"
+ 
+     # DreamIn v2 baseline: orbax (used by flax checkpoints) requires absolute paths
++    assert FLAGS.log_dir, "DreamIn v2 baseline: pass --log_dir (the run directory)"
+     log_dir = os.path.join(os.path.abspath(FLAGS.log_dir), exp_prefix)
+     assert FLAGS.checkpoint_model, "DreamIn v2 baseline: --checkpoint_model is required (the final agent is evaluated)"
+ 
+-- 
+2.43.0
+
+
+From 27c5a6ae8a8657d2a02540777e3dde669f2a7488 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 22:10:56 -0500
+Subject: [PATCH 05/10] resume + stop_at
+
+---
+ train_finetuning.py | 49 ++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 48 insertions(+), 1 deletion(-)
+
+diff --git a/train_finetuning.py b/train_finetuning.py
+index 01bc8c8..6a812c1 100644
+--- a/train_finetuning.py
++++ b/train_finetuning.py
+@@ -19,6 +19,8 @@ from rlpd.agents import SACLearner
+ from rlpd.data import ReplayBuffer
+ from rlpd.data.pool_dataset import PoolDataset
+ from baselines.gym_blind_env import register as register_blind_env
++from baselines import resume_util
++from flax import serialization
+ 
+ register_blind_env()
+ 
+@@ -57,6 +59,8 @@ flags.DEFINE_boolean(
+ # DreamIn v2 baseline: pool_path = converted offline pool. (`log_dir` is absl.logging's own flag, as upstream.)
+ flags.DEFINE_integer("milestone_every", 0, "DreamIn v2 baseline: also save the agent every n env steps (0: off).")
+ flags.DEFINE_string("pool_path", "", "Converted DreamIn v2 offline pool (npz).")
++flags.DEFINE_boolean("resume", False, "DreamIn v2 baseline: continue from the newest resume state in log_dir.")
++flags.DEFINE_integer("stop_at", 0, "DreamIn v2 baseline: stop after this many env steps (a milestone; 0: run to max_steps).")
+ 
+ config_flags.DEFINE_config_file(
+     "config",
+@@ -83,6 +87,13 @@ def combine(one_dict, other_dict):
+     return combined
+ 
+ 
++def _resume_flags():
++    """Settings a resumed run must share with the run that saved the state."""
++    keys = ("env_name", "offline_ratio", "seed", "batch_size", "max_steps", "start_training", "pretrain_steps",
++            "utd_ratio", "milestone_every", "pool_path", "eval_interval", "eval_episodes")
++    return {k: getattr(FLAGS, k) for k in keys} | {"config": dict(FLAGS.config)}
++
++
+ def main(_):
+     assert FLAGS.offline_ratio >= 0.0 and FLAGS.offline_ratio <= 1.0
+ 
+@@ -131,6 +142,34 @@ def main(_):
+     )
+     replay_buffer.seed(FLAGS.seed)
+ 
++    # DreamIn v2 baseline: resume (state saved at every milestone, an episode boundary; see save_resume below)
++    resume_dir = os.path.join(log_dir, "resume")
++    start_i = 0
++    if FLAGS.stop_at:
++        assert FLAGS.milestone_every and FLAGS.stop_at % FLAGS.milestone_every == 0, "stop_at must be a milestone"
++    if FLAGS.resume:
++        assert FLAGS.pretrain_steps == 0
++        start_i, arrs, meta = resume_util.load_latest(resume_dir)
++        assert start_i >= FLAGS.start_training and start_i <= FLAGS.max_steps, start_i
++        assert meta["flags"] == _resume_flags(), (meta["flags"], _resume_flags())
++        agent = serialization.from_bytes(agent, meta["agent"])
++        resume_util.fill_buffer(replay_buffer.dataset_dict, arrs, meta["buf_size"])
++        replay_buffer._size, replay_buffer._insert_index = meta["buf_size"], meta["buf_insert_index"]
++        replay_buffer._np_random, ds._np_random = meta["buf_rng"], meta["ds_rng"]
++        env.unwrapped.load_resume_state(meta["env_state"])
++        eval_env.unwrapped.load_resume_state(meta["eval_env_state"])
++        del arrs
++        print(f"RESUMED at env step {start_i} from {resume_dir}", flush=True)
++
++    def save_resume(n_steps):
++        st = dict(agent=serialization.to_bytes(agent), buf_size=replay_buffer._size,
++                  buf_insert_index=replay_buffer._insert_index, buf_rng=replay_buffer.np_random, ds_rng=ds.np_random,
++                  env_state=env.unwrapped.resume_state(), eval_env_state=eval_env.unwrapped.resume_state(),
++                  flags=_resume_flags())
++        path = resume_util.save_state(resume_dir, n_steps, resume_util.buffer_arrays(replay_buffer.dataset_dict,
++                                                                                    replay_buffer._size), st)
++        print(f"saved resume state {path}", flush=True)
++
+     for i in tqdm.tqdm(
+         range(0, FLAGS.pretrain_steps), smoothing=0.1, disable=not FLAGS.tqdm
+     ):
+@@ -154,7 +193,7 @@ def main(_):
+ 
+     observation, done = env.reset(), False
+     for i in tqdm.tqdm(
+-        range(0, FLAGS.max_steps + 1), smoothing=0.1, disable=not FLAGS.tqdm
++        range(start_i, FLAGS.max_steps + 1), smoothing=0.1, disable=not FLAGS.tqdm
+     ):
+         if i < FLAGS.start_training:
+             action = env.action_space.sample()
+@@ -236,6 +275,14 @@ def main(_):
+                 except:
+                     print("Could not save agent buffer.")
+ 
++        if FLAGS.milestone_every and (i + 1) % FLAGS.milestone_every == 0:
++            # DreamIn v2 baseline: everything the remaining loop depends on, after iteration i is complete
++            save_resume(i + 1)
++            if FLAGS.stop_at and i + 1 == FLAGS.stop_at:
++                print(f"STOPPED at env_steps={i + 1} (resume with --resume) sim_stats={env.unwrapped.sim_stats()}",
++                      flush=True)
++                return
++
+ 
+     # DreamIn v2 baseline: the final agent is the evaluated checkpoint (same rule as DreamIn's final round);
+     # upstream saves only at eval intervals. Saved without the silent try/except.
+-- 
+2.43.0
+
+
+From 71331acafbb2206777fe44522dad6b7521a1fb41 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 22:18:13 -0500
+Subject: [PATCH 06/10] resume review fixes
+
+---
+ train_finetuning.py | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/train_finetuning.py b/train_finetuning.py
+index 6a812c1..64f69c8 100644
+--- a/train_finetuning.py
++++ b/train_finetuning.py
+@@ -158,7 +158,7 @@ def main(_):
+         replay_buffer._np_random, ds._np_random = meta["buf_rng"], meta["ds_rng"]
+         env.unwrapped.load_resume_state(meta["env_state"])
+         eval_env.unwrapped.load_resume_state(meta["eval_env_state"])
+-        del arrs
++        arrs.close()
+         print(f"RESUMED at env step {start_i} from {resume_dir}", flush=True)
+ 
+     def save_resume(n_steps):
+@@ -246,8 +246,9 @@ def main(_):
+ 
+         if FLAGS.milestone_every and (i + 1) % FLAGS.milestone_every == 0:
+             # DreamIn v2 baseline: snapshot after exactly i + 1 env steps (and their updates)
++            # overwrite=True: after a crash between this save and the next resume state, the resumed run rewrites it
+             checkpoints.save_checkpoint(os.path.join(log_dir, "milestones"), agent, step=i + 1, keep=1000,
+-                                        overwrite=False)
++                                        overwrite=True)
+ 
+         if i % FLAGS.eval_interval == 0:
+             eval_info = evaluate(
+@@ -278,7 +279,7 @@ def main(_):
+         if FLAGS.milestone_every and (i + 1) % FLAGS.milestone_every == 0:
+             # DreamIn v2 baseline: everything the remaining loop depends on, after iteration i is complete
+             save_resume(i + 1)
+-            if FLAGS.stop_at and i + 1 == FLAGS.stop_at:
++            if FLAGS.stop_at and i + 1 == FLAGS.stop_at and i < FLAGS.max_steps:
+                 print(f"STOPPED at env_steps={i + 1} (resume with --resume) sim_stats={env.unwrapped.sim_stats()}",
+                       flush=True)
+                 return
+-- 
+2.43.0
+
+
+From 455ccee4e43e047ecf48412191e36b6bec738ec5 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 22:36:50 -0500
+Subject: [PATCH 07/10] resume: RNG states as plain data
+
+---
+ train_finetuning.py | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/train_finetuning.py b/train_finetuning.py
+index 64f69c8..9ee77c0 100644
+--- a/train_finetuning.py
++++ b/train_finetuning.py
+@@ -155,7 +155,8 @@ def main(_):
+         agent = serialization.from_bytes(agent, meta["agent"])
+         resume_util.fill_buffer(replay_buffer.dataset_dict, arrs, meta["buf_size"])
+         replay_buffer._size, replay_buffer._insert_index = meta["buf_size"], meta["buf_insert_index"]
+-        replay_buffer._np_random, ds._np_random = meta["buf_rng"], meta["ds_rng"]
++        resume_util.set_rng_state(replay_buffer.np_random, meta["buf_rng"])
++        resume_util.set_rng_state(ds.np_random, meta["ds_rng"])
+         env.unwrapped.load_resume_state(meta["env_state"])
+         eval_env.unwrapped.load_resume_state(meta["eval_env_state"])
+         arrs.close()
+@@ -163,7 +164,7 @@ def main(_):
+ 
+     def save_resume(n_steps):
+         st = dict(agent=serialization.to_bytes(agent), buf_size=replay_buffer._size,
+-                  buf_insert_index=replay_buffer._insert_index, buf_rng=replay_buffer.np_random, ds_rng=ds.np_random,
++                  buf_insert_index=replay_buffer._insert_index, buf_rng=resume_util.rng_state(replay_buffer.np_random), ds_rng=resume_util.rng_state(ds.np_random),
+                   env_state=env.unwrapped.resume_state(), eval_env_state=eval_env.unwrapped.resume_state(),
+                   flags=_resume_flags())
+         path = resume_util.save_state(resume_dir, n_steps, resume_util.buffer_arrays(replay_buffer.dataset_dict,
+-- 
+2.43.0
+
+
+From 417493f295b749673768c7ec1b3ca4fd0bb76aeb Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 23:06:29 -0500
+Subject: [PATCH 08/10] resume_every
+
+---
+ train_finetuning.py | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/train_finetuning.py b/train_finetuning.py
+index 9ee77c0..af88e79 100644
+--- a/train_finetuning.py
++++ b/train_finetuning.py
+@@ -60,6 +60,8 @@ flags.DEFINE_boolean(
+ flags.DEFINE_integer("milestone_every", 0, "DreamIn v2 baseline: also save the agent every n env steps (0: off).")
+ flags.DEFINE_string("pool_path", "", "Converted DreamIn v2 offline pool (npz).")
+ flags.DEFINE_boolean("resume", False, "DreamIn v2 baseline: continue from the newest resume state in log_dir.")
++flags.DEFINE_integer("resume_every", 0, "DreamIn v2 baseline: also save a resume state every n env steps (a multiple of "
++                     "the 240-step episode; 0: only at milestones).")
+ flags.DEFINE_integer("stop_at", 0, "DreamIn v2 baseline: stop after this many env steps (a milestone; 0: run to max_steps).")
+ 
+ config_flags.DEFINE_config_file(
+@@ -147,6 +149,7 @@ def main(_):
+     start_i = 0
+     if FLAGS.stop_at:
+         assert FLAGS.milestone_every and FLAGS.stop_at % FLAGS.milestone_every == 0, "stop_at must be a milestone"
++    assert FLAGS.resume_every % 240 == 0, "resume_every must be a multiple of the 240-step episode"
+     if FLAGS.resume:
+         assert FLAGS.pretrain_steps == 0
+         start_i, arrs, meta = resume_util.load_latest(resume_dir)
+@@ -277,7 +280,8 @@ def main(_):
+                 except:
+                     print("Could not save agent buffer.")
+ 
+-        if FLAGS.milestone_every and (i + 1) % FLAGS.milestone_every == 0:
++        at_milestone = FLAGS.milestone_every and (i + 1) % FLAGS.milestone_every == 0
++        if at_milestone or (FLAGS.resume_every and (i + 1) % FLAGS.resume_every == 0):
+             # DreamIn v2 baseline: everything the remaining loop depends on, after iteration i is complete
+             save_resume(i + 1)
+             if FLAGS.stop_at and i + 1 == FLAGS.stop_at and i < FLAGS.max_steps:
+-- 
+2.43.0
+
+
+From b4f0bf63d73fef54bc6a7bdf50042f3283aa680a Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 23:10:23 -0500
+Subject: [PATCH 09/10] resume edge cases
+
+---
+ train_finetuning.py | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/train_finetuning.py b/train_finetuning.py
+index af88e79..f7f5018 100644
+--- a/train_finetuning.py
++++ b/train_finetuning.py
+@@ -150,10 +150,12 @@ def main(_):
+     if FLAGS.stop_at:
+         assert FLAGS.milestone_every and FLAGS.stop_at % FLAGS.milestone_every == 0, "stop_at must be a milestone"
+     assert FLAGS.resume_every % 240 == 0, "resume_every must be a multiple of the 240-step episode"
++    assert FLAGS.resume_every == 0 or FLAGS.resume_every >= FLAGS.start_training, "resume states need >= start_training"
+     if FLAGS.resume:
+         assert FLAGS.pretrain_steps == 0
+         start_i, arrs, meta = resume_util.load_latest(resume_dir)
+-        assert start_i >= FLAGS.start_training and start_i <= FLAGS.max_steps, start_i
++        # start_i == max_steps + 1: killed after the last state, before the final save -> empty loop, final save
++        assert start_i >= FLAGS.start_training and start_i <= FLAGS.max_steps + 1, start_i
+         assert meta["flags"] == _resume_flags(), (meta["flags"], _resume_flags())
+         agent = serialization.from_bytes(agent, meta["agent"])
+         resume_util.fill_buffer(replay_buffer.dataset_dict, arrs, meta["buf_size"])
+-- 
+2.43.0
+
+
+From 73f896709cf85df2235622ab0a2d6b5eff597069 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 23:12:41 -0500
+Subject: [PATCH 10/10] exit if resumed at stop_at
+
+---
+ train_finetuning.py | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/train_finetuning.py b/train_finetuning.py
+index f7f5018..1ba4254 100644
+--- a/train_finetuning.py
++++ b/train_finetuning.py
+@@ -166,6 +166,9 @@ def main(_):
+         eval_env.unwrapped.load_resume_state(meta["eval_env_state"])
+         arrs.close()
+         print(f"RESUMED at env step {start_i} from {resume_dir}", flush=True)
++        if FLAGS.stop_at and start_i >= FLAGS.stop_at:
++            print(f"STOPPED at env_steps={start_i} (state already at stop_at)", flush=True)
++            return
+ 
+     def save_resume(n_steps):
+         st = dict(agent=serialization.to_bytes(agent), buf_size=replay_buffer._size,
+-- 
+2.43.0
+

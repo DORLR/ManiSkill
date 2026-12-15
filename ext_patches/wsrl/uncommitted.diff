@@ -1,0 +1,111 @@
+diff --git a/experiments/configs/train_config.py b/experiments/configs/train_config.py
+index 7972e3b..7744096 100755
+--- a/experiments/configs/train_config.py
++++ b/experiments/configs/train_config.py
+@@ -275,9 +275,10 @@ def get_config(config_string):
+             )
+         ),
+ 
+-        # DreamIn v2 baseline: BC with the BCAgent defaults (wsrl/agents/bc.py create(): MLP 256x256, Gaussian
+-        # policy without tanh, Adam 3e-4 with 1000 warmup + cosine decay over 1M steps); no overrides.
+-        "blind_bc": ConfigDict(dict(agent_kwargs=dict())),
++        # DreamIn v2 BC (HANDOFF 31 P4): BCAgent with a tanh-squashed Gaussian actor, WSRL's own SAC actor setting
++        # (experiments/configs/sac_config.py policy_kwargs); everything else BCAgent's defaults (256x2, Adam 3e-4).
++        "blind_bc": ConfigDict(dict(agent_kwargs=dict(policy_kwargs=dict(tanh_squash_distribution=True,
++                                                                          std_parameterization="exp")))),
+     }
+ 
+     return possible_structures[config_string]
+diff --git a/finetune.py b/finetune.py
+index d6fbbf1..11a62b1 100644
+--- a/finetune.py
++++ b/finetune.py
+@@ -87,8 +87,13 @@ flags.DEFINE_integer("stop_at", 0, "DreamIn v2 baseline: stop after this many ON
+ flags.DEFINE_integer("log_interval", 5_000, "Log every n steps")
+ flags.DEFINE_integer("eval_interval", 20_000, "Evaluate every n steps")
+ flags.DEFINE_integer("save_interval", 100_000, "Save every n steps.")
++flags.DEFINE_integer("keep_checkpoints", 30, "DreamIn v2 baseline: how many periodic checkpoints to keep (official: 30; "
++                     "BC keeps all for the dev selection, HANDOFF 31 P4/P7).")
+ flags.DEFINE_integer("milestone_every", 0, "DreamIn v2 baseline: also save the agent every n ONLINE env steps "
+                      "into save_dir/milestones (never deleted; 0: off).")
++flags.DEFINE_integer("snapshot_every", 0, "DreamIn v2 baseline (HANDOFF 32): also save the agent into save_dir/milestones "
++                     "(agent only, no resume state) every n ONLINE env steps while <= snapshot_until (0: off).")
++flags.DEFINE_integer("snapshot_until", 0, "DreamIn v2 baseline (HANDOFF 32): last online env step of the extra snapshots.")
+ flags.DEFINE_integer(
+     "n_eval_trajs", 20, "Number of trajectories to use for each evaluation."
+ )
+@@ -111,7 +116,7 @@ config_flags.DEFINE_config_file(
+ def _resume_flags():
+     """Settings a resumed run must share with the run that saved the state."""
+     keys = ("env", "reward_scale", "reward_bias", "pool_path", "num_offline_steps", "num_online_steps", "agent", "utd",
+-            "batch_size", "replay_buffer_capacity", "seed", "warmup_steps", "milestone_every",
++            "batch_size", "replay_buffer_capacity", "seed", "warmup_steps", "milestone_every", "snapshot_every", "snapshot_until",
+             "online_sampling_method", "offline_data_ratio", "clip_action", "eval_interval", "n_eval_trajs",
+             "pool_only_strict_end", "deterministic_eval")
+     return {k: getattr(FLAGS, k) for k in keys} | {"config": FLAGS.config.to_dict()}
+@@ -512,11 +517,13 @@ def main(_):
+             logging.info("Saving checkpoint...")
+             # DreamIn v2 baseline: overwrite=True so a resumed run (from the last milestone) can rewrite later steps
+             checkpoint_path = checkpoints.save_checkpoint(
+-                save_dir, agent, step=step, keep=30, overwrite=True
++                save_dir, agent, step=step, keep=FLAGS.keep_checkpoints, overwrite=True
+             )
+             logging.info("Saved checkpoint to %s", checkpoint_path)
+         n_online = step - FLAGS.num_offline_steps
+-        if FLAGS.milestone_every and n_online > 0 and n_online % FLAGS.milestone_every == 0:
++        at_snapshot = (FLAGS.snapshot_every and n_online > 0 and n_online % FLAGS.snapshot_every == 0
++                       and n_online <= FLAGS.snapshot_until)
++        if (FLAGS.milestone_every and n_online > 0 and n_online % FLAGS.milestone_every == 0) or at_snapshot:
+             # DreamIn v2 baseline: snapshot after exactly n_online env steps (and their updates)
+             checkpoints.save_checkpoint(os.path.join(save_dir, "milestones"), agent, step=n_online, keep=1000,
+                                         overwrite=True)
+diff --git a/wsrl/common/wandb.py b/wsrl/common/wandb.py
+index fee3577..3a95227 100644
+--- a/wsrl/common/wandb.py
++++ b/wsrl/common/wandb.py
+@@ -1,4 +1,5 @@
+ import datetime
++import os
+ import random
+ import string
+ import tempfile
+@@ -75,7 +76,8 @@ class WandBLogger(object):
+         print(self.config)
+ 
+         if wandb_output_dir is None:
+-            wandb_output_dir = tempfile.mkdtemp()
++            # DreamIn v2 baseline (HANDOFF 31 P6, logging only): offline run files under the run directory
++            wandb_output_dir = os.environ.get("BL_WANDB_DIR") or tempfile.mkdtemp()
+ 
+         self._variant = copy(variant)
+ 
+@@ -83,7 +85,9 @@ class WandBLogger(object):
+             self._variant["hostname"] = gethostname()
+ 
+         if disable_online_logging:
+-            mode = "disabled"
++            # DreamIn v2 baseline (HANDOFF 31 P6, logging only): --debug keeps wandb offline instead of off when
++            # BL_WANDB_MODE=offline, so losses / Q / temperature / CQL statistics are written to local files
++            mode = os.environ.get("BL_WANDB_MODE", "disabled")
+         else:
+             mode = "online"
+ 
+diff --git a/wsrl/networks/actor_critic_nets.py b/wsrl/networks/actor_critic_nets.py
+index 3417bd9..bb9917f 100644
+--- a/wsrl/networks/actor_critic_nets.py
++++ b/wsrl/networks/actor_critic_nets.py
+@@ -123,7 +123,13 @@ class Policy(nn.Module):
+                 # means, log_stds = jnp.split(base_network_output, 2, axis=-1)
+                 # log_stds = jnp.clip(log_stds + Scalar(-1.0)(), -20.0, 2.0)
+ 
+-                stds = jnp.exp(log_stds)
++                # DreamIn baselines (HANDOFF 34, user-approved numerical-stability fix): cap the log-std at log(std_max)
++                # BEFORE exp. Official code was stds = jnp.exp(log_stds) followed by the clip below: above std_max that
++                # clip has zero gradient, the raw log-std drifts, and past 88.72 float32 exp overflows to inf; the
++                # forward stays finite but the backward gives 0*inf = NaN (BC s0 died at ~245k updates). exp(log(10))
++                # is exactly 10 in float32 and the floor is still applied by the official clip below, so forward values
++                # and every finite gradient are unchanged (cf. RLPD tanh_normal.py: clip log-std, then exp).
++                stds = jnp.exp(jnp.minimum(log_stds, jnp.log(self.std_max)))
+ 
+             elif self.std_parameterization == "softplus":
+                 stds = nn.Dense(self.action_dim, kernel_init=self.init_fn())(outputs)

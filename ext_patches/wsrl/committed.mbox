@@ -1,0 +1,597 @@
+From 8d6605936e328ea4564ab79d3790846586355887 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 19:54:15 -0500
+Subject: [PATCH 01/10] DreamIn v2 baseline integration
+
+---
+ finetune.py               | 49 ++++++++++++++++++++++++++++++++++++---
+ wsrl/envs/d4rl_dataset.py |  5 +++-
+ wsrl/envs/env_common.py   | 15 ++++++++++--
+ 3 files changed, 63 insertions(+), 6 deletions(-)
+
+diff --git a/finetune.py b/finetune.py
+index 8abf6e8..14579a9 100644
+--- a/finetune.py
++++ b/finetune.py
+@@ -18,7 +18,9 @@ from wsrl.envs.adroit_binary_dataset import get_hand_dataset_with_mc_calculation
+ from wsrl.envs.d4rl_dataset import (
+     get_d4rl_dataset,
+     get_d4rl_dataset_with_mc_calculation,
++    qlearning_dataset_and_calc_mc,
+ )
++from baselines.gym_blind_env import pool_d4rl_dict
+ from wsrl.envs.env_common import get_env_type, make_gym_env
+ from wsrl.utils.timer_utils import Timer
+ from wsrl.utils.train_utils import concatenate_batches, subsample_batch
+@@ -28,6 +30,7 @@ FLAGS = flags.FLAGS
+ # env
+ flags.DEFINE_string("env", "antmaze-large-diverse-v2", "Environemnt to use")
+ flags.DEFINE_float("reward_scale", 1.0, "Reward scale.")
++flags.DEFINE_string("pool_path", "", "DreamIn v2 baseline: converted offline pool (npz).")
+ flags.DEFINE_float("reward_bias", -1.0, "Reward bias.")
+ flags.DEFINE_float(
+     "clip_action",
+@@ -148,13 +151,13 @@ def main(_):
+         env_name=FLAGS.env,
+         reward_scale=FLAGS.reward_scale,
+         reward_bias=FLAGS.reward_bias,
+-        scale_and_clip_action=env_type in ("antmaze", "kitchen", "locomotion"),
++        scale_and_clip_action=env_type in ("antmaze", "kitchen", "locomotion", "blind"),
+         action_clip_lim=FLAGS.clip_action,
+         seed=FLAGS.seed,
+     )
+     eval_env = make_gym_env(
+         env_name=FLAGS.env,
+-        scale_and_clip_action=env_type in ("antmaze", "kitchen", "locomotion"),
++        scale_and_clip_action=env_type in ("antmaze", "kitchen", "locomotion", "blind"),
+         action_clip_lim=FLAGS.clip_action,
+         seed=FLAGS.seed + 1000,
+     )
+@@ -170,6 +173,38 @@ def main(_):
+             reward_bias=FLAGS.reward_bias,
+             clip_action=FLAGS.clip_action,
+         )
++    elif env_type == "blind":
++        # DreamIn v2 baseline: the converted pool through the same functions as D4RL data
++        # (get_d4rl_dataset_with_mc_calculation / get_d4rl_dataset bodies with dataset=<pool> instead of d4rl)
++        pool = pool_d4rl_dict(FLAGS.pool_path)
++        if FLAGS.agent == "calql":
++            d = qlearning_dataset_and_calc_mc(
++                gym.make(FLAGS.env).unwrapped,
++                FLAGS.reward_scale,
++                FLAGS.reward_bias,
++                FLAGS.clip_action,
++                FLAGS.config.agent_kwargs.discount,
++                dataset=pool,
++            )
++            dataset = dict(
++                observations=d["observations"],
++                actions=d["actions"],
++                next_observations=d["next_observations"],
++                rewards=d["rewards"],
++                dones=d["terminals"].astype(np.float32),
++                mc_returns=d["mc_returns"],
++                masks=1 - d["terminals"].astype(np.float32),
++            )
++        else:
++            acts = np.clip(pool["actions"], -FLAGS.clip_action, FLAGS.clip_action)
++            dataset = dict(
++                observations=pool["observations"],
++                actions=acts,
++                next_observations=pool["next_observations"],
++                rewards=pool["rewards"] * FLAGS.reward_scale + FLAGS.reward_bias,
++                dones=np.logical_or(pool["terminals"], pool["timeouts"]),
++                masks=1 - pool["terminals"].astype(np.float32),
++            )
+     else:
+         if FLAGS.agent == "calql":
+             # need dataset with mc return
+@@ -249,6 +284,9 @@ def main(_):
+             # kitchen
+             eval_info["num_stages_solved"] = np.mean([t["rewards"][-1] for t in trajs])
+             eval_info["success_rate"] = np.mean([t["rewards"][-1] for t in trajs]) / 4
++        elif env_type == "blind":
++            # DreamIn v2 baseline: strict success at the end of the episode (monitoring only)
++            eval_info["success_rate"] = np.mean([bool(t["infos"][-1].get("is_success", False)) for t in trajs])
+         else:
+             # d4rl antmaze, locomotion
+             eval_info["success_rate"] = eval_info[
+@@ -403,7 +441,12 @@ def main(_):
+         """
+         Save Checkpoint
+         """
+-        if step % FLAGS.save_interval == 0 or step == FLAGS.num_offline_steps:
++        # DreamIn v2 baseline: also save the final online agent (the evaluated checkpoint)
++        if (
++            step % FLAGS.save_interval == 0
++            or step == FLAGS.num_offline_steps
++            or step == FLAGS.num_offline_steps + FLAGS.num_online_steps
++        ):
+             logging.info("Saving checkpoint...")
+             checkpoint_path = checkpoints.save_checkpoint(
+                 save_dir, agent, step=step, keep=30
+diff --git a/wsrl/envs/d4rl_dataset.py b/wsrl/envs/d4rl_dataset.py
+index 34c224d..424a4e0 100644
+--- a/wsrl/envs/d4rl_dataset.py
++++ b/wsrl/envs/d4rl_dataset.py
+@@ -1,7 +1,10 @@
+ import collections
+ from typing import Optional
+ 
+-import d4rl
++try:  # DreamIn v2 baseline: d4rl not installed
++    import d4rl
++except ImportError:
++    d4rl = None
+ import gym
+ import gym.wrappers
+ import numpy as np
+diff --git a/wsrl/envs/env_common.py b/wsrl/envs/env_common.py
+index 02cd8e3..d3cd119 100644
+--- a/wsrl/envs/env_common.py
++++ b/wsrl/envs/env_common.py
+@@ -1,9 +1,17 @@
+ from typing import Optional
+ 
+-import d4rl
+ import gym
+-import mj_envs
+ import numpy as np
++
++# DreamIn v2 baseline: d4rl / mj_envs are not installed (no D4RL / Adroit tasks); register the shared env instead.
++try:
++    import d4rl  # noqa: F401
++    import mj_envs  # noqa: F401
++except ImportError:
++    pass
++from baselines.gym_blind_env import register as _register_blind_env
++
++_register_blind_env()
+ from absl import flags
+ 
+ from wsrl.envs.wrappers import (
+@@ -76,6 +84,8 @@ def get_env_type(env_name):
+         env_type = "kitchen"
+     elif "halfcheetah" in env_name or "hopper" in env_name or "walker" in env_name:
+         env_type = "locomotion"
++    elif "BlindInsertion" in env_name:
++        env_type = "blind"  # DreamIn v2 baseline (dense reward, handled like locomotion)
+     else:
+         raise RuntimeError(f"Unknown environment type for {env_name}")
+ 
+@@ -99,6 +109,7 @@ def _determine_whether_sparse_reward(env_name):
+         or "hopper" in env_name
+         or "walker" in env_name
+         or "kitchen" in env_name
++        or "BlindInsertion" in env_name  # DreamIn v2 baseline: dense reward
+     ):
+         is_sparse_reward = False
+     else:
+-- 
+2.43.0
+
+
+From c6f0c7d08cd2d9d7a7e724140176ff5a9fe2d139 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 19:55:17 -0500
+Subject: [PATCH 02/10] BC config + strict-end pool filter
+
+---
+ experiments/configs/train_config.py | 4 ++++
+ finetune.py                         | 4 +++-
+ 2 files changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/experiments/configs/train_config.py b/experiments/configs/train_config.py
+index 241ff9c..7972e3b 100755
+--- a/experiments/configs/train_config.py
++++ b/experiments/configs/train_config.py
+@@ -274,6 +274,10 @@ def get_config(config_string):
+                 ).to_dict(),
+             )
+         ),
++
++        # DreamIn v2 baseline: BC with the BCAgent defaults (wsrl/agents/bc.py create(): MLP 256x256, Gaussian
++        # policy without tanh, Adam 3e-4 with 1000 warmup + cosine decay over 1M steps); no overrides.
++        "blind_bc": ConfigDict(dict(agent_kwargs=dict())),
+     }
+ 
+     return possible_structures[config_string]
+diff --git a/finetune.py b/finetune.py
+index 14579a9..6d62ba2 100644
+--- a/finetune.py
++++ b/finetune.py
+@@ -31,6 +31,7 @@ FLAGS = flags.FLAGS
+ flags.DEFINE_string("env", "antmaze-large-diverse-v2", "Environemnt to use")
+ flags.DEFINE_float("reward_scale", 1.0, "Reward scale.")
+ flags.DEFINE_string("pool_path", "", "DreamIn v2 baseline: converted offline pool (npz).")
++flags.DEFINE_bool("pool_only_strict_end", False, "DreamIn v2 baseline (BC): only trajectories ending in strict success.")
+ flags.DEFINE_float("reward_bias", -1.0, "Reward bias.")
+ flags.DEFINE_float(
+     "clip_action",
+@@ -176,7 +177,8 @@ def main(_):
+     elif env_type == "blind":
+         # DreamIn v2 baseline: the converted pool through the same functions as D4RL data
+         # (get_d4rl_dataset_with_mc_calculation / get_d4rl_dataset bodies with dataset=<pool> instead of d4rl)
+-        pool = pool_d4rl_dict(FLAGS.pool_path)
++        pool = pool_d4rl_dict(FLAGS.pool_path, only_strict_end=FLAGS.pool_only_strict_end)
++        logging.info("pool transitions: %d", len(pool["actions"]))
+         if FLAGS.agent == "calql":
+             d = qlearning_dataset_and_calc_mc(
+                 gym.make(FLAGS.env).unwrapped,
+-- 
+2.43.0
+
+
+From 67f4c1bcd2615a07cd8e94332a9c82836b4c1587 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 20:05:38 -0500
+Subject: [PATCH 03/10] review fixes
+
+---
+ finetune.py | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/finetune.py b/finetune.py
+index 6d62ba2..375b1e7 100644
+--- a/finetune.py
++++ b/finetune.py
+@@ -177,7 +177,10 @@ def main(_):
+     elif env_type == "blind":
+         # DreamIn v2 baseline: the converted pool through the same functions as D4RL data
+         # (get_d4rl_dataset_with_mc_calculation / get_d4rl_dataset bodies with dataset=<pool> instead of d4rl)
+-        pool = pool_d4rl_dict(FLAGS.pool_path, only_strict_end=FLAGS.pool_only_strict_end)
++        # Cal-QL: qlearning_dataset_and_calc_mc drops the time-limit transitions itself; SAC/BC branch: drop them
++        # here, as get_d4rl_dataset's d4rl.qlearning_dataset does for D4RL data (119 of 120 kept either way).
++        pool = pool_d4rl_dict(FLAGS.pool_path, only_strict_end=FLAGS.pool_only_strict_end,
++                              drop_timeouts=(FLAGS.agent != "calql"))
+         logging.info("pool transitions: %d", len(pool["actions"]))
+         if FLAGS.agent == "calql":
+             d = qlearning_dataset_and_calc_mc(
+@@ -254,6 +257,8 @@ def main(_):
+     if FLAGS.resume_path != "":
+         assert os.path.exists(FLAGS.resume_path), "resume path does not exist"
+         agent = checkpoints.restore_checkpoint(FLAGS.resume_path, target=agent)
++        # DreamIn v2 baseline: the online budget is exact only if the resumed step equals num_offline_steps
++        assert int(agent.state.step) == FLAGS.num_offline_steps, (int(agent.state.step), FLAGS.num_offline_steps)
+ 
+     """
+     eval function
+-- 
+2.43.0
+
+
+From ff95a1664ed8e05d2d6440bf5e46890c6c29a2de Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 20:27:06 -0500
+Subject: [PATCH 04/10] milestone snapshots
+
+---
+ finetune.py | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/finetune.py b/finetune.py
+index 375b1e7..4a0b6db 100644
+--- a/finetune.py
++++ b/finetune.py
+@@ -81,6 +81,8 @@ flags.DEFINE_string("resume_path", "", "Path to resume from")
+ flags.DEFINE_integer("log_interval", 5_000, "Log every n steps")
+ flags.DEFINE_integer("eval_interval", 20_000, "Evaluate every n steps")
+ flags.DEFINE_integer("save_interval", 100_000, "Save every n steps.")
++flags.DEFINE_integer("milestone_every", 0, "DreamIn v2 baseline: also save the agent every n ONLINE env steps "
++                     "into save_dir/milestones (never deleted; 0: off).")
+ flags.DEFINE_integer(
+     "n_eval_trajs", 20, "Number of trajectories to use for each evaluation."
+ )
+@@ -459,6 +461,11 @@ def main(_):
+                 save_dir, agent, step=step, keep=30
+             )
+             logging.info("Saved checkpoint to %s", checkpoint_path)
++        n_online = step - FLAGS.num_offline_steps
++        if FLAGS.milestone_every and n_online > 0 and n_online % FLAGS.milestone_every == 0:
++            # DreamIn v2 baseline: snapshot after exactly n_online env steps (and their updates)
++            checkpoints.save_checkpoint(os.path.join(save_dir, "milestones"), agent, step=n_online, keep=1000)
++            logging.info("Saved milestone (online steps %d)", n_online)
+ 
+         timer.tock("total")
+ 
+-- 
+2.43.0
+
+
+From ab9ec5465588780826fcd83b1550030544a620fb Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 22:10:56 -0500
+Subject: [PATCH 05/10] resume + stop_at
+
+---
+ finetune.py | 52 ++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 52 insertions(+)
+
+diff --git a/finetune.py b/finetune.py
+index 4a0b6db..9a09dd4 100644
+--- a/finetune.py
++++ b/finetune.py
+@@ -24,6 +24,8 @@ from baselines.gym_blind_env import pool_d4rl_dict
+ from wsrl.envs.env_common import get_env_type, make_gym_env
+ from wsrl.utils.timer_utils import Timer
+ from wsrl.utils.train_utils import concatenate_batches, subsample_batch
++from baselines import resume_util
++from flax import serialization
+ 
+ FLAGS = flags.FLAGS
+ 
+@@ -78,6 +80,8 @@ flags.DEFINE_string(
+     "Directory to save the logs and checkpoints",
+ )
+ flags.DEFINE_string("resume_path", "", "Path to resume from")
++flags.DEFINE_bool("resume_run", False, "DreamIn v2 baseline: continue an online run from the newest state in save_dir/resume.")
++flags.DEFINE_integer("stop_at", 0, "DreamIn v2 baseline: stop after this many ONLINE env steps (a milestone; 0: run to the end).")
+ flags.DEFINE_integer("log_interval", 5_000, "Log every n steps")
+ flags.DEFINE_integer("eval_interval", 20_000, "Evaluate every n steps")
+ flags.DEFINE_integer("save_interval", 100_000, "Save every n steps.")
+@@ -102,6 +106,14 @@ config_flags.DEFINE_config_file(
+ )
+ 
+ 
++def _resume_flags():
++    """Settings a resumed run must share with the run that saved the state."""
++    keys = ("env", "reward_scale", "reward_bias", "pool_path", "num_offline_steps", "num_online_steps", "agent", "utd",
++            "batch_size", "replay_buffer_capacity", "seed", "resume_path", "warmup_steps", "milestone_every",
++            "online_sampling_method", "offline_data_ratio", "clip_action", "eval_interval", "n_eval_trajs")
++    return {k: getattr(FLAGS, k) for k in keys} | {"config": FLAGS.config.to_dict()}
++
++
+ def main(_):
+     """
+     house keeping
+@@ -312,6 +324,41 @@ def main(_):
+     timer = Timer()
+     step = int(agent.state.step)  # 0 for new agents, or load from pre-trained
+     is_online_stage = False
++
++    # DreamIn v2 baseline: resume of the online stage (state saved at every milestone, an episode boundary)
++    resume_dir = os.path.join(os.path.abspath(FLAGS.save_dir), "resume")
++    if FLAGS.stop_at:
++        assert FLAGS.milestone_every and FLAGS.stop_at % FLAGS.milestone_every == 0, "stop_at must be a milestone"
++    if FLAGS.resume_run:
++        assert FLAGS.agent not in ("cql", "calql"), "resume is implemented for the online SAC stage only"
++        n_done, arrs, meta = resume_util.load_latest(resume_dir)
++        assert meta["flags"] == _resume_flags(), (meta["flags"], _resume_flags())
++        agent = serialization.from_bytes(agent, meta["agent"])
++        rng = jax.numpy.asarray(meta["rng"])
++        np.random.set_state(meta["np_global"])
++        resume_util.fill_buffer(replay_buffer.dataset_dict, arrs, meta["buf_size"])
++        replay_buffer._size, replay_buffer._insert_index = meta["buf_size"], meta["buf_insert_index"]
++        replay_buffer._sequential_index = meta["buf_sequential_index"]
++        replay_buffer.unsampled_indices = list(range(replay_buffer._size))
++        replay_buffer._np_random = meta["buf_rng"]
++        finetune_env.unwrapped.load_resume_state(meta["env_state"])
++        eval_env.unwrapped.load_resume_state(meta["eval_env_state"])
++        save_dir = meta["save_dir"]
++        step = FLAGS.num_offline_steps + n_done
++        is_online_stage = True
++        del arrs
++        logging.info("RESUMED at online step %d from %s (save_dir %s)", n_done, resume_dir, save_dir)
++
++    def save_resume(n_online):
++        st = dict(agent=serialization.to_bytes(agent), rng=np.asarray(rng), np_global=np.random.get_state(),
++                  buf_size=replay_buffer._size, buf_insert_index=replay_buffer._insert_index,
++                  buf_sequential_index=replay_buffer._sequential_index, buf_rng=replay_buffer.np_random,
++                  env_state=finetune_env.unwrapped.resume_state(), eval_env_state=eval_env.unwrapped.resume_state(),
++                  save_dir=save_dir, flags=_resume_flags())
++        path = resume_util.save_state(resume_dir, n_online, resume_util.buffer_arrays(replay_buffer.dataset_dict,
++                                                                                     replay_buffer._size), st)
++        logging.info("saved resume state %s", path)
++
+     observation, info = finetune_env.reset()
+     done = False  # env done signal
+ 
+@@ -466,6 +513,11 @@ def main(_):
+             # DreamIn v2 baseline: snapshot after exactly n_online env steps (and their updates)
+             checkpoints.save_checkpoint(os.path.join(save_dir, "milestones"), agent, step=n_online, keep=1000)
+             logging.info("Saved milestone (online steps %d)", n_online)
++            # DreamIn v2 baseline: everything the remaining loop depends on, after this step is complete
++            save_resume(n_online)
++            if FLAGS.stop_at and n_online == FLAGS.stop_at:
++                logging.info("STOPPED at online step %d (continue with --resume_run)", n_online)
++                return
+ 
+         timer.tock("total")
+ 
+-- 
+2.43.0
+
+
+From 9b268a7e46f403ecccb74f75342a72071d49b0fd Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 22:18:13 -0500
+Subject: [PATCH 06/10] resume review fixes
+
+---
+ finetune.py | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/finetune.py b/finetune.py
+index 9a09dd4..d435440 100644
+--- a/finetune.py
++++ b/finetune.py
+@@ -110,7 +110,8 @@ def _resume_flags():
+     """Settings a resumed run must share with the run that saved the state."""
+     keys = ("env", "reward_scale", "reward_bias", "pool_path", "num_offline_steps", "num_online_steps", "agent", "utd",
+             "batch_size", "replay_buffer_capacity", "seed", "resume_path", "warmup_steps", "milestone_every",
+-            "online_sampling_method", "offline_data_ratio", "clip_action", "eval_interval", "n_eval_trajs")
++            "online_sampling_method", "offline_data_ratio", "clip_action", "eval_interval", "n_eval_trajs",
++            "pool_only_strict_end", "deterministic_eval")
+     return {k: getattr(FLAGS, k) for k in keys} | {"config": FLAGS.config.to_dict()}
+ 
+ 
+@@ -339,14 +340,13 @@ def main(_):
+         resume_util.fill_buffer(replay_buffer.dataset_dict, arrs, meta["buf_size"])
+         replay_buffer._size, replay_buffer._insert_index = meta["buf_size"], meta["buf_insert_index"]
+         replay_buffer._sequential_index = meta["buf_sequential_index"]
+-        replay_buffer.unsampled_indices = list(range(replay_buffer._size))
+         replay_buffer._np_random = meta["buf_rng"]
+         finetune_env.unwrapped.load_resume_state(meta["env_state"])
+         eval_env.unwrapped.load_resume_state(meta["eval_env_state"])
+         save_dir = meta["save_dir"]
+         step = FLAGS.num_offline_steps + n_done
+         is_online_stage = True
+-        del arrs
++        arrs.close()
+         logging.info("RESUMED at online step %d from %s (save_dir %s)", n_done, resume_dir, save_dir)
+ 
+     def save_resume(n_online):
+@@ -504,14 +504,16 @@ def main(_):
+             or step == FLAGS.num_offline_steps + FLAGS.num_online_steps
+         ):
+             logging.info("Saving checkpoint...")
++            # DreamIn v2 baseline: overwrite=True so a resumed run (from the last milestone) can rewrite later steps
+             checkpoint_path = checkpoints.save_checkpoint(
+-                save_dir, agent, step=step, keep=30
++                save_dir, agent, step=step, keep=30, overwrite=True
+             )
+             logging.info("Saved checkpoint to %s", checkpoint_path)
+         n_online = step - FLAGS.num_offline_steps
+         if FLAGS.milestone_every and n_online > 0 and n_online % FLAGS.milestone_every == 0:
+             # DreamIn v2 baseline: snapshot after exactly n_online env steps (and their updates)
+-            checkpoints.save_checkpoint(os.path.join(save_dir, "milestones"), agent, step=n_online, keep=1000)
++            checkpoints.save_checkpoint(os.path.join(save_dir, "milestones"), agent, step=n_online, keep=1000,
++                                        overwrite=True)
+             logging.info("Saved milestone (online steps %d)", n_online)
+             # DreamIn v2 baseline: everything the remaining loop depends on, after this step is complete
+             save_resume(n_online)
+-- 
+2.43.0
+
+
+From b094fe42e644c7522a0c3c4760f1010c5fd42753 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 22:36:50 -0500
+Subject: [PATCH 07/10] resume: RNG states as plain data
+
+---
+ finetune.py | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/finetune.py b/finetune.py
+index d435440..6486975 100644
+--- a/finetune.py
++++ b/finetune.py
+@@ -340,7 +340,7 @@ def main(_):
+         resume_util.fill_buffer(replay_buffer.dataset_dict, arrs, meta["buf_size"])
+         replay_buffer._size, replay_buffer._insert_index = meta["buf_size"], meta["buf_insert_index"]
+         replay_buffer._sequential_index = meta["buf_sequential_index"]
+-        replay_buffer._np_random = meta["buf_rng"]
++        resume_util.set_rng_state(replay_buffer.np_random, meta["buf_rng"])
+         finetune_env.unwrapped.load_resume_state(meta["env_state"])
+         eval_env.unwrapped.load_resume_state(meta["eval_env_state"])
+         save_dir = meta["save_dir"]
+@@ -352,7 +352,7 @@ def main(_):
+     def save_resume(n_online):
+         st = dict(agent=serialization.to_bytes(agent), rng=np.asarray(rng), np_global=np.random.get_state(),
+                   buf_size=replay_buffer._size, buf_insert_index=replay_buffer._insert_index,
+-                  buf_sequential_index=replay_buffer._sequential_index, buf_rng=replay_buffer.np_random,
++                  buf_sequential_index=replay_buffer._sequential_index, buf_rng=resume_util.rng_state(replay_buffer.np_random),
+                   env_state=finetune_env.unwrapped.resume_state(), eval_env_state=eval_env.unwrapped.resume_state(),
+                   save_dir=save_dir, flags=_resume_flags())
+         path = resume_util.save_state(resume_dir, n_online, resume_util.buffer_arrays(replay_buffer.dataset_dict,
+-- 
+2.43.0
+
+
+From 9fee483724feb248973c34b94255fd0863a05b50 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 23:06:29 -0500
+Subject: [PATCH 08/10] resume_every
+
+---
+ finetune.py | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/finetune.py b/finetune.py
+index 6486975..bbfed1d 100644
+--- a/finetune.py
++++ b/finetune.py
+@@ -81,6 +81,8 @@ flags.DEFINE_string(
+ )
+ flags.DEFINE_string("resume_path", "", "Path to resume from")
+ flags.DEFINE_bool("resume_run", False, "DreamIn v2 baseline: continue an online run from the newest state in save_dir/resume.")
++flags.DEFINE_integer("resume_every", 0, "DreamIn v2 baseline: also save a resume state every n ONLINE env steps (a "
++                     "multiple of the 240-step episode; 0: only at milestones).")
+ flags.DEFINE_integer("stop_at", 0, "DreamIn v2 baseline: stop after this many ONLINE env steps (a milestone; 0: run to the end).")
+ flags.DEFINE_integer("log_interval", 5_000, "Log every n steps")
+ flags.DEFINE_integer("eval_interval", 20_000, "Evaluate every n steps")
+@@ -330,6 +332,7 @@ def main(_):
+     resume_dir = os.path.join(os.path.abspath(FLAGS.save_dir), "resume")
+     if FLAGS.stop_at:
+         assert FLAGS.milestone_every and FLAGS.stop_at % FLAGS.milestone_every == 0, "stop_at must be a milestone"
++    assert FLAGS.resume_every % 240 == 0, "resume_every must be a multiple of the 240-step episode"
+     if FLAGS.resume_run:
+         assert FLAGS.agent not in ("cql", "calql"), "resume is implemented for the online SAC stage only"
+         n_done, arrs, meta = resume_util.load_latest(resume_dir)
+@@ -515,6 +518,8 @@ def main(_):
+             checkpoints.save_checkpoint(os.path.join(save_dir, "milestones"), agent, step=n_online, keep=1000,
+                                         overwrite=True)
+             logging.info("Saved milestone (online steps %d)", n_online)
++        at_milestone = FLAGS.milestone_every and n_online > 0 and n_online % FLAGS.milestone_every == 0
++        if at_milestone or (FLAGS.resume_every and n_online > 0 and n_online % FLAGS.resume_every == 0):
+             # DreamIn v2 baseline: everything the remaining loop depends on, after this step is complete
+             save_resume(n_online)
+             if FLAGS.stop_at and n_online == FLAGS.stop_at:
+-- 
+2.43.0
+
+
+From 8aad83e1de854932ad67442dfd271203a717e92f Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 23:10:43 -0500
+Subject: [PATCH 09/10] resume flag check: resume_path may move (agent comes
+ from the state)
+
+---
+ finetune.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/finetune.py b/finetune.py
+index bbfed1d..1740eca 100644
+--- a/finetune.py
++++ b/finetune.py
+@@ -111,7 +111,7 @@ config_flags.DEFINE_config_file(
+ def _resume_flags():
+     """Settings a resumed run must share with the run that saved the state."""
+     keys = ("env", "reward_scale", "reward_bias", "pool_path", "num_offline_steps", "num_online_steps", "agent", "utd",
+-            "batch_size", "replay_buffer_capacity", "seed", "resume_path", "warmup_steps", "milestone_every",
++            "batch_size", "replay_buffer_capacity", "seed", "warmup_steps", "milestone_every",
+             "online_sampling_method", "offline_data_ratio", "clip_action", "eval_interval", "n_eval_trajs",
+             "pool_only_strict_end", "deterministic_eval")
+     return {k: getattr(FLAGS, k) for k in keys} | {"config": FLAGS.config.to_dict()}
+-- 
+2.43.0
+
+
+From 47ab48502238273e28ff175c188dc893ca6c0197 Mon Sep 17 00:00:00 2001
+From: qingxin <none>
+Date: Thu, 10 Dec 2026 23:12:41 -0500
+Subject: [PATCH 10/10] exit if resumed at stop_at
+
+---
+ finetune.py | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/finetune.py b/finetune.py
+index 1740eca..d6fbbf1 100644
+--- a/finetune.py
++++ b/finetune.py
+@@ -351,6 +351,9 @@ def main(_):
+         is_online_stage = True
+         arrs.close()
+         logging.info("RESUMED at online step %d from %s (save_dir %s)", n_done, resume_dir, save_dir)
++        if FLAGS.stop_at and n_done >= FLAGS.stop_at:
++            logging.info("STOPPED at online step %d (state already at stop_at)", n_done)
++            return
+ 
+     def save_resume(n_online):
+         st = dict(agent=serialization.to_bytes(agent), rng=np.asarray(rng), np_global=np.random.get_state(),
+-- 
+2.43.0
+

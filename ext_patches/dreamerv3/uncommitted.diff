@@ -1,0 +1,13 @@
+diff --git a/embodied/run/train.py b/embodied/run/train.py
+index cde5997..964a1e7 100644
+--- a/embodied/run/train.py
++++ b/embodied/run/train.py
+@@ -154,6 +154,8 @@ def _prefill_replay(agent, replay, path):
+   policy call so the rows match online rows exactly. Online queue insertion is disabled during prefill so the
+   'online' first-sampling priority keeps applying to real online data only.
+   """
++  from baselines.obs_norm import check_pool  # HANDOFF 31 P1: pool and env must use the same input standardisation
++  check_pool(path)
+   data = np.load(path)
+   obs, act, rew = data['o23'], data['act'], data['rew']
+   N, T1, D = obs.shape
