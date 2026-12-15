@@ -12,3 +12,16 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
 - Env facts: Franka sim = pd_joint_pos (k 1e3, d 1e2), 100 Hz physics / 20 Hz control, plug welded (0-DoF) to panda_hand, rigid contacts, kinematic board; insertion is horizontal (world ~(0.991,0.134,0)) into a vertical board at z≈0.10; Franka base at x=-0.615 ⇒ ~0.67 m to the board, beyond PiPER reach ⇒ new layout needed (Handoff 1.2 asks to report it).
 - Re-derived Ramy press numbers (laptop scripts `rev_data/split.py`, `ramp.py`, re-run on the snapshot): pooled force vs travel of the sent joint target past touch: k 3.95 N/mm, R² 0.84 (matches Handoff). Free-air lag cmd→FK 94–124 ms horizontal (29–34 ms vertical axis!), stick-slip: joints jump 1.3–2.0 mrad after |err| ≈ 1.5 mrad.
 - **Open physics issue (to report at the validation gate):** in the presses most of the travel past touch shows up in the *encoders* (FK keeps advancing ~1.5–2.3 mm into the rigid table at 8–11 N; F/FK-travel ≈ 4.3 N/mm), and once the target stops the encoder error goes to ~0 even under 10 N (servo integral action). The encoder-visible lead (target − FK) grows only ~0.05–0.17 mm/N. So the force is mainly behind the encoders, not ∝ the lead u = cmd − x. Consequences: (i) the Handoff's "max force ≈ k·u_cap ≤ 12 N" may not hold; (ii) the imagination rule F̂ = k·u_ax·1[d≥0] may under-predict (force tracks command travel past the face = u_ax + FK penetration). Will quantify with the sim replica before raising with Qingxin.
+
+## 2026-12-14 ~23:30 — Step 2 (PiPER sim + validation gate) done; waiting for Qingxin on the delay range
+- `piper_sim/`: URDF built from Ramy's xacro (bota limits, real offsets; `build_urdf.py`), plain-sapien PhysX cell (`cell.py`):
+  BRAID Arm.send interpolation, transport delay, joint drive, deadband on the *reported reading* (stick-slip), hidden 6-DoF
+  compliance chain under gripper_base, contact force + Bota noise, bounded IK (scipy least_squares).
+- Gate: `notes/gate_report.md`. Nominal sim (delay 10 ms, θ 1.3 mrad, k_b 5 N/mm) matches presses (R² 0.86 vs 0.84, k 4.3 vs 3.95,
+  peak 8.63 vs 8.63 N), free-air lag (120 vs ~100 ms), jumps, rest error (0.50/0.67/0.83 vs 0.51/0.73/1.20 mm).
+- **Far off:** Handoff delay U[45,125] ms → sim lag 150-250 ms vs real 95-125 ms. Proposal U[0,40] ms. Asked Qingxin.
+- Layout: insertion 45° below horizontal, goal (0.48, 0, 0.12) m, ≥ 29.9° joint margin (horizontal/vertical infeasible with the Bota j5 limit).
+- Per-step actual motion at the 0.9 mm limit: 0.63 mm/step (u_cap 2 mm, Handoff delays) / 0.90 (fitted delays); 240 steps suffice.
+- Decisions taken without asking (reported): reward keeps −0.0025|r_pred| with the per-round A_lin/B_lin anchor used only
+  for that term (the existing nogate path); critic drops cond(6) and pin (pin = port identity), keeps fr; WM still gets
+  face_rel (decided in Handoff 1.4).

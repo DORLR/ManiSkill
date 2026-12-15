@@ -1,0 +1,350 @@
+"""PiPER cell physics: arm + Bota stack + gripper holding a tool body, PhysX (sapien 3.0.0b1, CPU).
+
+Realisation of Handoff 1.1 (engineering choices; validated by sim replicas of Ramy's recordings, see
+piper_sim/validate.py):
+
+* Command path, per 10 ms control tick (BRAID `Arm.send`, braid/agents/embodiment/arms/arm.py:252-268):
+  a joint target arrives at 20 Hz; each tick sends start + share * (target - start), share =
+  min((due - stamp) / interval, 1), start = the previous command's target, interval = 50 ms.
+* Transport delay: the servo receives the sent stream delayed by `delay_s` (linear interpolation of the sent
+  stream at t - delay; exact for the piecewise-linear stream, so physics can stay at 100 Hz).
+* Servo: the PhysX joint drive tracks the received target r (visible servo compliance from its stiffness).
+* Reported joint positions ("stick-slip"): the reading holds until the joint is theta (~1.5 mrad) away, then
+  jumps J ~ U[1.3, 2.0] mrad toward it (free-motion records: readings stand still, then jump 1.3-2.0 mrad after
+  |err| ~1.5 mrad). Placed on the reading, not on the motion, because in the presses the force follows the sent
+  target (R^2 0.84) better than the reading (0.60), and falls from 8.5 to 3.7 N while the reading stays frozen
+  when the target backs off 0.3 mm (table_force_check, until 5 N) - impossible if the joint itself were stuck.
+* Compliance behind the encoders: the tool body hangs on a 6-DoF spring chain (3 prismatic + 3 revolute joint
+  drives) under gripper_base. Its axial stiffness is the episode's k (U[3, 6] N/mm); the encoders do not see
+  this deflection (Ramy's presses: FK keeps advancing 1.5-2.3 mm into a rigid table at 8-11 N).
+* Gravity is off on all bodies (the arm firmware holds its own weight; a constant payload sag is removed by the
+  one-time teach calibration on the real cell).
+* Force: contact impulse / dt on the tool-side bodies (gripper, fingers, camera box, tool) from everything else
+  over the last physics step, as the Bota between flange and gripper would read it, plus Gaussian noise.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, asdict
+from pathlib import Path
+
+import numpy as np
+import sapien
+import sapien.physx as physx
+
+URDF = Path(__file__).resolve().parent / "assets" / "piper_cell_sim.urdf"
+ARM_JOINTS = [f"joint{i}" for i in range(1, 7)]
+TOOL_SIDE_LINKS = {"gripper_base", "link7", "link8", "wrist_camera", "bota_upper_adapter"}
+CHAIN = [("c_px", "prismatic", 0), ("c_py", "prismatic", 1), ("c_pz", "prismatic", 2),
+         ("c_rx", "revolute", 0), ("c_ry", "revolute", 1), ("c_rz", "revolute", 2)]
+TOOL_LINK = "wm_tool"
+# Joint frame rotations taking the joint's x axis onto the tool frame's x/y/z axis.
+_AXIS_Q = [np.array([1.0, 0, 0, 0]), np.array([np.sqrt(0.5), 0, 0, np.sqrt(0.5)]),
+           np.array([np.sqrt(0.5), 0, -np.sqrt(0.5), 0])]
+
+
+@dataclass
+class CellParams:
+    """Per-episode physical parameters (Handoff 1.1 ranges)."""
+    delay_s: float = 0.085               # transport delay on top of the 50 ms interpolation, U[45, 125] ms
+    k_axial: float = 4440.0              # N/m behind the encoders along tool x, U[3, 6] N/mm
+    k_lateral: float = 4440.0            # N/m along tool y, z (no real data; same range, independent draw)
+    k_rot: float = 60.0                  # N m/rad about tool axes (no real data; log-U[20, 200])
+    stick_theta: list = field(default_factory=lambda: [1.5e-3] * 6)   # rad
+    # per-joint jump centre (rad): medians of the free-motion records (rev_data/stick.py: 1.52, 1.33, 1.47, 1.88,
+    # 1.83, 2.00 mrad); each jump ~ U[centre - 0.15, centre + 0.15] mrad
+    stick_jump: list = field(default_factory=lambda: [1.52e-3, 1.33e-3, 1.47e-3, 1.88e-3, 1.83e-3, 2.00e-3])
+    stick_jump_halfwidth: float = 0.15e-3
+    bota_sigma: float = 0.25             # N, U[0.1, 0.4]
+
+
+DELAY_RANGE_HANDOFF = (0.045, 0.125)   # Handoff 1.1 (decided); see notes/gate_report.md for the replica fit
+
+
+def sample_params(rng: np.random.Generator, delay_range=DELAY_RANGE_HANDOFF) -> CellParams:
+    return CellParams(
+        delay_s=float(rng.uniform(*delay_range)),
+        k_axial=float(rng.uniform(3000.0, 6000.0)),
+        k_lateral=float(rng.uniform(3000.0, 6000.0)),
+        k_rot=float(np.exp(rng.uniform(np.log(20.0), np.log(200.0)))),
+        stick_theta=list(rng.uniform(1.2e-3, 1.5e-3, 6)),
+        bota_sigma=float(rng.uniform(0.1, 0.4)),
+    )
+
+
+@dataclass
+class ServoConfig:
+    """Joint drive of the motor set-point (visible servo stiffness) and integration settings."""
+    sim_hz: int = 100
+    interp_s: float = 0.05               # BRAID Arm.send interpolation interval (20 Hz stream)
+    drive_stiffness: tuple = (6000.0, 6000.0, 6000.0, 1600.0, 1600.0, 800.0)   # N m/rad
+    drive_damping: tuple = (85.0, 85.0, 85.0, 17.0, 17.0, 8.5)
+    drive_force_limit: float = 200.0
+    chain_link_mass: float = 0.02
+    chain_damping_ratio: float = 0.7
+    finger_width_m: float = 0.035        # each finger joint (0..0.035)
+    solver_position_iterations: int = 64
+
+
+class PiperCell:
+    """One PiPER articulation with a tool body on a compliant chain, plus static/kinematic scene bodies."""
+
+    def __init__(self, tool_boxes, T_gb_tool: sapien.Pose, servo: ServoConfig | None = None,
+                 tool_density: float = 1200.0, finger_collision: bool = True):
+        """tool_boxes: list of (center_xyz, half_size_xyz) in the tool frame.
+        T_gb_tool: tool frame in gripper_base frame (grasp)."""
+        self.servo = servo or ServoConfig()
+        self.dt = 1.0 / self.servo.sim_hz
+        self.system = physx.PhysxCpuSystem()
+        self.scene = sapien.Scene([self.system])
+        self.system.timestep = self.dt
+        loader = self.scene.create_urdf_loader()
+        loader.fix_root_link = True
+        loader.disable_self_collisions = True
+        builders, _, _ = loader.parse(str(URDF))
+        b = builders[0]
+        b.disable_self_collisions = True
+        parent = next(lb for lb in b.link_builders if lb.name == "gripper_base")
+        for i, (name, jtype, axis) in enumerate(CHAIN):
+            lb = b.create_link_builder(parent)
+            lb.set_name(name)
+            lb.set_joint_name(name + "_joint")
+            lim = [[-0.02, 0.02]] if jtype == "prismatic" else [[-0.5, 0.5]]
+            pose_parent = (T_gb_tool if i == 0 else sapien.Pose()) * sapien.Pose(q=_AXIS_Q[axis])
+            lb.set_joint_properties(jtype, lim, pose_parent, sapien.Pose(q=_AXIS_Q[axis]))
+            m = self.servo.chain_link_mass
+            lb.set_mass_and_inertia(m, sapien.Pose(), [m * 1e-4] * 3)
+            parent = lb
+        tool = b.create_link_builder(parent)
+        tool.set_name(TOOL_LINK)
+        tool.set_joint_name(TOOL_LINK + "_fixed")
+        tool.set_joint_properties("fixed", [], sapien.Pose(), sapien.Pose())
+        mat = physx.PhysxMaterial(0.3, 0.3, 0.0)
+        for c, h in tool_boxes:
+            tool.add_box_collision(sapien.Pose(list(c)), list(h), material=mat, density=tool_density)
+        self.robot = b.build()
+        self.robot.name = "piper"
+        self.robot.set_solver_position_iterations(self.servo.solver_position_iterations)
+        for link in self.robot.links:
+            link.disable_gravity = True
+        if not finger_collision:
+            for link in self.robot.links:
+                if link.name in ("link7", "link8"):
+                    for shape in link.collision_shapes:
+                        shape.set_collision_groups([0, 0, 0, 0])
+        self.joints = {j.name: j for j in self.robot.active_joints}
+        self.arm_idx = np.array([self._qidx(n) for n in ARM_JOINTS])
+        self.chain_idx = np.array([self._qidx(n + "_joint") for n, _, _ in CHAIN])
+        self.finger_idx = np.array([self._qidx("joint7"), self._qidx("joint8")])
+        self.links = {l.name: l for l in self.robot.links}
+        self.tool_link = self.links[TOOL_LINK]
+        self.tool_side = set(TOOL_SIDE_LINKS) | {TOOL_LINK} | {c[0] for c in CHAIN}
+        self.robot_links = {l.name for l in self.robot.links}
+        self.pin = self.robot.create_pinocchio_model()
+        self._tool_pin_idx = [l.name for l in self.robot.links].index(TOOL_LINK)
+        self.T_gb_tool = T_gb_tool
+        self.statics = []
+        self.params = CellParams()
+        self.rng = np.random.default_rng(0)
+        for k, n in enumerate(ARM_JOINTS):
+            self.joints[n].set_drive_properties(self.servo.drive_stiffness[k], self.servo.drive_damping[k],
+                                                self.servo.drive_force_limit, "force")
+        for n in ("joint7", "joint8"):
+            self.joints[n].set_drive_properties(2000.0, 50.0, 50.0, "force")
+        self.joints["joint7"].set_drive_target(self.servo.finger_width_m)
+        self.joints["joint8"].set_drive_target(-self.servo.finger_width_m)
+
+    # ---------------------------------------------------------------- setup
+    def _qidx(self, name):
+        return [j.name for j in self.robot.active_joints].index(name)
+
+    def add_box_body(self, boxes, pose: sapien.Pose, name="board", kinematic=True, friction=0.3):
+        """boxes: (center, half) in the body frame. Rigid (kinematic) body."""
+        b = self.scene.create_actor_builder()
+        mat = physx.PhysxMaterial(friction, friction, 0.0)
+        for c, h in boxes:
+            b.add_box_collision(sapien.Pose(list(c)), list(h), material=mat)
+        ent = b.build_kinematic(name=name) if kinematic else b.build_static(name=name)
+        ent.set_pose(pose)
+        self.statics.append(ent)
+        return ent
+
+    def remove_bodies(self):
+        for e in self.statics:
+            self.scene.remove_entity(e)
+        self.statics = []
+
+    def set_params(self, params: CellParams, seed: int | None = None):
+        self.params = params
+        if seed is not None:
+            self.rng = np.random.default_rng(seed)
+        kx, kl, kr = params.k_axial, params.k_lateral, params.k_rot
+        m = self.servo.chain_link_mass
+        for (name, jtype, axis), k in zip(CHAIN, [kx, kl, kl, kr, kr, kr]):
+            # damping ratio on the chain against the tool-side mass scale (prismatic) / inertia (revolute)
+            meff = m * 4 if jtype == "prismatic" else 1e-4
+            c = 2.0 * self.servo.chain_damping_ratio * np.sqrt(k * meff)
+            self.joints[name + "_joint"].set_drive_properties(k, c, 1e4, "force")
+            self.joints[name + "_joint"].set_drive_target(0.0)
+
+    # ---------------------------------------------------------------- state
+    def reset_joints(self, q_arm):
+        """Place the arm at rest at q_arm: encoders, motor set-points and the command stream all at q_arm."""
+        q = np.zeros(self.robot.dof)
+        q[self.arm_idx] = q_arm
+        q[self.finger_idx] = [self.servo.finger_width_m, -self.servo.finger_width_m]
+        self.robot.set_qpos(q)
+        self.robot.set_qvel(np.zeros(self.robot.dof))
+        self.t = 0.0
+        self.cmd_target = np.array(q_arm, float)
+        self.cmd_start = np.array(q_arm, float)
+        self.cmd_stamp = -1.0
+        self.hist_t = [self.t - 1.0, self.t]
+        self.hist_s = [np.array(q_arm, float), np.array(q_arm, float)]
+        self.motor = np.array(q_arm, float)
+        self.reading = np.array(q_arm, float)
+        self.servo_ref = np.array(q_arm, float)
+        for k, n in enumerate(ARM_JOINTS):
+            self.joints[n].set_drive_target(self.motor[k])
+        self.last_force = np.zeros(3)
+        self.last_force_tool_contacts = 0
+
+    def true_joints(self):
+        return np.array(self.robot.qpos[self.arm_idx], float)
+
+    def encoders(self):
+        """What the arm reports (BRAID read_joints): the deadbanded reading."""
+        return self.reading.copy()
+
+    # ---------------------------------------------------------------- kinematics
+    def _full_q(self, q_arm):
+        q = np.zeros(self.robot.dof)
+        q[self.arm_idx] = q_arm
+        q[self.finger_idx] = [self.servo.finger_width_m, -self.servo.finger_width_m]
+        return q
+
+    def fk_tool(self, q_arm) -> sapien.Pose:
+        """Nominal tool pose (compliance chain at rest) from arm joint angles, in the robot root frame."""
+        self.pin.compute_forward_kinematics(self._full_q(q_arm))
+        return self.pin.get_link_pose(self._tool_pin_idx)
+
+    def true_tool_pose(self) -> sapien.Pose:
+        """Actual tool pose (incl. the hidden compliance deflection), root frame."""
+        return self.robot.root_pose.inv() * self.tool_link.entity_pose
+
+    def ik_tool(self, pose: sapien.Pose, q_init):
+        mask = np.zeros(self.robot.dof, int)
+        mask[self.arm_idx] = 1
+        q, ok, err = self.pin.compute_inverse_kinematics(self._tool_pin_idx, pose, initial_qpos=self._full_q(q_init),
+                                                         active_qmask=mask, eps=1e-7, max_iterations=200,
+                                                         dt=0.5, damp=1e-6)
+        qa = np.array(q[self.arm_idx], float)
+        lo = np.array([self.joints[n].limits[0][0] for n in ARM_JOINTS])
+        hi = np.array([self.joints[n].limits[0][1] for n in ARM_JOINTS])
+        inside = bool(np.all(qa >= lo - 1e-9) and np.all(qa <= hi + 1e-9))
+        return qa, bool(ok) and inside, float(np.linalg.norm(err))
+
+    def ik_bounded(self, pose: sapien.Pose, q_init, lever_m: float = 0.1, tol: float = 1e-7):
+        """Joint-limit-bounded IK (scipy least_squares, trust-region reflective) on the nominal tool pose.
+        Residual: position (m) and rotation vector x lever_m. Returns (q, ok, residual_norm)."""
+        from scipy.optimize import least_squares
+        from scipy.spatial.transform import Rotation as Rot
+        lo, hi = self.joint_limits()
+        Rt = Rot.from_quat(np.r_[pose.q[1:], pose.q[0]])
+        pt = np.asarray(pose.p)
+
+        def res(q):
+            P = self.fk_tool(q)
+            dr = (Rt.inv() * Rot.from_quat(np.r_[P.q[1:], P.q[0]])).as_rotvec()
+            return np.r_[np.asarray(P.p) - pt, dr * lever_m]
+        q0 = np.clip(np.asarray(q_init, float), lo + 1e-6, hi - 1e-6)
+        r = least_squares(res, q0, bounds=(lo, hi), xtol=1e-10, ftol=1e-12, gtol=1e-12, max_nfev=300, diff_step=1e-4)
+        err = float(np.linalg.norm(r.fun))
+        return np.asarray(r.x, float), err < tol * 10 + 1e-6, err
+
+    def joint_limits(self):
+        lo = np.array([self.joints[n].limits[0][0] for n in ARM_JOINTS])
+        hi = np.array([self.joints[n].limits[0][1] for n in ARM_JOINTS])
+        return lo, hi
+
+    # ---------------------------------------------------------------- command / stepping
+    def send_command(self, q_target):
+        """A new 20 Hz joint target (BRAID Arm.send semantics: interpolate from the previous target)."""
+        self.cmd_start = self.cmd_target.copy()
+        self.cmd_target = np.array(q_target, float)
+        interval = self.servo.interp_s if self.cmd_stamp >= 0 else 1.0 / self.servo.sim_hz
+        self.cmd_interval = max(interval, self.dt)
+        self.cmd_stamp = self.t
+
+    def _sent_now(self, due):
+        if self.cmd_stamp < 0:
+            return self.cmd_target.copy()
+        share = min((due - self.cmd_stamp) / self.cmd_interval, 1.0)
+        return self.cmd_start + share * (self.cmd_target - self.cmd_start)
+
+    def _received(self, t):
+        ht = self.hist_t
+        if t <= ht[0]:
+            return self.hist_s[0].copy()
+        i = int(np.searchsorted(ht, t, side="right")) - 1
+        if i >= len(ht) - 1:
+            return self.hist_s[-1].copy()
+        w = (t - ht[i]) / (ht[i + 1] - ht[i])
+        return (1 - w) * self.hist_s[i] + w * self.hist_s[i + 1]
+
+    def tick(self):
+        """One control tick == one physics step (sim_hz)."""
+        due = self.t + self.dt
+        self.hist_t.append(due)
+        self.hist_s.append(self._sent_now(due))
+        cut = due - 0.5
+        while len(self.hist_t) > 2 and self.hist_t[1] < cut:
+            self.hist_t.pop(0)
+            self.hist_s.pop(0)
+        r = self._received(self.t - self.params.delay_s)
+        self.servo_ref = r
+        self.motor = r
+        for k, n in enumerate(ARM_JOINTS):
+            self.joints[n].set_drive_target(r[k])
+        self.scene.step()
+        self.t = due
+        self._update_reading()
+        self._read_force()
+
+    def _update_reading(self):
+        """Reported joint positions: a reading holds until the joint is theta (~1.5 mrad) away from it, then jumps
+        J ~ U[1.3, 2.0] mrad toward it (one jump per J of distance)."""
+        q = self.true_joints()
+        e = q - self.reading
+        th = np.asarray(self.params.stick_theta)
+        jc = np.asarray(self.params.stick_jump)
+        hw = self.params.stick_jump_halfwidth
+        for k in range(6):
+            if abs(e[k]) >= th[k]:
+                n = 1 + int((abs(e[k]) - th[k]) // jc[k])
+                self.reading[k] += np.sign(e[k]) * sum(self.rng.uniform(jc[k] - hw, jc[k] + hw) for _ in range(n))
+
+    def _read_force(self):
+        f = np.zeros(3)
+        n = 0
+        for c in self.system.get_contacts():
+            b0, b1 = c.bodies
+            n0, n1 = b0.entity.name, b1.entity.name
+            s0, s1 = n0 in self.tool_side, n1 in self.tool_side
+            if s0 == s1 or (n0 in self.robot_links and n1 in self.robot_links):
+                continue
+            imp = sum((p.impulse for p in c.points), np.zeros(3))
+            # impulse acts on bodies[0] as +imp (sapien convention), on bodies[1] as -imp
+            f += (imp if s0 else -imp) / self.dt
+            n += 1
+        self.last_force = f
+        self.last_force_tool_contacts = n
+
+    def bota(self):
+        """Force on the tool side (world frame) as the Bota reads it: last physics step + noise."""
+        return self.last_force + self.rng.normal(0.0, self.params.bota_sigma, 3)
+
+    def chain_deflection(self):
+        return np.array(self.robot.qpos[self.chain_idx], float)
+
+    def params_dict(self):
+        return asdict(self.params)

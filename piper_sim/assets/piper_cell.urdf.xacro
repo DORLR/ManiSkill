@@ -1,0 +1,190 @@
+<?xml version="1.0"?>
+<!-- The PiPER cell as it stands. World lies square to the table: z = 0 on its top, x toward its
+     forward edge and y toward its left, through joint 1's axis. The bodies are measured by ruler
+     from the table's edges (see the README), good to about 5 mm; each is a link no joint moves, so
+     the planner and the coordinator read it from here. Optical camera transforms remain owned by
+     the calibration bundle. -->
+<robot name="piper_cell" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:include filename="$(arg arm_file)"/>
+  <xacro:include filename="$(arg gripper_file)"/>
+  <xacro:arg name="position_offsets" default="0 0 0 0 0 0"/>
+  <!-- Optional wrist limits tightened by piper_cell_bota.yaml for cable routing. -->
+  <xacro:arg name="joint5_lower" default="-1.22"/>
+  <xacro:arg name="joint6_lower" default="-2.0944"/>
+  <xacro:arg name="joint6_upper" default="2.0944"/>
+  <xacro:macro name="fixed_box" params="name xyz size">
+    <link name="${name}"><collision><geometry><box size="${size}"/></geometry></collision></link>
+    <joint name="${name}_joint" type="fixed">
+      <parent link="world"/><child link="${name}"/>
+      <origin xyz="${xyz}" rpy="0 0 0"/>
+    </joint>
+  </xacro:macro>
+  <link name="world"/>
+  <!-- The base stands on its plate, nearly square to the table (fitted from three long-baseline camera depth
+       features: wall normal -2.18 deg, table far edge -0.16 deg, table left edge -1.45 deg -> mean -1.26 deg =
+       -0.0220 rad, feature scatter 1.02 deg, combined 1-sigma 1.21 deg with 1.06 deg wrist hand-eye uncertainty).
+       Base (x, y) kept at (0, 0): camera-measured table edges agree within 17-22 mm (~1.5 sigma). -->
+  <xacro:piper_arm parent="world" position_offsets="$(arg position_offsets)"
+                   joint5_lower="$(arg joint5_lower)" joint6_lower="$(arg joint6_lower)" joint6_upper="$(arg joint6_upper)">
+    <origin xyz="0 0 0.010" rpy="0 0 -0.0220"/>
+  </xacro:piper_arm>
+  <!-- Bota Systems MimX Gen A (BFT-MM1X-USB-ML, SN002046) and PiPER integration kit (KIT-MM1X-PIP)
+       stack between link6 and gripper_base. Sources and uncertainties:
+       - bota_lower_adapter: 16.3 mm axial length from Bota's official bota_agilex_ros2 URDF
+         (https://gitlab.com/botasys/robot_apps/bota_agilex_ros2, robot_demo.urdf.xacro:
+         flange_to_sensor_translation z = 37.3 mm minus MimX 21.0 mm = 16.3 mm); dia 58.0 mm;
+         mass 50 +- 20 g estimated for machined Al-6061 hollow ring + internal XT30 PCB.
+       - bota_sensor: MimX Gen A, 58.00 mm dia x 21.00 mm total height (20.00 mm body + 1.00 mm
+         tool boss) from Bota 2D engineering drawing BFT-MM1X-USB-ML and STEP document/698
+         (https://shop.botasys.com/shop/force-torque-sensors-4/bft-mm1x-usb-ml-mimx-gen-a-2531).
+         Mass 85 g from the specs table (SKU header also lists 120 g, likely with cable; +-35 g;
+         upstream of bota_wrench so excluded from ForceSensor payload compensation).
+       - bota_wrench: F/T measurement frame at the centre of MimX tool face 2 (z = +21.00 mm from
+         sensor robot face, +37.3 mm from link6), +z outward toward the tool. Roll about +z = 180 deg
+         (pi rad) relative to link6 measured from the sensor's 6-DoF IMU gravity vector (+179.4 deg
+         vs FK, +178.1 deg vs wrist_cam ChArUco; USB-C +X faces link6 -X = tool +Y, the same top
+         side as the D405); force and torque signs confirmed by 8-pose static payload identification
+         and tabletop presses.
+       - bota_upper_adapter: 10.0 +- 3.0 mm axial length scaled from Bota's KIT-MM1X-PIP CAD render
+         against the adjacent 58 x 20 mm MimX cylinder; dia 58.0 mm; mass 45 +- 15 g (Al-6061 ring +
+         8x M3 screws; downstream of bota_wrench, included in payload compensation).
+       - Total flange-to-gripper offset: 47.3 mm, net rpy = 0 0 0 (wrist_cam ChArUco vs FK measures
+         gripper_base roll = +1.4 deg vs link6; closed fingertips meet table z = 0 at -0.27 mm). -->
+  <link name="bota_lower_adapter">
+    <inertial>
+      <origin xyz="0 0 0.00815" rpy="0 0 0"/>
+      <mass value="0.050"/>
+      <inertia ixx="0.0000116" ixy="0" ixz="0" iyy="0.0000116" iyz="0" izz="0.0000210"/>
+    </inertial>
+    <collision>
+      <origin xyz="0 0 0.00815" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.029" length="0.0163"/></geometry>
+    </collision>
+  </link>
+  <joint name="bota_lower_adapter_joint" type="fixed">
+    <parent link="link6"/><child link="bota_lower_adapter"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <link name="bota_sensor">
+    <inertial>
+      <origin xyz="0 0 0.0105" rpy="0 0 0"/>
+      <mass value="0.085"/>
+      <inertia ixx="0.0000210" ixy="0" ixz="0" iyy="0.0000210" iyz="0" izz="0.0000357"/>
+    </inertial>
+    <collision>
+      <origin xyz="0 0 0.0105" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.029" length="0.021"/></geometry>
+    </collision>
+  </link>
+  <joint name="bota_sensor_joint" type="fixed">
+    <parent link="bota_lower_adapter"/><child link="bota_sensor"/>
+    <origin xyz="0 0 0.0163" rpy="0 0 0"/>
+  </joint>
+  <link name="bota_wrench"/>
+  <joint name="bota_wrench_joint" type="fixed">
+    <parent link="bota_sensor"/><child link="bota_wrench"/>
+    <origin xyz="0 0 0.021" rpy="0 0 3.141592653589793"/>
+  </joint>
+  <link name="bota_upper_adapter">
+    <inertial>
+      <origin xyz="0 0 0.005" rpy="0 0 0"/>
+      <mass value="0.045"/>
+      <inertia ixx="0.0000098" ixy="0" ixz="0" iyy="0.0000098" iyz="0" izz="0.0000189"/>
+    </inertial>
+    <collision>
+      <origin xyz="0 0 0.005" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.029" length="0.010"/></geometry>
+    </collision>
+  </link>
+  <joint name="bota_upper_adapter_joint" type="fixed">
+    <parent link="bota_wrench"/><child link="bota_upper_adapter"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <xacro:piper_gripper parent="bota_upper_adapter">
+    <origin xyz="0 0 0.010" rpy="0 0 -3.141592653589793"/>
+  </xacro:piper_gripper>
+  <!-- The D405 and its bracket as one box: mounted on gripper_base (after the Bota sensor,
+       confirmed by projecting link7/link8 into wrist_cam, matching the closed fingers at
+       dz = 0.0 mm), so its mass is included in bota_wrench payload compensation.
+       Camera 130 mm back from closed fingertips and 85 mm above them, 42 x 42 x 23 mm and 60 g
+       as listed; bracket shape and 30 g are estimates from a photograph, not measured. -->
+  <link name="wrist_camera">
+    <inertial>
+      <origin xyz="-0.073 0 0.006" rpy="0 0 0"/>
+      <mass value="0.09"/>
+      <inertia ixx="0.0000279" ixy="0" ixz="0" iyy="0.0000447" iyz="0" izz="0.0000485"/>
+    </inertial>
+    <collision>
+      <origin xyz="-0.073 0 0.006" rpy="0 0 0"/>
+      <geometry><box size="0.066 0.046 0.04"/></geometry>
+    </collision>
+  </link>
+  <joint name="wrist_camera_joint" type="fixed">
+    <parent link="gripper_base"/><child link="wrist_camera"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <!-- Swept envelopes of the wrist cable bundle (Bota USB-C + D405 USB-C + gripper harness), split by
+       kinematic attachment and sized as the union of per-pose 1st-99th percentile measured fixed_cam
+       depth readings off the solid arm links (15-200 mm, excluding base_link/link1/link2/link7/link8
+       and points ahead of z_gripper > 80 mm) across 19 wrist-sweep poses spanning j5 in [-17, +63] deg,
+       j6 in [-83, +83] deg, j4 in [-49, +49] deg (34,130 readings: forearm_cable on link4, 16,998
+       readings nearest link3/link4; wrist_cable on link5, 7,595 readings nearest
+       link5/link6/bota_lower_adapter/bota_sensor; hand_cable on gripper_base rotating with j6, 9,537
+       readings nearest bota_upper_adapter/gripper_base/wrist_camera; 99.2 % sweep coverage,
+       >= 41.9 mm table clearance across low working poses). Listed under robot_swept_links in
+       piper_cell.yaml so perception filters cable readings without casting unbounded shadows while
+       MoveIt/Pinocchio keep full collision checking against fixed cell bodies and scene objects. -->
+  <link name="forearm_cable">
+    <collision>
+      <origin xyz="0.0487 0.0300 -0.1280" rpy="0 0 0"/>
+      <geometry><box size="0.0488 0.1116 0.1361"/></geometry>
+    </collision>
+  </link>
+  <joint name="forearm_cable_joint" type="fixed">
+    <parent link="link4"/><child link="forearm_cable"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <link name="wrist_cable">
+    <collision>
+      <origin xyz="0.0162 -0.0642 -0.0384" rpy="0 0 0"/>
+      <geometry><box size="0.1991 0.1264 0.1064"/></geometry>
+    </collision>
+  </link>
+  <joint name="wrist_cable_joint" type="fixed">
+    <parent link="link5"/><child link="wrist_cable"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <link name="hand_cable">
+    <collision>
+      <origin xyz="-0.0427 0.0056 0.0122" rpy="0 0 0"/>
+      <geometry><box size="0.1231 0.1970 0.1186"/></geometry>
+    </collision>
+  </link>
+  <joint name="hand_cable_joint" type="fixed">
+    <parent link="gripper_base"/><child link="hand_cable"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <!-- The table, 762 x 1220 mm; its thickness is an estimate from a photograph. World z = 0 sits on
+       its top (calibrated fixed_cam bare-wood depth plane: mean -2.1 mm, sd 2.0 mm, 99.73 % within 6.7 mm;
+       physical closed-fingertip contact -0.27 mm; 3-sigma stated in piper_cell.yaml fixed_uncertainty_m).
+       The plate under the arm, 100 x 260 x 10 mm, taken square to the table. -->
+  <xacro:fixed_box name="table" xyz="0.330 0.021 -0.020" size="0.762 1.22 0.04"/>
+  <xacro:fixed_box name="base_plate" xyz="0.001 0.009 0.005" size="0.10 0.26 0.01"/>
+  <!-- Walls: forward_wall front face measured by calibrated fixed_cam depth (accepted.json, 156,707
+       readings across y in [-0.35, 0.55], z in [0.10, 0.45]): median x = 0.740 m (sd 5.8 mm across the
+       visible width from -1.34 deg wall yaw; 99.73 % in [0.7238, 0.7502] m; 3-sigma stated in
+       piper_cell.yaml fixed_uncertainty_m). right_wall is outside camera FOV and uses the ruler
+       measurement (60 mm past table right edge, ~5 mm ruler sigma). -->
+  <xacro:fixed_box name="forward_wall" xyz="0.765 0.021 0.500" size="0.050 1.600 1.000"/>
+  <xacro:fixed_box name="right_wall" xyz="0.2 -0.674 0.5" size="1.2 0.05 1.0"/>
+  <!-- Fixed Orbbec Gemini 335L and its jointed boom:
+       fixed_cam_stand is the world AABB of the table clamp, lower pole, rotational elbow and upper boom
+       measured from 3 calibrated wrist_cam views (16,552 depth readings excluding fixed_cam_head;
+       0.5%-99.5% bounds x in [-0.0962, +0.0989], y in [-0.5767, -0.4581], z in [-0.0276, +0.4375] m;
+       inter-view bound sd <= 3.0 mm; 3-sigma stated in piper_cell.yaml fixed_uncertainty_m).
+       fixed_cam_head is the world AABB of the 124 x 29 x 36 mm Gemini 335L housing (Orbbec datasheet)
+       at its calibrated accepted.json pose ([0.0572, -0.4556, 0.4314] m, heldout_translation_rms_m 0.73 mm,
+       uncertainty_m 0.47 mm; 3-sigma stated in piper_cell.yaml fixed_uncertainty_m). -->
+  <xacro:fixed_box name="fixed_cam_stand" xyz="0.001 -0.517 0.205" size="0.195 0.119 0.465"/>
+  <xacro:fixed_box name="fixed_cam_head" xyz="0.045 -0.463 0.443" size="0.100 0.131 0.049"/>
+</robot>
