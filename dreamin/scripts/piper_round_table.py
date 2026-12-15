@@ -1,0 +1,46 @@
+"""Per-round learning-curve table of PiPER runs (MORNING_REPORT): online success, sim force-stop (ax / lat) and
+torque-stop rates, imagination force/torque-stop and strict rates, mean contact |F| (sim), sliding per episode,
+critic explained variance. Usage: piper_round_table.py <runs_dir> [run ...]"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+
+def rows(path: Path):
+    for line in open(path):
+        r = json.loads(line)
+        if r.get("stage") != "round":
+            continue
+        ro, p = r["real_online"], r.get("ppo_last", {})
+        ft = ro.get("force_tel", {}) or {}
+        yield {
+            "round": r["round"], "succ": ro.get("success_rate"), "ff": ro.get("force_stop_rate"),
+            "ff_ax": ro.get("force_stop_ax_rate"), "ff_lat": ro.get("force_stop_lat_rate"),
+            "tf": ro.get("torque_stop_rate"), "img_succ": p.get("img_strict_rate"),
+            "img_ff": p.get("img_force_stop_rate"), "img_tf": p.get("img_torque_stop_rate"),
+            "F": ft.get("sim_f_contact_mean_n"), "slide": ft.get("sim_sliding_mm_per_ep"), "v_ev": p.get("v_ev"),
+        }
+
+
+def fmt(v, d=2):
+    return "-" if v is None else f"{v:.{d}f}"
+
+
+def main():
+    root = Path(sys.argv[1])
+    names = sys.argv[2:] or sorted(p.name for p in root.iterdir() if (p / "metrics.jsonl").is_file())
+    for n in names:
+        print(f"\n#### {n}\n")
+        print("| round | success | force stop (ax/lat) | torque stop | img success | img force stop | img torque stop | "
+              "mean contact F (N) | sliding mm/ep | critic EV |")
+        print("|---|---|---|---|---|---|---|---|---|---|")
+        for r in rows(root / n / "metrics.jsonl"):
+            print(f"| {r['round']} | {fmt(r['succ'])} | {fmt(r['ff'])} ({fmt(r['ff_ax'])}/{fmt(r['ff_lat'])}) | "
+                  f"{fmt(r['tf'])} | {fmt(r['img_succ'])} | {fmt(r['img_ff'])} | {fmt(r['img_tf'])} | {fmt(r['F'], 1)} | "
+                  f"{fmt(r['slide'], 1)} | {fmt(r['v_ev'])} |")
+
+
+if __name__ == "__main__":
+    main()
