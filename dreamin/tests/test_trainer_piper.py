@@ -67,14 +67,19 @@ def test_gae_with_done_matches_manual():
 
 
 class _StubWM:
-    """xn = target(x): either seat immediately (success test) or stay where it is (force test)."""
+    """'seat': perfect axial tracking xn[0] = min(cmd[0], 0), lateral / rotation 0 (reaches and holds the seat);
+    'stuck': x never moves (force test)."""
 
     def __init__(self, mode):
         self.mode = mode
 
     def step(self, hx, hxc, cmd, cond, pin, min_p=0.15, return_mi=False):
         x = hx[:, -1]
-        xn = torch.zeros_like(x) if self.mode == "seat" else x.clone()
+        if self.mode == "seat":
+            xn = torch.zeros_like(x)
+            xn[:, 0] = cmd[:, 0].clamp(max=0.0)
+        else:
+            xn = x.clone()
         z = torch.zeros_like(x)
         return (xn, z, torch.zeros(x.shape[0])) if return_mi else (xn, z)
 
@@ -113,32 +118,39 @@ def _check_masks(ib):
 
 
 def test_imagination_success_terminates_with_remaining_bonus():
-    H = 40
-    ib = _rollout("seat", _StubSampler(-20.0, 4.0), H=H)   # WM seats at step 0; strict held 10 -> done at t = 9
+    H = 80
+    # k_ep = 0 -> F_hat = 0 (no rules, no force stop); start 1 mm before the seat, axial pushes seat it
+    ib = _rollout("seat", _StubSampler(16.0 - 1.0, 0.0), H=H, explore=True)
     _check_masks(ib)
-    assert torch.all(ib["done"][9] == 1) and torch.all(ib["alive"][10:] == 0) and torch.all(ib["alive"][:10] == 1)
-    assert float(ib["strict_rate"]) == 1.0 and float(ib["ep_len"]) == 10.0 and float(ib["fail_force_rate"]) == 0.0
-    assert torch.all(ib["last_val"] == 0)
-    r_none = _rollout("seat", _StubSampler(-20.0, 4.0), H=H, cfg=RewardCfg(terminal_bonus="none"))
-    assert torch.allclose(ib["rew"][9] - r_none["rew"][9], torch.full((32,), float(H - 1 - 9)))
-    assert torch.allclose(ib["rew"][:9], r_none["rew"][:9])
+    assert float(ib["strict_rate"]) > 0.9 and float(ib["fail_force_rate"]) == 0.0
+    dn = ib["done"].numpy()
+    t_done = dn.argmax(0)
+    assert np.all(t_done >= 9)  # strict must be held 10 consecutive steps
+    done_any = dn.sum(0) > 0
+    assert torch.all(ib["last_val"][torch.from_numpy(done_any)] == 0)
+    r_none = _rollout("seat", _StubSampler(16.0 - 1.0, 0.0), H=H, cfg=RewardCfg(terminal_bonus="none"), explore=True)
+    diff = (ib["rew"] - r_none["rew"]).numpy()
+    for b in np.flatnonzero(done_any):
+        exp = np.zeros(H)
+        exp[t_done[b]] = H - 1 - t_done[b]
+        assert np.allclose(diff[:, b], exp, atol=1e-4)
 
 
 def test_imagination_force_stop_and_rules():
-    # in contact (d = +0.5 mm), stuck WM, stiff k: pushing builds F_hat above 14.7 N -> force-stop failures
-    ib = _rollout("stuck", _StubSampler(0.5, 60.0), H=30, explore=True)
+    # cmd 3 mm past the face, stuck WM, stiff k: F_hat = k (c_ax + L) > 14.7 N after the step -> force stop at t = 0
+    ib = _rollout("stuck", _StubSampler(3.0, 60.0), H=30, explore=True)
     _check_masks(ib)
-    assert float(ib["fail_force_rate"]) > 0.5 and float(ib["strict_rate"]) == 0.0
-    # k_ep in the train range cannot reach 14.7 N (F_hat <= k * u_cap = 12 N); the rules fire instead
-    ib2 = _rollout("stuck", _StubSampler(0.5, 6.0), H=30, explore=True)
+    assert float(ib["fail_force_rate"]) == 1.0 and torch.all(ib["done"][0] == 1) and float(ib["strict_rate"]) == 0.0
+    # k = 6: F_hat_0 = 18 N -> rule 2 retreat (cmd -0.9) -> 12.6 N after the step, then decreasing: no stop
+    ib2 = _rollout("stuck", _StubSampler(3.0, 6.0), H=30, explore=True)
     _check_masks(ib2)
     assert float(ib2["fail_force_rate"]) == 0.0 and float(ib2["rule2_rate"]) > 0.0
     assert float(ib2["timeout_rate"]) == 1.0 and torch.all(ib2["alive"] == 1)
 
 
 def test_retreat_penalty_applied_per_rule2_step():
-    ib0 = _rollout("stuck", _StubSampler(0.5, 6.0), H=20, explore=True)
-    ib1 = _rollout("stuck", _StubSampler(0.5, 6.0), H=20, cfg=RewardCfg(retreat_penalty=0.5), explore=True)
+    ib0 = _rollout("stuck", _StubSampler(3.0, 6.0), H=20, explore=True)
+    ib1 = _rollout("stuck", _StubSampler(3.0, 6.0), H=20, cfg=RewardCfg(retreat_penalty=0.5), explore=True)
     diff = (ib0["rew"] - ib1["rew"]).sum().item() / 0.5
     n_r2 = float(ib0["rule2_rate"]) * float(ib0["alive"].sum())
     assert abs(diff - n_r2) < 1e-3 and n_r2 > 0

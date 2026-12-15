@@ -226,3 +226,19 @@ Reason: the validation gate showed the visible lead u = cmd − reading barely t
    ±2 steps as matched and report the exact-step numbers too.
 3. If it fails: stop before the full launch and ask Qingxin. The fallback (needs her yes) is a force output head on the
    WM trained on the logged sim force.
+
+### 7.4 Correction (Qingxin, 2026-12-15 ~01:15 Toronto): blocking position switches by alignment
+F̂_t = k_ep · max(0, c_t,ax − z_block) · 1[not entered]. z_block = the faceplate (x_ax = −L) when the pins are NOT
+aligned with their holes; the seated bottom (x_ax = 0) when they are. "Aligned" is checked **per pin**, using the
+port's pin layout (privileged, available in imagination): every pin's lateral offset from its own hole, including the
+offset caused by rotation about the insertion axis and by tilt, must be within the 0.5 mm clearance (the per-pin check
+is used only inside this imagination formula). Still a formula outside all networks; the ≥ 0.8 precision/recall
+acceptance check of 7.2 is unchanged.
+
+### 7.5 "Entered" near the seated pose (Qingxin, 2026-12-15 ~01:30 Toronto)
+Problem found by the agent: an aligned plug slides to the bottom with ~0 N; pushing at the bottom raises the force, the
+rules took that as a first face touch and the 3 N retreat pulled the plug out every ~8 steps, so 10 held steps never
+happened. Rule change: "entered" is ALSO true when the policy-visible axial position x_g,ax ≥ −6 mm (face contacts
+always happen at x_g,ax ≤ −12.5 mm: shortest pin 14 mm minus 1.5 mm axial camera error). When entered, rules 1 and 2
+are off; only the 14.7 N stop remains. This uses only x_g, so it is identical in sim, imagination and on the real robot.
+(A geometric "tips ≥ 2 mm past the face" criterion was considered and dropped: it needs the true pose.)

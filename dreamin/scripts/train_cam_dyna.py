@@ -93,6 +93,7 @@ from blindins.contact_rules import (  # noqa: E402
     F_STOP_N,
     STRICT_HOLD_STEPS,
     apply_rules_t,
+    entered_t,
     f_hat_t,
     init_rule_state_t,
     limit_action_t,
@@ -547,7 +548,8 @@ def collect_imagined_rollout(
                 lp = dist.log_prob(u_act).sum(dim=-1)
 
             # PiPER step (same order as PiperEpisode.step; the rule override is environment dynamics, PPO keeps u_act)
-            f_hat_now = f_hat_t(x_cur, cmd, pin, k_ep)
+            # Handoff 7: F_hat = k_ep * max(0, c_ax + L) * 1[not entered], entered from the rule state before this step
+            f_hat_now = f_hat_t(x_cur, cmd, pin, k_ep, entered_t(x_cur[:, 0], rule_st))
             a = limit_action_t(u_act * act_scale)
             rule_prev = {k: v.clone() for k, v in rule_st.items()}
             a_exec, rflags = apply_rules_t(a, f_hat_now, x_cur[:, 0], rule_st)
@@ -558,7 +560,7 @@ def collect_imagined_rollout(
             xn_new, rp, mi = wm.step(hx[:, -4:], hxc[:, -3:], cmd_new, cond, pin, min_p=min_p, return_mi=True)
             held_new = (held + 1) * strict_pose(xn_new, pin).to(torch.int64)
             succ_t = held_new >= int(STRICT_HOLD_STEPS)
-            fail_t = f_hat_t(xn_new, cmd_new, pin, k_ep) > float(F_STOP_N)
+            fail_t = f_hat_t(xn_new, cmd_new, pin, k_ep, entered_t(xn_new[:, 0], rule_st)) > float(F_STOP_N)
             r_t = reward(xn_new, rp, pin, rew_cfg)
             if use_term_bonus:
                 r_t = r_t + succ_t.float() * float(rew_cfg.bonus) * float(H - 1 - t)
@@ -884,7 +886,7 @@ def _real_rollout_worker(job: tuple) -> dict:
                 pi.reset(1)
 
             n_rule1 = n_rule2 = 0
-            f_meas, f_pred, f_max = [], [], 0.0
+            f_meas, f_pred, ent_l, f_max = [], [], [], 0.0
             n_steps = 0
             for t in range(steps):
                 obs_frames = [
@@ -926,6 +928,7 @@ def _real_rollout_worker(job: tuple) -> dict:
                 n_rule2 += int(bool(rec["rule2"]))
                 f_meas.append(float(rec["f_ax"]))
                 f_pred.append(float(rec["f_hat"]))
+                ent_l.append(bool(rec["entered"]))
                 f_max = max(f_max, float(rec["fmax_ax"]), float(rec["fmax_lat"]))
                 if ep.done:
                     break
@@ -938,6 +941,17 @@ def _real_rollout_worker(job: tuple) -> dict:
             outcome = "success" if ep.success else ("fail_force" if ep.fail_force else "timeout")
             fm, fp = np.asarray(f_meas), np.asarray(f_pred)
             fsel = np.maximum(fm, fp) >= 1.0
+            # Handoff 7 acceptance telemetry: rule decisions from the measured force vs from F_hat, same steps
+            rule_agree = {}
+            ne = ~np.asarray(ent_l, dtype=bool)
+            for rname, thr in (("rule1", 1.0), ("rule2", 3.0)):
+                ft, fh = (fm >= thr) & ne, (fp >= thr) & ne
+                def _near(src, dst):
+                    return np.array([bool(dst[max(0, i - 2): i + 3].any()) for i in np.flatnonzero(src)], dtype=bool)
+                rule_agree[rname] = {
+                    "n_true": int(ft.sum()), "n_hat": int(fh.sum()), "tp_exact": int((ft & fh).sum()),
+                    "true_matched_pm2": int(_near(ft, fh).sum()), "hat_matched_pm2": int(_near(fh, ft).sum()),
+                }
             out["episodes"].append({
                 "ok": True,
                 "strict": bool(ep.success),  # PiPER: round "strict" statistics = success
@@ -953,6 +967,7 @@ def _real_rollout_worker(job: tuple) -> dict:
                 "f_pairs_n": int(fsel.sum()),
                 "f_pairs_abs_diff_sum": float(np.abs(fm[fsel] - fp[fsel]).sum()),
                 "f_pairs_diff_sum": float((fp[fsel] - fm[fsel]).sum()),
+                "rule_agree": rule_agree,
                 "ik_fails": int(ep.ik_fails),
                 "k_ep": round(float(spec.k_ep_n_per_mm), 3),
                 "stochastic": bool(stochastic),
@@ -1101,6 +1116,8 @@ def collect_online_real_round(
     tot_fpair_n = 0
     tot_fpair_abs = tot_fpair_diff = 0.0
     f_max_list: list[float] = []
+    ra_keys = ("n_true", "n_hat", "tp_exact", "true_matched_pm2", "hat_matched_pm2")
+    ra_tot = {rn: {k: 0 for k in ra_keys} for rn in ("rule1", "rule2")}
 
     if float(grasp_stats_decay) < 1.0:
         for _st in grasp_stats.values():
@@ -1131,6 +1148,9 @@ def collect_online_real_round(
             tot_fpair_abs += float(ep["f_pairs_abs_diff_sum"])
             tot_fpair_diff += float(ep["f_pairs_diff_sum"])
             f_max_list.append(float(ep["f_max"]))
+            for rn in ra_tot:
+                for k in ra_keys:
+                    ra_tot[rn][k] += int(ep["rule_agree"][rn][k])
             by_port[port]["ok"] += 1
             grasp_stats[gid]["ok"] += 1
             if ep["strict"]:
@@ -1215,6 +1235,14 @@ def collect_online_real_round(
             "n_pairs_ge1N": int(tot_fpair_n),
             "mean_abs_diff_n": round(tot_fpair_abs / tot_fpair_n, 3) if tot_fpair_n > 0 else None,
             "mean_bias_fhat_minus_f_n": round(tot_fpair_diff / tot_fpair_n, 3) if tot_fpair_n > 0 else None,
+            # rule decisions from the measured force (true) vs from F_hat (hat): recall / precision, exact step and +-2
+            **{rn: {
+                **v,
+                "recall_exact": round(v["tp_exact"] / v["n_true"], 4) if v["n_true"] else None,
+                "precision_exact": round(v["tp_exact"] / v["n_hat"], 4) if v["n_hat"] else None,
+                "recall_pm2": round(v["true_matched_pm2"] / v["n_true"], 4) if v["n_true"] else None,
+                "precision_pm2": round(v["hat_matched_pm2"] / v["n_hat"], 4) if v["n_hat"] else None,
+            } for rn, v in ra_tot.items()},
         },
         "f_max_n": {
             "p50": round(float(np.percentile(f_max_list, 50)), 3),

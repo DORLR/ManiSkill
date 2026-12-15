@@ -487,6 +487,33 @@ def _pct(a, qs=(50, 90, 99)) -> dict:
     return d
 
 
+def _dilate(b: np.ndarray, traj: np.ndarray, w: int) -> np.ndarray:
+    """b OR-ed over +-w steps within the same trajectory (rows of a trajectory are contiguous and in t order)."""
+    out = b.copy()
+    for k in range(1, w + 1):
+        same = traj[k:] == traj[:-k]
+        out[k:] |= b[:-k] & same
+        out[:-k] |= b[k:] & same
+    return out
+
+
+def rule_acceptance(F: np.ndarray, f_hat: np.ndarray, entered: np.ndarray, traj: np.ndarray) -> dict:
+    """Handoff Section 7.2: decide rule 2 (F >= 3 & not entered) and rule 1 (F >= 1 & not entered) from the sim force
+    and from F_hat on the same steps; recall = share of sim-force fires also fired by F_hat, precision = share of
+    F_hat fires also fired by the sim force; exact step and matched within +-2 steps of the same trajectory."""
+    out = {}
+    for name, thr in (("rule2", 3.0), ("rule1", 1.0)):
+        a = (F >= thr) & ~entered
+        b = (f_hat >= thr) & ~entered
+        d = {"n_sim_fires": int(a.sum()), "n_hat_fires": int(b.sum())}
+        for tag, w in (("exact", 0), ("pm2", 2)):
+            bd, ad = (_dilate(b, traj, w), _dilate(a, traj, w)) if w else (b, a)
+            d[f"recall_{tag}"] = round(float((a & bd).sum() / a.sum()), 4) if a.any() else None
+            d[f"precision_{tag}"] = round(float((b & ad).sum() / b.sum()), 4) if b.any() else None
+        out[name] = d
+    return out
+
+
 def _finite(v):
     return round(float(v), 4) if np.isfinite(v) else None
 
@@ -679,8 +706,15 @@ def main() -> None:
         "entered_rows_tip_inside_hole": int((arr["entered"] & inside_rows).sum()),
         "rows_tip_inside_hole": int(inside_rows.sum()),
         "trajs_with_entered": int(len(np.unique(arr["traj"][arr["entered"]]))),
+        "acceptance_s7": {
+            "note": "Handoff Section 7.2; entered = the record's flag; pass if recall and precision >= 0.8 for both rules",
+            "vs_bota_f_ax": rule_acceptance(f_meas, f_hat, arr["entered"], arr["traj"]),
+            "vs_true_force": rule_acceptance(f_true_t, f_hat, arr["entered"], arr["traj"]),
+            "vs_true_force_tip_outside_hole": rule_acceptance(f_true_t[~inside_rows], f_hat[~inside_rows],
+                                                              arr["entered"][~inside_rows], arr["traj"][~inside_rows]),
+        },
         "force_agreement": {
-            "note": "F_hat_t = k_ep*(cmd_t,ax - x_t,ax)*1[x_t,ax + pin >= 0] vs F_t (Bota reading used by the rules at t) "
+            "note": "F_hat_t (record, Handoff Section 7: k_ep*max(0, c_ax + L)*1[not entered]) vs F_t (Bota reading used by the rules at t) "
                     "and the true contact force at t; 'outside' = true tip not inside the hole (depth_left >= pin - 0.5), "
                     "'inside' = tip > 0.5 mm into the hole (privileged truth)",
             "all": force_agreement(f_meas, f_hat, f_true_t),

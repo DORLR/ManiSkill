@@ -4,7 +4,7 @@
 
 1. numpy vs torch parity, step by step, on closed-loop toy force/position sequences that exercise touch, forced
    retreat, retreat clearing, entering, voluntary back-off and re-touch: `apply_rules_np` / `apply_rules_t`
-   (executed action, flags, rule state), `limit_action_np` / `limit_action_t`, `f_hat_np` / `f_hat_t`,
+   (executed action, flags, rule state), `entered_np` / `entered_t` (pre-update state), `limit_action_np` / `limit_action_t`, `f_hat_np` / `f_hat_t`,
    `apply_cmd_limits_np` / `core.apply_cmd_limits` (scalar and per-row u_cap).
 2. Hand-written scenarios for every rule of Handoff 1.3 and the 0.9 mm per-step limit of Handoff 1.2.
 """
@@ -46,6 +46,7 @@ def _toy_sequences(B: int, T: int, seed: int):
     sts = [cr.RuleStateNP() for _ in range(B)]
     A = np.zeros((T, B, 6)); F = np.zeros((T, B)); X = np.zeros((T, B))
     AE = np.zeros((T, B, 6)); FL = np.zeros((T, B, 4), bool); Z = np.zeros((T, B)); RT = np.zeros((T, B), bool)
+    EN = np.zeros((T, B), bool)
     lead = np.zeros(B)
     for t in range(T):
         a = rng.normal(0.0, 0.6, (B, 6))
@@ -63,6 +64,7 @@ def _toy_sequences(B: int, T: int, seed: int):
         f[ex] = rng.choice([cr.F_TOUCH_N, cr.F_RETREAT_N], ex.sum())
         A[t], F[t], X[t] = a, f, x
         for b in range(B):
+            EN[t, b] = cr.entered_np(float(x[b]), sts[b])          # rule state BEFORE this step's update (F_hat)
             ae, fl = _np_step(cr.limit_action_np(a[b]), f[b], x[b], sts[b])
             AE[t, b] = ae
             FL[t, b] = [fl["touch_set"], fl["entered"], fl["rule1"], fl["rule2"]]
@@ -73,17 +75,21 @@ def _toy_sequences(B: int, T: int, seed: int):
         x = x + 0.7 * AE[t, :, 0] + rng.normal(0.0, 0.02, B)
         lat = np.clip(lat + 0.3 * AE[t, :, 1], -3, 3)
         x = np.where(in_hole, np.minimum(x, 5.0), np.minimum(x, 0.5 + 0.05 * k))   # blocked by the face unless in hole
-    return A, F, X, AE, FL, Z, RT
+    return A, F, X, AE, FL, Z, RT, EN
 
 
 # ----------------------------------------------------------------------------------------------- 1. parity
 def test_rules_parity_closed_loop():
     B, T = 64, 300
-    A, F, X, AE, FL, Z, RT = _toy_sequences(B, T, seed=7)
+    A, F, X, AE, FL, Z, RT, EN = _toy_sequences(B, T, seed=7)
     st = cr.init_rule_state_t(B, "cpu")
     st["z_touch"] = st["z_touch"].to(DT)
     counts = np.zeros(4, int)
+    n_pre_entered = 0
     for t in range(T):
+        en_t = cr.entered_t(torch.as_tensor(X[t], dtype=DT), st).numpy()
+        assert np.array_equal(en_t, EN[t]), f"entered helper mismatch at t={t}"
+        n_pre_entered += int(en_t.sum())
         a_lim = cr.limit_action_t(torch.as_tensor(A[t], dtype=DT))
         a_ex, fl = cr.apply_rules_t(a_lim, torch.as_tensor(F[t], dtype=DT), torch.as_tensor(X[t], dtype=DT), st)
         assert np.allclose(a_ex.numpy(), AE[t], atol=1e-12, rtol=0), f"a_exec mismatch at t={t}"
@@ -95,8 +101,9 @@ def test_rules_parity_closed_loop():
         counts += FL[t].sum(0)
     # the toy really exercised every branch, incl. re-touch after clearing
     touch, entered, r1, r2 = counts
-    assert touch > B and entered > 0 and r1 > 0 and r2 > 0, counts
-    print(f"  parity rules: {B}x{T} steps, touch_set={touch} entered={entered} rule1={r1} rule2={r2}")
+    assert touch > B and entered > 0 and r1 > 0 and r2 > 0 and n_pre_entered > 0, counts
+    print(f"  parity rules: {B}x{T} steps, touch_set={touch} entered={entered} rule1={r1} rule2={r2} "
+          f"entered_helper(pre)={n_pre_entered}")
 
 
 def test_rules_parity_float32():
@@ -142,11 +149,13 @@ def test_f_hat_parity():
     cmd = x + rng.normal(0, 1.0, (N, 6))
     pin = rng.choice([14.0, 16.0, 18.0, 20.0], N)
     k = rng.uniform(3, 6, N)
-    x[:20, 0] = -pin[:20]                                              # d = 0 exactly -> counts as contact
+    cmd[:20, 0] = -pin[:20]                                            # c_ax + L = 0 exactly
+    ent = rng.random(N) < 0.3
     ft = cr.f_hat_t(torch.as_tensor(x, dtype=DT), torch.as_tensor(cmd, dtype=DT), torch.as_tensor(pin, dtype=DT),
-                    torch.as_tensor(k, dtype=DT)).numpy()
-    fn = np.array([cr.f_hat_np(x[i], cmd[i], pin[i], k[i]) for i in range(N)])
+                    torch.as_tensor(k, dtype=DT), torch.as_tensor(ent)).numpy()
+    fn = np.array([cr.f_hat_np(x[i], cmd[i], pin[i], k[i], bool(ent[i])) for i in range(N)])
     assert np.allclose(ft, fn, atol=1e-12)
+    assert np.all(fn[ent] == 0.0) and np.all(fn >= 0.0) and (fn[~ent] > 0).sum() > 100
     print("  parity f_hat: 5000 rows")
 
 
@@ -244,12 +253,24 @@ def test_order_limit_then_rules():
 
 
 def test_f_hat_definition():
-    x = np.array([-15.0, 0, 0, 0, 0, 0]); cmd = x.copy(); cmd[0] += 1.5
-    assert cr.f_hat_np(x, cmd, 16.0, 4.0) == 4.0 * 1.5         # d = x + pin = 1 >= 0: k * u_ax
-    assert cr.f_hat_np(x, cmd, 15.0, 4.0) == 4.0 * 1.5         # d = 0: contact
-    assert cr.f_hat_np(x, cmd, 14.0, 4.0) == 0.0               # d < 0: free air
-    cmd2 = x.copy(); cmd2[0] -= 0.5
-    assert cr.f_hat_np(x, cmd2, 16.0, 4.0) == -2.0             # negative lead (pulling back): negative F_hat
+    """Handoff Section 7: F_hat = k_ep * max(0, c_ax + L) * 1[not entered] (command travel past the face)."""
+    x = np.array([-15.0, 0, 0, 0, 0, 0]); cmd = x.copy(); cmd[0] = -13.5
+    assert cr.f_hat_np(x, cmd, 16.0, 4.0, False) == 4.0 * 2.5  # c_ax + L = 2.5 mm past the face
+    assert cr.f_hat_np(x, cmd, 13.5, 4.0, False) == 0.0        # command exactly at the face
+    assert cr.f_hat_np(x, cmd, 12.0, 4.0, False) == 0.0        # command short of the face: 0, never negative
+    assert cr.f_hat_np(x, cmd, 16.0, 4.0, True) == 0.0         # entered: no face force
+    x2 = np.array([-20.0, 0, 0, 0, 0, 0])                      # x itself does not enter the formula
+    assert cr.f_hat_np(x2, cmd, 16.0, 4.0, False) == 4.0 * 2.5
+
+
+def test_entered_helper():
+    st = cr.RuleStateNP()
+    assert not cr.entered_np(5.0, st)                          # no touch yet
+    _np_step(A_FULL, 1.0, 0.0, st)
+    assert not cr.entered_np(1.99, st) and cr.entered_np(2.0, st)
+    stt = cr.init_rule_state_t(3, "cpu")
+    stt["z_touch"] = torch.tensor([float("nan"), 0.0, 0.0])
+    assert cr.entered_t(torch.tensor([5.0, 1.99, 2.0]), stt).tolist() == [False, False, True]
 
 
 def test_constants():

@@ -22,6 +22,11 @@ episodes per shape (blindins.piper_unseen, draw-identical to v2). The board hole
 WMInsertion-v2's `sample_hole_offset(ep_seed)`, as v2's `robot.reset(ep_seed)` (`--hole-from grasp` uses the
 grasp's own hole for all its episodes instead).
 
+Handoff Section 7 acceptance (per controller, all eval steps): rule 2 (F >= 3 & not entered) and rule 1 (F >= 1 & not
+entered) decided from the sim force (noisy Bota f_ax, and noise-free = previous step's f_true_ax_next) vs from the
+logged F_hat; recall / precision exact-step and within +-2 steps (`rule_agreement_counts`, `merge_agreement`,
+`agreement_rates`, reusable).
+
 Output JSON keeps v2's shape (`suites.<s>.error_summary.total`, `episodes[i].group`, `episodes[i].roll[ctrl].strict`)
 so `v2_select_dev.py` works; `roll[ctrl].strict` is the PiPER success (strict pose held 10 steps, Handoff 1.2).
 """
@@ -182,6 +187,56 @@ def episode_spec(ep: dict, u_cap: float):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# Handoff Section 7 acceptance: rules decided from the sim force vs from F_hat on the same steps
+# ---------------------------------------------------------------------------------------------------------------
+F7_RULES = (("rule2", 3.0), ("rule1", 1.0))     # condition: F >= thr and not entered
+F7_TOL = 2
+
+
+def rule_agreement_counts(f_sim, f_hat, entered, tol: int = F7_TOL) -> dict:
+    """Counts for ONE episode (arrays over its steps). For each rule: sim fire = f_sim >= thr & ~entered, F_hat fire =
+    f_hat >= thr & ~entered (same `entered` = the rule state of the step). Returns per rule n_sim, n_hat and how many
+    sim fires are matched by an F_hat fire at the same step (`sim_hit_exact`) or within +-tol steps (`sim_hit_tol`),
+    and vice versa (`hat_hit_exact`, `hat_hit_tol`). Combine episodes with merge_agreement, rates with agreement_rates."""
+    f_sim = np.asarray(f_sim, np.float64)
+    f_hat = np.asarray(f_hat, np.float64)
+    ent = np.asarray(entered, bool)
+    out = {}
+    for name, thr in F7_RULES:
+        s = (f_sim >= thr) & ~ent
+        h = (f_hat >= thr) & ~ent
+
+        def dil(b):
+            d = b.copy()
+            for k in range(1, int(tol) + 1):
+                d[k:] |= b[:-k]
+                d[:-k] |= b[k:]
+            return d
+        out[name] = {"n_sim": int(s.sum()), "n_hat": int(h.sum()),
+                     "sim_hit_exact": int((s & h).sum()), "sim_hit_tol": int((s & dil(h)).sum()),
+                     "hat_hit_exact": int((h & s).sum()), "hat_hit_tol": int((h & dil(s)).sum())}
+    return out
+
+
+def merge_agreement(counts: list[dict]) -> dict:
+    tot: dict = {}
+    for c in counts:
+        for rule, d in c.items():
+            t = tot.setdefault(rule, {k: 0 for k in d})
+            for k, v in d.items():
+                t[k] += int(v)
+    return tot
+
+
+def agreement_rates(tot: dict) -> dict:
+    """recall = matched sim fires / sim fires; precision = matched F_hat fires / F_hat fires (None if no fires)."""
+    r = lambda a, b: round(a / b, 4) if b else None  # noqa: E731
+    return {rule: {**d, "recall_exact": r(d["sim_hit_exact"], d["n_sim"]), "recall_tol": r(d["sim_hit_tol"], d["n_sim"]),
+                   "precision_exact": r(d["hat_hit_exact"], d["n_hat"]), "precision_tol": r(d["hat_hit_tol"], d["n_hat"])}
+            for rule, d in tot.items()}
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # Rollout
 # ---------------------------------------------------------------------------------------------------------------
 def run_episode(env, spec, ctrl, kind: str, steps: int, ep_rng_seed: int) -> dict:
@@ -200,6 +255,8 @@ def run_episode(env, spec, ctrl, kind: str, steps: int, ep_rng_seed: int) -> dic
     first_touch = None
     prev_r2 = False
     rec = None
+    f_true_prev = float(env.force_port(noisy=False)[0])     # noise-free axial force before step 0
+    f7 = {"f_noisy": [], "f_true": [], "f_hat": [], "entered": []}
     for _t in range(int(steps)):
         frames = [np.concatenate([hist_x[-HIST + k] + eps, hist_xc[-HIST + k] - hist_x[-HIST + k],
                                   hist_xc[-HIST + k] - hist_xc[-HIST + k - 1]]) for k in range(HIST)]
@@ -208,6 +265,11 @@ def run_episode(env, spec, ctrl, kind: str, steps: int, ep_rng_seed: int) -> dic
             a_t, _ = ctrl.act(obs_t, noise=False)
         a = a_t.detach().cpu().numpy()[0].astype(np.float64)
         rec = ep.step(a)
+        f7["f_noisy"].append(rec["f_ax"])
+        f7["f_true"].append(f_true_prev)
+        f7["f_hat"].append(rec["f_hat"])
+        f7["entered"].append(rec["entered"])
+        f_true_prev = float(rec["f_true_ax_next"])
         hist_x.append(ep.x.copy())
         hist_xc.append(ep.cmd.copy())
         fmax_ax, fmax_lat = max(fmax_ax, rec["fmax_ax"]), max(fmax_lat, rec["fmax_lat"])
@@ -254,6 +316,8 @@ def run_episode(env, spec, ctrl, kind: str, steps: int, ep_rng_seed: int) -> dic
         "ik_fails": int(ep.ik_fails),
         "pin_mm": round(L, 3), "k_ep": round(float(ep.k_ep), 4),
         "xg_start": np.round(xg_start, 3).tolist(),
+        "f7": {"noisy": rule_agreement_counts(f7["f_noisy"], f7["f_hat"], f7["entered"]),
+               "true": rule_agreement_counts(f7["f_true"], f7["f_hat"], f7["entered"])},
     }
 
 
@@ -399,6 +463,8 @@ def summarize(recs: list[dict], ctrl_names: list[str]) -> dict:
             "max_f_lat_n": _pct([x["max_f_lat_n"] for x in done]),
             "force_n": _pct([x["max_force_n"] for x in done]),
             "ik_fails_mean": round(float(np.mean([x["ik_fails"] for x in done])), 3) if done else None,
+            "f7_acceptance": {src: agreement_rates(merge_agreement([x["f7"][src] for x in done]))
+                              for src in ("noisy", "true")},
             "strict_end_rate": round(float(np.mean([x["strict_end"] for x in done])), 4) if done else None,
         }
     return {"error_summary": err_summary, "controllers": ctrls}
@@ -499,6 +565,10 @@ def main() -> None:
                   f"t_succ50={cs['steps_to_success_median']} r1={cs['rule1_step_rate']} r2={cs['rule2_step_rate']} "
                   f"r2_ep={cs['rule2_episode_rate']} fax50={cs['max_f_ax_n'].get('p50')} ik={cs['ik_fails_mean']} "
                   f"reasons={cs['fail_reasons']}", flush=True)
+            for src, rr in cs["f7_acceptance"].items():
+                print(f"    F_hat vs {src:5s} force: " + "  ".join(
+                    f"{rule}: n_sim={v['n_sim']} n_hat={v['n_hat']} recall={v['recall_exact']}/{v['recall_tol']} "
+                    f"precision={v['precision_exact']}/{v['precision_tol']}" for rule, v in rr.items()), flush=True)
         _atomic_write_json(all_out, partial_p)
     all_out["complete"] = True
     all_out["total_elapsed_s"] = round(time.time() - t_all, 1)
