@@ -248,3 +248,8 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
     started the dev sweep over 40 rounds at 02:02, then 3-budget selection, final eval, calibchain line.
   - A s0 r34 (99 %, 1 % force stops; margin 0.06-1.3 N at r30-r34, next 2.7 N; force stops 10 % -> 1 %); A s1 r22 (97 %, 0 %); A s2 r20 (99 %, 0 %).
   - ppo_warm_s0 starts when the baseline chain writes "done" (~03:00).
+- 2026-12-16 02:53 Toronto check.
+  - Baseline eval chain done 02:44: headline r24 (190,167 real steps): test 89.4 %, unseen_f 86.1 %, unseen_g
+    88.8 %, test_inj 76.1 %; force stops 8.9 / 12.5 / 7.6 % -> bar 1 FAIL, bar 2 PASS (REPORT_s17 §5.1).
+  - ppo_warm_s0 started 02:45 (10 workers): 58,925 real steps after 3 updates, 1-3 % success so far.
+  - A s0 training done 02:51 (r39: 100 % online); its dev sweep runs (5 workers). A s1 r28, A s2 r25.

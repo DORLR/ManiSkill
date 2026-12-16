@@ -5,11 +5,13 @@
 
 | run (budget, ckpt) | real online steps | test % | unseen_f % | unseen_g % | test_inj % | force stop % (test / unseen_f / unseen_g) | time-out % (test / unseen_f / unseen_g) | bar 1 (<3 %) | bar 2 (>70 % both unseen) |
 |---|---|---|---|---|---|---|---|---|---|
-| baseline | running, at round 39 (279,305 real steps) | | | | | | | | |
-| stopmargin_s0 | running, at round 34 (378,018 real steps) | | | | | | | | |
-| stopmargin_s1 | running, at round 22 (267,085 real steps) | | | | | | | | |
-| stopmargin_s2 | running, at round 20 (208,859 real steps) | | | | | | | | |
-| ppo_warm_s0 | not started | | | | | | | | |
+| baseline (N_r <= 414,720 (headline); r24) | 190,167 | 89.4 | 86.1 | 88.8 | 76.1 | 8.9 / 12.5 / 7.6 | 1.7 / 1.4 / 3.6 | FAIL | PASS |
+| baseline (18 rounds; r17) | 142,185 | 66.7 | 62.5 | 69.9 | 53.3 | 32.8 / 36.1 / 25.7 | 0.6 / 1.4 / 4.3 | FAIL | FAIL |
+| baseline (40 rounds; r24) | 190,167 | 89.4 | 86.1 | 88.8 | 76.1 | 8.9 / 12.5 / 7.6 | 1.7 / 1.4 / 3.6 | FAIL | PASS |
+| stopmargin_s0 | running, at round 39 (411,676 real steps) | | | | | | | | |
+| stopmargin_s1 | running, at round 28 (305,982 real steps) | | | | | | | | |
+| stopmargin_s2 | running, at round 25 (243,663 real steps) | | | | | | | | |
+| ppo_warm_s0 | running, at step 58,925 | | | | | | | | |
 | ppo_warm_s1 | not started | | | | | | | | |
 | ppo_warm_s2 | not started | | | | | | | | |
 
@@ -311,6 +313,17 @@ The variant B table is in §6 (stopped).
 
 ## 5. Dev selection at three budgets and final evaluation in the measured-parameter sim
 (pending)
+
+
+### 5.1 Baseline `cont_mse_s0` (finished 02:44 Toronto, 2026-12-16)
+- 40 rounds = 190,167 real online steps (< 414,720, so the headline budget = all 40 rounds).
+- Dev selection: 18 rounds -> r17 (dev pooled macro 0.598); headline and 40 rounds -> r24 (0.840).
+- Final evaluation r24: test 89.4 %, test_inj 76.1 %, unseen_f 86.1 %, unseen_g 88.8 %; force stops 8.9 / 12.5 /
+  7.6 % (test / unseen_f / unseen_g); time-outs 1.7 / 1.4 / 3.6 %. **Bar 1 fails, bar 2 passes.**
+- Failure = force stops, at step ~30-50, 15-20 mm before full depth, 2-7 mm off the hole (pressing on the board face
+  next to the hole): `results_piper_s17/baseline/breakdown_r24.md`.
+- Secondary line (calibration-chain error only, lower bound, not a pose-estimate accuracy): test 95.0 %, force
+  stops 4.4 %.
 
 ## 6. Variant B (forcepen_s0): negative result, stopped 23:29 Toronto (HANDOFF 17-X)
 - **Run.** `runs_piper_s17/forcepen_s0`: reward ramp −max(0, |F̂| − 10 N) / 4.7 N per step, seed 0. Stopped after
