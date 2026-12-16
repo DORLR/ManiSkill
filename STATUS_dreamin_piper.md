@@ -231,7 +231,7 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
     unseen_g running.
   - PPO baseline review fixes committed (8b492e2); waiters armed. S16 / S19 final (unchanged).
   - REPORT_s17 §4 round tables and the morning table refreshed.
-- 2026-12-16 01:45 Toronto: diagnostic A s0 ckpt_r22 (not dev-selected) on unseen_g 91.7 % success, 0.4 % force
+- 2026-12-16 01:22 Toronto: diagnostic A s0 ckpt_r22 (not dev-selected) on unseen_g 91.7 % success, 0.4 % force
   stops, 8.0 % time-outs; unseen_f 86.1 / 1.4 / 12.5. Bars 1 and 2 hold on both unseen suites for this checkpoint
   (test not evaluated). Remaining failure = time-outs (never entered), mostly at 3-5 mm goal error, ending 6-7 mm off
   the hole after 100-170 mm of sliding. Breakdown: results_piper_s17/diag/A_s0_r22_breakdown.md. No overnight
