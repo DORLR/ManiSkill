@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
+import os
 
 import numpy as np
 import sapien
@@ -59,6 +60,13 @@ class CellParams:
     # offsets); torque U[-0.026, 0.026] N m per axis = the torque counterpart in the same records (piper_cell_bota.yaml
     # tare comment: streamed free-air per-move medians 0.344-0.413 N and 0.0211-0.0258 N m).
     bota_offset: list = field(default_factory=lambda: [0.0] * 6)
+    # HANDOFF 17: per-joint servo dead zone (rad). None = off (the cell before Section 17, bit-identical). When set,
+    # joint j HOLDS while |received target_j - q_j| < dead_zone[j] and MOVES TO ITS TARGET once the error exceeds it
+    # (tracks the target until within DZ_ARRIVE x dead_zone[j], then holds there).
+    dead_zone: list | None = None
+    # HANDOFF 17 fit variant: False -> the reported reading is the true joint position (no stick-slip on the reading;
+    # the dead zone above then makes the hold-and-jump). True (default) = the reading model fitted at the 12-14 gate.
+    reading_stick: bool = True
 
 
 # HANDOFF 12.1 sensor model of the 6-axis Bota wrench at the tool point (Ramy's cell reports the wrench there, in
@@ -74,8 +82,30 @@ DELAY_RANGE_HANDOFF = (0.045, 0.125)   # Handoff 1.1 original (superseded)
 DELAY_RANGE = (0.0, 0.040)              # Qingxin 2026-12-14: U[0,40] ms after the replica fit (notes/gate_report.md)
 
 
-def sample_params(rng: np.random.Generator, delay_range=DELAY_RANGE) -> CellParams:
-    return CellParams(
+# HANDOFF 17 sim arm (prepare only; fitted by piper_sim/validation/probe_fit.py on data/real_probe_2026-12-15).
+# Switched on by PIPER_SIM17=1 in the environment (read at import; spawned workers inherit it): episodes then draw the
+# delay from DELAY_RANGE_S17 and a per-joint dead zone theta_j ~ U[DEAD_ZONE_RANGE_S17[0][j], [1][j]]. Off (default):
+# the cell and every random draw are exactly as before.
+SIM17 = os.environ.get("PIPER_SIM17", "0") == "1"
+DZ_ARRIVE = 0.1   # "arrived at the target" = within 0.1 x theta (implementation tolerance, not fitted)
+# Fit (notes/REPORT_s17_prepare.md, results_piper_s17/): theta_j = U[0.7, 0.9] x the cell file floor
+# [2.62, 1.91, 1.84, 1.99, 2.49, 2.31] mrad, delay U[10, 30] ms, reading = the true joint. READING_STICK_S17 = False
+# drops the 12-14 stick-slip reading: an OPEN DESIGN QUESTION for Qingxin (set it True to keep the old reading).
+_FLOOR_RAD = np.array([2.62, 1.91, 1.84, 1.99, 2.49, 2.31]) * 1e-3
+DELAY_RANGE_S17 = (0.010, 0.030)
+DEAD_ZONE_RANGE_S17 = ((0.7 * _FLOOR_RAD).tolist(), (0.9 * _FLOOR_RAD).tolist())
+READING_STICK_S17 = False
+
+
+def sample_params(rng: np.random.Generator, delay_range=None, dead_zone_range=None) -> CellParams:
+    """Per-episode draw. delay_range None -> DELAY_RANGE (DELAY_RANGE_S17 with PIPER_SIM17=1); dead_zone_range None
+    -> off (DEAD_ZONE_RANGE_S17 with PIPER_SIM17=1). The dead-zone draw comes last; with the switch off nothing changes (with it on, later draws of the
+    caller, e.g. sample_episode_spec k_ep, shift)."""
+    if delay_range is None:
+        delay_range = DELAY_RANGE_S17 if SIM17 else DELAY_RANGE
+    if dead_zone_range is None and SIM17:
+        dead_zone_range = DEAD_ZONE_RANGE_S17
+    p = CellParams(
         delay_s=float(rng.uniform(*delay_range)),
         k_axial=float(rng.uniform(3000.0, 6000.0)),
         k_lateral=float(rng.uniform(3000.0, 6000.0)),
@@ -85,6 +115,11 @@ def sample_params(rng: np.random.Generator, delay_range=DELAY_RANGE) -> CellPara
         bota_offset=list(np.r_[rng.uniform(-BOTA_OFFSET_F_N, BOTA_OFFSET_F_N, 3),
                                rng.uniform(-BOTA_OFFSET_M_NM, BOTA_OFFSET_M_NM, 3)]),
     )
+    if dead_zone_range is not None:
+        p.dead_zone = list(rng.uniform(np.asarray(dead_zone_range[0], float), np.asarray(dead_zone_range[1], float)))
+    if SIM17:
+        p.reading_stick = READING_STICK_S17
+    return p
 
 
 @dataclass
@@ -219,6 +254,8 @@ class PiperCell:
         self.motor = np.array(q_arm, float)
         self.reading = np.array(q_arm, float)
         self.servo_ref = np.array(q_arm, float)
+        self.dz_held = np.ones(6, bool)              # HANDOFF 17 dead zone: at rest every joint holds at q_arm
+        self.dz_hold = np.array(q_arm, float)
         for k, n in enumerate(ARM_JOINTS):
             self.joints[n].set_drive_target(self.motor[k])
         self.last_force = np.zeros(3)
@@ -319,9 +356,23 @@ class PiperCell:
             self.hist_s.pop(0)
         r = self._received(self.t - self.params.delay_s)
         self.servo_ref = r
-        self.motor = r
+        m = r
+        dz = getattr(self.params, "dead_zone", None)
+        if dz is not None:
+            # HANDOFF 17: joint j holds while |r_j - q_j| < theta_j and moves to its target once the error exceeds
+            # theta_j: a held joint is released when |r - q| >= theta; a moving joint tracks r until it has arrived
+            # (|r - q| < DZ_ARRIVE x theta), then holds there (drive target latched at q).
+            q = self.true_joints()
+            th = np.asarray(dz, float)
+            e = np.abs(r - q)
+            release = self.dz_held & (e >= th)
+            arrive = ~self.dz_held & (e < DZ_ARRIVE * th)
+            self.dz_hold[arrive] = q[arrive]
+            self.dz_held = (self.dz_held & ~release) | arrive
+            m = np.where(self.dz_held, self.dz_hold, r)
+        self.motor = m
         for k, n in enumerate(ARM_JOINTS):
-            self.joints[n].set_drive_target(r[k])
+            self.joints[n].set_drive_target(m[k])
         self.scene.step()
         self.t = due
         self._update_reading()
@@ -331,6 +382,9 @@ class PiperCell:
         """Reported joint positions: a reading holds until the joint is theta (~1.5 mrad) away from it, then jumps
         J ~ U[1.3, 2.0] mrad toward it (one jump per J of distance)."""
         q = self.true_joints()
+        if not getattr(self.params, "reading_stick", True):
+            self.reading = q.copy()
+            return
         e = q - self.reading
         th = np.asarray(self.params.stick_theta)
         jc = np.asarray(self.params.stick_jump)
