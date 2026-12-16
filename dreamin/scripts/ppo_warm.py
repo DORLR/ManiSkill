@@ -5,7 +5,8 @@ Identical to our policy wherever a reviewer could call it unfair (everything bel
   - observation [x_g (6), W_obs (6)], action u (6) -> u x ACT_SCALE -> PiperEpisode.step (0.9 mm limit, cmd limits,
     IK), network `BlindGRUPolicy` (GRU 192, same heads, same normalisation), critic `AsymGRUValue` (same privileged
     state; the WM epistemic column `mi` is 0 because there is no WM), log_std init / bounds, Adam settings, and
-    `ppo_update` with the same PPO hyperparameters (epochs 4, minibatches 4, clip 0.2, target KL 0.03, gamma, lambda).
+    `ppo_update` with the same PPO hyperparameters (normalisation statistics of x_g from the pool, ours from an
+    exploratory imagined batch: no WM here; W_obs scale identical) (epochs 4, minibatches 4, clip 0.2, target KL 0.03, gamma, lambda).
   - reward `core.reward` with the same terms; its contact-residual term uses the TRUE motion: r = dx - (A u + B v)
     with the same free-space anchor (A, B) fitted on the same pool rows as our WM's anchor; force cost w_f |F| on the
     TRUE noise-free wrench; the same terminal handling (r_T / (1 - gamma), stop: - strict bonus, - stop_pen / (1 -
@@ -418,8 +419,22 @@ def main():
             for res in pool.imap_unordered(_ppo_worker, jobs):
                 eps_list += res["episodes"]
                 errors += res["errors"]
+            if len(eps_list) < 2:   # every reset failed: nothing to learn from (review 2026-12-16)
+                log({"stage": "empty_batch", "update": upd, "errors": errors[:5]})
+                upd += 1
+                continue
             n_steps = int(sum(e["T"] for e in eps_list))
+            steps_before = steps_used
             steps_used += n_steps
+            if steps_used >= next_ck or steps_used >= int(a.budget_steps):
+                # checkpoint = the policy BEFORE learning from this batch; it was trained on steps_before <= the
+                # multiple / budget real steps (like ours: ckpt_r counts the rounds it learned from)
+                torch.save({"protocol": PROTOCOL, "policy": {k2: v.detach().cpu() for k2, v in policy.state_dict().items()},
+                            "policy_type": "gru", "gru_hidden": 192, "obs_dim": int(T.POLICY_OBS_DIM),
+                            "w_scale": [float(v) for v in policy.w_scale.tolist()], "mode": "ppo_warm",
+                            "seed": a.seed, "round": upd, "steps": steps_before}, out / f"ckpt_u{upd:04d}.pt")
+                while next_ck <= steps_used:
+                    next_ck += int(a.ckpt_every_steps)
             batch = build_batch(eps_list, critic, A, B, rew_cfg, a.horizon, device)
             info = T.ppo_update(policy, critic, log_std, opt_pi, opt_v, batch, rew_cfg, ppo_epochs=4, minibatches=4,
                                 target_kl=0.03, log_std_max=log_std_max)
@@ -436,13 +451,6 @@ def main():
                    "elapsed_s": round(time.time() - t0, 1)}
             log(rec)
             upd += 1
-            if steps_used >= next_ck or steps_used >= int(a.budget_steps):
-                torch.save({"protocol": PROTOCOL, "policy": {k2: v.detach().cpu() for k2, v in policy.state_dict().items()},
-                            "policy_type": "gru", "gru_hidden": 192, "obs_dim": int(T.POLICY_OBS_DIM),
-                            "w_scale": [float(v) for v in policy.w_scale.tolist()], "mode": "ppo_warm",
-                            "seed": a.seed, "round": upd - 1, "steps": steps_used}, out / f"ckpt_u{upd - 1:04d}.pt")
-                while next_ck <= steps_used:
-                    next_ck += int(a.ckpt_every_steps)
             torch.save({"policy": policy.state_dict(), "critic": critic.state_dict(), "log_std": log_std.detach().cpu(),
                         "opt_pi": opt_pi.state_dict(), "opt_v": opt_v.state_dict(), "steps": steps_used,
                         "update": upd, "next_ck": next_ck}, state_path)

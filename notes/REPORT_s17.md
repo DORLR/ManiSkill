@@ -1,18 +1,71 @@
-# REPORT Section 17 — training in the dead-zone sim (Section 15 Cont, seed 0) — RUNNING
+# REPORT Section 17 — training in the dead-zone sim (Section 15 Cont, seed 0) — 40-round runs FINISHED (PPO baseline seeds 1-2 and frozen-WM test still running)
 
 <!-- MORNING-TABLE-START -->
 ## Morning table (HANDOFF 17-Z): acceptance bars, measured-parameter sim, locked suites
 
 | run (budget, ckpt) | real online steps | test % | unseen_f % | unseen_g % | test_inj % | force stop % (test / unseen_f / unseen_g) | time-out % (test / unseen_f / unseen_g) | bar 1 (<3 %) | bar 2 (>70 % both unseen) |
 |---|---|---|---|---|---|---|---|---|---|
-| baseline | running, at round 30 (226,549 real steps) | | | | | | | | |
-| stopmargin_s0 | running, at round 22 (291,513 real steps) | | | | | | | | |
-| stopmargin_s1 | running, at round 10 (172,709 real steps) | | | | | | | | |
-| stopmargin_s2 | running, at round 8 (109,118 real steps) | | | | | | | | |
-| ppo_warm_s0 | not started | | | | | | | | |
-| ppo_warm_s1 | not started | | | | | | | | |
-| ppo_warm_s2 | not started | | | | | | | | |
+| baseline (N_r <= 414,720 (headline); r24) | 190,167 | 89.4 | 86.1 | 88.8 | 76.1 | 8.9 / 12.5 / 7.6 | 1.7 / 1.4 / 3.6 | FAIL | PASS |
+| baseline (18 rounds; r17) | 142,185 | 66.7 | 62.5 | 69.9 | 53.3 | 32.8 / 36.1 / 25.7 | 0.6 / 1.4 / 4.3 | FAIL | FAIL |
+| baseline (40 rounds; r24) | 190,167 | 89.4 | 86.1 | 88.8 | 76.1 | 8.9 / 12.5 / 7.6 | 1.7 / 1.4 / 3.6 | FAIL | PASS |
+| stopmargin_s0 (N_r <= 414,720 (headline); r34) | 378,018 | 100.0 | 93.1 | 97.5 | 83.9 | 0.0 / 1.4 / 0.4 | 0.0 / 5.6 / 2.2 | PASS | PASS |
+| stopmargin_s0 (18 rounds; r13) | 200,484 | 81.7 | 61.1 | 73.2 | 65.0 | 1.7 / 30.6 / 5.1 | 16.7 / 8.3 / 21.7 | FAIL | FAIL |
+| stopmargin_s0 (40 rounds; r34) | 378,018 | 100.0 | 93.1 | 97.5 | 83.9 | 0.0 / 1.4 / 0.4 | 0.0 / 5.6 / 2.2 | PASS | PASS |
+| stopmargin_s1 (N_r <= 414,720 (headline); r31) | 325,557 | 99.4 | 93.1 | 96.4 | 78.3 | 0.0 / 0.0 / 0.7 | 0.6 / 6.9 / 2.9 | PASS | PASS |
+| stopmargin_s1 (18 rounds; r17) | 230,646 | 93.9 | 87.5 | 89.9 | 75.6 | 0.6 / 0.0 / 0.4 | 5.6 / 12.5 / 9.8 | PASS | PASS |
+| stopmargin_s1 (40 rounds; r31) | 325,557 | 99.4 | 93.1 | 96.4 | 78.3 | 0.0 / 0.0 / 0.7 | 0.6 / 6.9 / 2.9 | PASS | PASS |
+| stopmargin_s2 (N_r <= 414,720 (headline); r23) | 230,107 | 99.4 | 90.3 | 90.6 | 83.3 | 0.0 / 0.0 / 0.4 | 0.6 / 9.7 / 9.1 | PASS | PASS |
+| stopmargin_s2 (18 rounds; r17) | 186,050 | 97.2 | 91.7 | 89.5 | 76.7 | 0.0 / 0.0 / 1.5 | 2.8 / 8.3 / 9.1 | PASS | PASS |
+| stopmargin_s2 (40 rounds; r23) | 230,107 | 99.4 | 90.3 | 90.6 | 83.3 | 0.0 / 0.0 / 0.4 | 0.6 / 9.7 / 9.1 | PASS | PASS |
+| ppo_warm_s0 (b414720; r0019) | 406651 | 13.3 | 15.3 | 9.8 | 11.7 | 0.0 / 0.0 / 0.7 | 86.7 / 84.7 / 89.5 | PASS | FAIL |
+| ppo_warm_s0 (end; r0106) | 2030390 | 60.0 | 59.7 | 64.9 | 44.4 | 0.0 / 1.4 / 2.2 | 40.0 / 38.9 / 33.0 | PASS | FAIL |
+| ppo_warm_s1 (b414720; r0017) | 357095 | 16.7 | 19.4 | 10.1 | 11.7 | 1.7 / 2.8 / 3.3 | 81.7 / 77.8 / 86.6 | FAIL | FAIL |
+| ppo_warm_s1 | running, at step 1,536,472 | | | | | | | | |
+| ppo_warm_s2 (b414720; r0015) | 316114 | 6.7 | 5.6 | 11.2 | 11.1 | 1.1 / 1.4 / 0.0 | 92.2 / 93.1 / 88.8 | PASS | FAIL |
+| ppo_warm_s2 (end; r0105) | 2067973 | 50.6 | 50.0 | 48.5 | 32.8 | 2.2 / 1.4 / 1.1 | 47.2 / 48.6 / 50.4 | PASS | FAIL |
 
+**Which bars pass (measured-parameter sim, locked suites, headline budget N_r <= 414,720):**
+- Variant A (stop margin), seeds 0, 1 and 2: **bar 1 PASS, bar 2 PASS** on every seed (force stops <= 1.4 % on
+  test / unseen_f / unseen_g; success 90.3-100 %), at 230,107-378,018 real online steps.
+- Baseline (no stop margin): bar 1 FAIL (force stops 7.6-12.5 %), bar 2 PASS.
+- Bar 3 (sample efficiency vs warm-started online PPO, same inputs / outputs / network / reward): see below; the
+  ratio is printed, pass/fail is the user's call.
+
+**Bar 3, PPO comparison (filled as the PPO runs progress):**
+- At <= 414,720 real online steps (four locked suites, dev-selected): PPO seed 0 (406,651 steps) test 13.3 %,
+  unseen_f 15.3 %, unseen_g 9.8 %; seed 1 (357,095) 16.7 / 19.4 / 10.1 %; seed 2 (316,114) 6.7 / 5.6 / 11.2 %;
+  almost all failures are time-outs (78-93 %). Ours: A s0 100 / 93.1 / 97.5 % (378,018 steps), A s1 99.4 / 93.1 /
+  96.4 % (325,557), A s2 99.4 / 90.3 / 90.6 % (230,107), baseline 89.4 / 86.1 / 88.8 % (190,167).
+- Sample efficiency on the dev-selection metric (dev + dev_inj pooled 4-port macro success, same episodes for
+  both): best value among checkpoints within each budget of real online steps (`results_piper_s17/bar3.md`, curve
+  points there; updated 09:23 Toronto, PPO s1 at 1.26M steps still running):
+
+| run | best dev macro, <= 100,000 steps | best dev macro, <= 200,000 steps | best dev macro, <= 414,720 steps | max steps | best overall |
+|---|---|---|---|---|---|
+| baseline | 0.485 | 0.840 | 0.840 | 279,305 | 0.840 |
+| stopmargin_s0 | 0.417 | 0.692 | 0.906 | 411,676 | 0.906 |
+| stopmargin_s1 | 0.423 | 0.840 | 0.881 | 376,958 | 0.881 |
+| stopmargin_s2 | 0.617 | 0.900 | 0.919 | 341,470 | 0.919 |
+| ppo_warm_s0 | 0.048 | 0.067 | 0.108 | 2,061,381 | 0.521 |
+| ppo_warm_s1 | 0.067 | 0.085 | 0.102 | 829,128 | 0.181 |
+| ppo_warm_s2 | 0.033 | 0.090 | 0.100 | 2,067,973 | 0.454 |
+
+- PPO seed 0 at the end of its budget (dev-selected r0106, 2,030,390 steps): test 60.0 %, unseen_f 59.7 %, unseen_g
+  64.9 %, test_inj 44.4 %; force stops 0.0 / 1.4 / 2.2 %, time-outs 40 / 39 / 33 %. PPO seed 2 at the end
+  (r0105, 2,067,973 steps): 50.6 / 50.0 / 48.5 %, test_inj 32.8 %; force stops 2.2 / 1.4 / 1.1 %.
+- Ratio (PPO steps to reach our dev level / our steps), printed, no pass/fail: PPO seeds 0 and 2 ran the full
+  2,073,600 steps and did not reach any of our four runs' levels (best 0.521 and 0.454, still rising): ratio > 5.5x (A s0) to
+  > 10.8x (baseline); > 9.0x for the best run A s2 (0.919 at 230,107 steps).
+
+**Frozen-WM test (17-Y b, priority iv):** P1 (our PPO + GRU trained only inside the frozen final WM of A s0 and of
+the baseline, seeds 1 and 2) running, round 38 of 40 at 09:53, done ~10:30-11:00; P2 / P3 not run (RecurrentPPO
+would need 75-100 h for the equal budget, DECISIONS 65). `notes/REPORT_s17_frozenwm.md`.
+
+## Changes made overnight (HANDOFF 17-AB)
+None. Under 17-AB the reward, the model's inputs / outputs and the agent's rules could be changed to reach the 17-Z
+bars, but the existing variant A (stop margin, approved in 17-T) already passes bars 1 and 2 on seeds 0, 1 and 2, so no
+change was made and nothing was tried and switched off. Operational fixes (no effect on the method) are in
+`notes/DECISIONS_auto.md` rows 62-66.
 
 <!-- MORNING-TABLE-END -->
 
@@ -151,7 +204,7 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
   runs.
 - **Results:** `results_piper_s17/{baseline,stopmargin_s0,forcepen_s0}/`.
 
-## 4. Online rounds (updated 00:21 Toronto, 2026-12-16)
+## 4. Online rounds (updated 03:23 Toronto, 2026-12-16)
 **Columns:**
 - N_r = cumulative real online steps (17-U).
 - margin F / M = m_r and mt_r used in that round's imagination (A only).
@@ -200,6 +253,20 @@ The variant B table is in §6 (stopped).
 | 23 | 184,052 | 92 | 6 | 2 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 | 24 | 190,167 | 89 | 11 | 0 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 | 25 | 196,672 | 92 | 7 | 1 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 26 | 202,581 | 85 | 14 | 1 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 27 | 208,697 | 91 | 8 | 1 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 28 | 215,174 | 89 | 9 | 2 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 29 | 220,842 | 84 | 15 | 1 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 30 | 226,549 | 85 | 15 | 0 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 31 | 232,263 | 90 | 10 | 0 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 32 | 238,669 | 94 | 4 | 2 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 33 | 244,500 | 86 | 14 | 0 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 34 | 250,261 | 83 | 16 | 1 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 35 | 256,616 | 90 | 8 | 2 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 36 | 262,020 | 86 | 14 | 0 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 37 | 268,427 | 88 | 11 | 1 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 38 | 273,906 | 80 | 19 | 1 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 39 | 279,305 | 85 | 14 | 1 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 
 **stopmargin_s0**
 
@@ -224,6 +291,27 @@ The variant B table is in §6 (stopped).
 | 16 | 231,154 | 77 | 3 | 20 | 11 | 0 | 4.00 / 0.00 | 10.7 / 11.4 / 11.8 | 31 | 0 | (not logged) | (not logged) |
 | 17 | 241,930 | 82 | 4 | 14 | 9 | 0 | 4.00 / 0.00 | 10.9 / 11.7 / 12.4 | 14 | 0 | (not logged) | (not logged) |
 | 18 | 252,108 | 83 | 1 | 16 | 10 | 0 | 4.00 / 0.00 | 10.8 / 11.4 / 12.2 | 22 | 0 | (not logged) | (not logged) |
+| 19 | 261,747 | 88 | 1 | 11 | 5 | 0 | 4.00 / 0.00 | 10.8 / 11.7 / 12.1 | 25 | 0 | (not logged) | (not logged) |
+| 20 | 271,919 | 85 | 0 | 15 | 1 | 0 | 3.20 / 0.00 | 11.2 / 11.9 / 12.8 | 22 | 0 | (not logged) | (not logged) |
+| 21 | 282,116 | 85 | 1 | 14 | 3 | 0 | 3.20 / 0.00 | 11.4 / 12.0 / 12.6 | 12 | 0 | (not logged) | (not logged) |
+| 22 | 291,513 | 90 | 1 | 9 | 7 | 0 | 4.00 / 0.00 | 11.1 / 11.8 / 12.2 | 22 | 0 | (not logged) | (not logged) |
+| 23 | 299,920 | 96 | 1 | 3 | 0 | 0 | 0.85 / 0.00 | 10.8 / 11.5 / 12.2 | 21 | 0 | (not logged) | (not logged) |
+| 24 | 308,440 | 95 | 1 | 4 | 6 | 0 | 4.00 / 0.00 | 11.1 / 12.0 / 12.9 | 18 | 0 | (not logged) | (not logged) |
+| 25 | 316,305 | 97 | 0 | 3 | 0 | 0 | 1.29 / 0.00 | 10.8 / 11.4 / 12.3 | 14 | 0 | (not logged) | (not logged) |
+| 26 | 323,810 | 97 | 1 | 2 | 0 | 0 | 1.29 / 0.00 | 11.2 / 12.3 / 13.0 | 8 | 0 | (not logged) | (not logged) |
+| 27 | 331,336 | 93 | 2 | 5 | 0 | 0 | 0.00 / 0.00 | 11.6 / 12.7 / 13.4 | 8 | 0 | (not logged) | (not logged) |
+| 28 | 337,462 | 88 | 12 | 0 | 1 | 0 | 0.00 / 0.00 | 12.4 / 13.3 / 14.1 | 10 | 0 | (not logged) | (not logged) |
+| 29 | 344,561 | 85 | 10 | 4 | 0 | 0 | 0.77 / 0.00 | 11.6 / 12.5 / 13.6 | 16 | 0 | (not logged) | (not logged) |
+| 30 | 350,730 | 89 | 10 | 1 | 0 | 0 | 0.06 / 0.00 | 12.2 / 12.9 / 13.7 | 6 | 0 | (not logged) | (not logged) |
+| 31 | 357,413 | 89 | 10 | 1 | 0 | 0 | 0.57 / 0.00 | 12.2 / 13.1 / 14.1 | 5 | 0 | (not logged) | (not logged) |
+| 32 | 364,771 | 91 | 5 | 4 | 1 | 0 | 1.19 / 0.00 | 11.6 / 12.6 / 13.5 | 9 | 0 | (not logged) | (not logged) |
+| 33 | 371,591 | 96 | 3 | 1 | 0 | 0 | 0.15 / 0.00 | 12.0 / 13.0 / 13.9 | 4 | 0 | (not logged) | (not logged) |
+| 34 | 378,018 | 99 | 1 | 0 | 1 | 0 | 1.30 / 0.00 | 11.5 / 12.1 / 13.0 | 13 | 0 | (not logged) | (not logged) |
+| 35 | 385,098 | 94 | 1 | 5 | 1 | 0 | 2.74 / 0.00 | 10.4 / 11.1 / 11.8 | 26 | 0 | (not logged) | (not logged) |
+| 36 | 391,832 | 98 | 1 | 1 | 1 | 0 | 4.00 / 0.00 | 9.6 / 10.5 / 11.5 | 60 | 0 | (not logged) | (not logged) |
+| 37 | 398,599 | 98 | 1 | 1 | 0 | 0 | 0.86 / 0.00 | 10.4 / 10.9 / 12.1 | 31 | 0 | (not logged) | (not logged) |
+| 38 | 405,054 | 100 | 0 | 0 | 0 | 0 | 2.12 / 0.00 | 10.7 / 11.5 / 12.2 | 23 | 0 | (not logged) | (not logged) |
+| 39 | 411,676 | 100 | 0 | 0 | 0 | 0 | 2.12 / 0.00 | 10.9 / 11.7 / 12.9 | 15 | 0 | (not logged) | (not logged) |
 
 **stopmargin_s1**
 
@@ -236,6 +324,35 @@ The variant B table is in §6 (stopped).
 | 4 | 96,653 | 56 | 0 | 44 | 13 | 0 | 4.00 / 0.00 | 11.7 / 12.3 / 12.8 | 0 | 0 | 4.5 [2.0, 6.8] (n 42) | 7.8 / 10.4 |
 | 5 | 112,468 | 59 | 0 | 41 | 8 | 0 | 4.00 / 0.00 | 11.3 / 11.7 / 12.5 | 11 | 0 | 4.3 [2.6, 6.0] (n 39) | 7.7 / 10.0 |
 | 6 | 125,918 | 67 | 0 | 33 | 11 | 0 | 4.00 / 0.00 | 10.6 / 11.4 / 11.9 | 19 | 0 | 4.2 [2.2, 6.9] (n 32) | 8.1 / 10.4 |
+| 7 | 139,309 | 66 | 0 | 34 | 3 | 0 | 4.00 / 0.00 | 10.7 / 11.2 / 11.9 | 25 | 0 | 4.3 [2.5, 7.7] (n 33) | 7.9 / 10.3 |
+| 8 | 151,878 | 77 | 0 | 23 | 2 | 0 | 4.00 / 0.00 | 11.1 / 11.7 / 12.1 | 11 | 0 | 4.7 [2.2, 8.2] (n 22) | 7.9 / 11.0 |
+| 9 | 163,375 | 81 | 1 | 18 | 10 | 0 | 4.00 / 0.00 | 11.3 / 11.9 / 12.3 | 10 | 0 | 6.5 [2.8, 8.5] (n 17) | 8.0 / 10.7 |
+| 10 | 172,709 | 91 | 0 | 9 | 5 | 0 | 4.00 / 0.00 | 10.4 / 11.2 / 12.1 | 34 | 0 | 5.2 [4.3, 9.1] (n 9) | 8.0 / 11.4 |
+| 11 | 181,306 | 94 | 1 | 5 | 1 | 0 | 4.00 / 0.00 | 10.3 / 11.1 / 12.0 | 40 | 0 | 7.2 [4.9, 9.7] (n 5) | 8.3 / 10.7 |
+| 12 | 190,128 | 92 | 0 | 8 | 5 | 0 | 4.00 / 0.00 | 10.3 / 11.0 / 11.7 | 31 | 0 | 8.1 [4.2, 10.2] (n 8) | 7.9 / 10.6 |
+| 13 | 198,822 | 94 | 2 | 4 | 2 | 0 | 4.00 / 0.00 | 10.4 / 11.2 / 12.0 | 34 | 0 | 6.7 [3.0, 9.6] (n 4) | 7.8 / 10.6 |
+| 14 | 207,120 | 93 | 2 | 5 | 2 | 0 | 4.00 / 0.00 | 10.1 / 10.6 / 11.2 | 49 | 0 | 5.9 [4.2, 6.9] (n 5) | 7.8 / 10.6 |
+| 15 | 215,029 | 96 | 0 | 4 | 2 | 0 | 4.00 / 0.00 | 10.3 / 11.0 / 11.7 | 43 | 0 | 8.6 [3.8, 9.9] (n 4) | 7.8 / 10.7 |
+| 16 | 222,618 | 97 | 0 | 3 | 1 | 0 | 4.00 / 0.00 | 10.4 / 11.1 / 11.7 | 35 | 0 | 8.6 [6.5, 9.2] (n 3) | 8.3 / 11.9 |
+| 17 | 230,646 | 92 | 3 | 5 | 2 | 0 | 4.00 / 0.00 | 10.1 / 10.8 / 11.5 | 44 | 0 | 7.6 [4.1, 9.1] (n 5) | 8.3 / 10.9 |
+| 18 | 238,256 | 96 | 0 | 4 | 1 | 0 | 4.00 / 0.00 | 9.9 / 10.6 / 11.1 | 57 | 0 | 3.9 [2.8, 8.7] (n 4) | 7.8 / 10.0 |
+| 19 | 245,080 | 97 | 2 | 1 | 1 | 0 | 4.00 / 0.00 | 9.7 / 10.6 / 11.5 | 57 | 0 | 6.2 [6.2, 6.2] (n 1) | 7.9 / 11.1 |
+| 20 | 252,106 | 98 | 0 | 2 | 1 | 0 | 3.39 / 0.00 | 10.1 / 10.8 / 11.5 | 48 | 0 | 5.5 [3.4, 7.6] (n 2) | 8.2 / 11.1 |
+| 21 | 260,020 | 93 | 1 | 6 | 0 | 0 | 3.39 / 0.00 | 10.3 / 11.0 / 11.4 | 38 | 0 | 5.1 [2.2, 9.0] (n 6) | 8.3 / 11.0 |
+| 22 | 267,085 | 97 | 0 | 3 | 1 | 0 | 4.00 / 0.00 | 9.6 / 10.4 / 11.1 | 63 | 0 | 1.3 [1.0, 4.3] (n 3) | 7.0 / 11.0 |
+| 23 | 274,194 | 97 | 0 | 3 | 0 | 0 | 4.00 / 0.00 | 9.7 / 10.3 / 10.8 | 65 | 0 | 3.8 [1.5, 5.0] (n 3) | 7.4 / 9.9 |
+| 24 | 280,703 | 99 | 0 | 1 | 0 | 0 | 4.00 / 0.00 | 9.7 / 10.5 / 11.2 | 64 | 0 | 4.1 [4.1, 4.1] (n 1) | 6.6 / 10.1 |
+| 25 | 287,038 | 99 | 0 | 1 | 1 | 0 | 4.00 / 0.00 | 9.7 / 10.3 / 10.9 | 63 | 0 | 8.0 [8.0, 8.0] (n 1) | 8.0 / 10.3 |
+| 26 | 293,465 | 99 | 0 | 1 | 2 | 0 | 4.00 / 0.00 | 9.8 / 10.4 / 11.1 | 58 | 0 | 0.4 [0.4, 0.4] (n 1) | 5.5 / 11.7 |
+| 27 | 299,890 | 99 | 0 | 1 | 1 | 0 | 4.00 / 0.00 | 9.6 / 10.3 / 11.0 | 68 | 0 | 5.5 [5.5, 5.5] (n 1) | 6.9 / 10.3 |
+| 28 | 305,982 | 100 | 0 | 0 | 1 | 0 | 4.00 / 0.00 | 9.6 / 10.2 / 11.3 | 68 | 0 | no time-out | no time-out |
+| 29 | 312,316 | 100 | 0 | 0 | 1 | 0 | 4.00 / 0.00 | 10.2 / 10.7 / 11.5 | 44 | 0 | no time-out | no time-out |
+| 30 | 318,964 | 99 | 0 | 1 | 2 | 0 | 4.00 / 0.00 | 9.7 / 10.6 / 11.5 | 60 | 0 | 7.8 [7.8, 7.8] (n 1) | 8.2 / 10.7 |
+| 31 | 325,557 | 97 | 0 | 3 | 2 | 0 | 4.00 / 0.00 | 10.0 / 10.7 / 11.6 | 51 | 0 | 9.4 [5.8, 9.8] (n 3) | 8.1 / 10.7 |
+| 32 | 331,724 | 100 | 0 | 0 | 1 | 0 | 4.00 / 0.00 | 9.5 / 10.2 / 11.2 | 67 | 0 | no time-out | no time-out |
+| 33 | 338,057 | 99 | 1 | 0 | 1 | 0 | 4.00 / 0.00 | 9.9 / 10.5 / 10.9 | 55 | 0 | no time-out | no time-out |
+| 34 | 344,553 | 99 | 0 | 1 | 0 | 0 | 2.13 / 0.00 | 10.6 / 11.2 / 12.2 | 29 | 0 | 9.7 [9.7, 9.7] (n 1) | 8.5 / 13.6 |
+| 35 | 350,415 | 98 | 1 | 1 | 0 | 0 | 2.13 / 0.00 | 10.6 / 11.5 / 12.3 | 33 | 0 | 0.6 [0.6, 0.6] (n 1) | 9.3 / 12.9 |
 
 **stopmargin_s2**
 
@@ -246,33 +363,76 @@ The variant B table is in §6 (stopped).
 | 2 | 40,908 | 39 | 3 | 56 | 13 | 0 | 3.22 / 0.00 | 10.5 / 11.5 / 12.2 | 27 | 2 | 4.3 [2.1, 7.0] (n 54) | 8.1 / 10.2 |
 | 3 | 56,795 | 50 | 0 | 49 | 6 | 0 | 4.00 / 0.52 | 10.7 / 11.2 / 11.7 | 15 | 1 | 4.1 [2.2, 6.4] (n 47) | 7.0 / 10.2 |
 | 4 | 70,001 | 65 | 1 | 34 | 6 | 1 | 4.00 / 0.52 | 10.6 / 11.5 / 12.6 | 19 | 0 | 4.3 [2.4, 6.2] (n 33) | 7.5 / 10.4 |
-
-**Reading at 00:21 (not a result).** Rounds so far: baseline r0–r25, A s0 r0–r18, A s1 r0–r6, A s2 r0–r4.
-- **The baseline caught up late.** From r19 its force stops fell to 6–21 % and its success rose to 77–92 % (r22–r25:
-  88 / 92 / 89 / 92 %). It is now about level with A s0, which is at 77–85 % with 1–11 % force stops since r9.
-- **At equal real data, A s0 is not clearly ahead.** At about 190k real steps the baseline (r24) is at 89 % and A s0
-  (r12) at 85 %. A uses real steps faster because few of its episodes end early. The 17-U data-budget selection on the
-  dev suites will decide.
-- **A's lasting effect is the lower force-stop rate on the way there.** A had 0–5 % force stops in almost every round.
-  The baseline had 36–93 % in r1–r13.
-- **The margin matters, and is noisy.**
-  - The margin drops to 0.0–0.35 N whenever the previous round's few stop steps were over-predicted (A s0: r9, r13,
-    r15).
-  - In A s0's r15 (margin 0.35 N) force stops rose to 11 %.
-  - In A s2's r1 the margin was still m_0 = 0.25 N because r0 had no sim stop: force stops 93 %.
-  - Otherwise the margin sits at the 4 N clip.
-- **A's time-outs (s1, s2 logs) look like DIAG_timeouts.** The pin ends on the face outside the mouth: final lateral
-  offset 4.2–5.6 mm median, against a 0.5 mm success tolerance. The policy presses at 7–8 N on average (about 10 N
-  max) over the last 100 steps. The share of time-outs falls with training (88 → 33 % for s1 by r6).
-- **Torque:** the A s2 torque margin went to 0.52 N·m (the clip) after r2. Sim torque stops are 0–2 % in every run.
-
-**17-W actions:**
-- All three seed-0 runs continue to 40 rounds.
-- `stopmargin_s1` (variant A exactly, seed 1, same pool, 40 rounds, 10 workers) started 23:18 Toronto in tmux `qingxin-s17A1`,
-  right after the Section 19 final evaluation freed its threads.
+| 5 | 79,348 | 68 | 18 | 15 | 2 | 0 | 1.25 / 0.52 | 13.0 / 13.7 / 14.2 | 3 | 0 | 5.3 [2.9, 9.0] (n 14) | 9.4 / 12.7 |
+| 6 | 89,765 | 69 | 15 | 17 | 3 | 0 | 1.74 / 0.52 | 12.5 / 13.4 / 13.9 | 5 | 0 | 5.0 [2.8, 8.3] (n 16) | 10.4 / 13.4 |
+| 7 | 100,262 | 62 | 15 | 23 | 5 | 0 | 1.65 / 0.52 | 12.8 / 13.6 / 14.2 | 3 | 0 | 6.3 [2.6, 8.5] (n 22) | 10.2 / 12.7 |
+| 8 | 109,118 | 86 | 5 | 8 | 2 | 0 | 1.74 / 0.52 | 12.3 / 13.1 / 13.8 | 2 | 0 | 4.1 [1.8, 7.0] (n 8) | 9.7 / 12.5 |
+| 9 | 118,684 | 80 | 9 | 10 | 2 | 0 | 1.77 / 0.52 | 12.5 / 13.4 / 13.9 | 3 | 0 | 3.9 [1.3, 7.9] (n 10) | 9.9 / 12.8 |
+| 10 | 128,816 | 78 | 2 | 20 | 8 | 0 | 2.89 / 0.52 | 11.7 / 12.5 / 13.0 | 12 | 0 | 5.0 [1.5, 8.0] (n 19) | 9.1 / 11.7 |
+| 11 | 137,901 | 90 | 0 | 10 | 4 | 0 | 3.08 / 0.52 | 11.7 / 12.6 / 13.2 | 8 | 0 | 5.2 [2.2, 7.5] (n 10) | 8.1 / 11.4 |
+| 12 | 146,933 | 89 | 2 | 9 | 3 | 0 | 3.08 / 0.52 | 11.7 / 12.3 / 12.9 | 5 | 0 | 6.2 [1.0, 8.9] (n 9) | 7.7 / 11.2 |
+| 13 | 154,203 | 93 | 4 | 3 | 0 | 0 | 1.61 / 0.52 | 12.3 / 12.9 / 13.5 | 3 | 0 | 5.4 [2.1, 7.6] (n 3) | 8.6 / 11.2 |
+| 14 | 162,714 | 91 | 0 | 9 | 5 | 0 | 3.88 / 0.52 | 10.7 / 11.2 / 12.1 | 23 | 0 | 6.2 [2.1, 8.0] (n 9) | 8.0 / 10.7 |
+| 15 | 170,772 | 95 | 0 | 5 | 2 | 0 | 3.88 / 0.52 | 10.7 / 11.2 / 11.7 | 24 | 0 | 6.4 [3.2, 8.2] (n 5) | 7.8 / 10.3 |
+| 16 | 178,406 | 98 | 0 | 2 | 3 | 0 | 3.88 / 0.52 | 10.8 / 11.3 / 11.8 | 19 | 0 | 2.8 [2.4, 3.1] (n 2) | 7.9 / 10.5 |
+| 17 | 186,050 | 95 | 1 | 4 | 3 | 0 | 3.88 / 0.52 | 10.5 / 11.2 / 12.1 | 29 | 0 | 8.9 [6.2, 10.4] (n 4) | 7.7 / 9.9 |
+| 18 | 193,631 | 98 | 0 | 2 | 4 | 0 | 4.00 / 0.52 | 10.9 / 11.5 / 11.9 | 14 | 0 | 6.9 [5.3, 8.4] (n 2) | 7.4 / 10.5 |
+| 19 | 201,853 | 95 | 0 | 5 | 1 | 0 | 4.00 / 0.52 | 10.7 / 11.4 / 12.2 | 26 | 0 | 7.1 [1.8, 10.1] (n 5) | 7.6 / 10.7 |
+| 20 | 208,859 | 99 | 0 | 1 | 1 | 0 | 4.00 / 0.52 | 10.3 / 10.8 / 11.2 | 43 | 0 | 3.5 [3.5, 3.5] (n 1) | 6.8 / 9.1 |
+| 21 | 216,175 | 98 | 0 | 2 | 3 | 0 | 4.00 / 0.52 | 10.3 / 11.0 / 11.7 | 38 | 0 | 5.9 [1.8, 10.1] (n 2) | 7.3 / 9.6 |
+| 22 | 223,153 | 99 | 0 | 1 | 2 | 0 | 4.00 / 0.52 | 10.2 / 11.2 / 12.1 | 42 | 0 | 5.3 [5.3, 5.3] (n 1) | 8.0 / 10.1 |
+| 23 | 230,107 | 99 | 0 | 1 | 1 | 0 | 4.00 / 0.52 | 9.9 / 10.9 / 11.3 | 52 | 0 | 9.9 [9.9, 9.9] (n 1) | 7.8 / 10.0 |
+| 24 | 237,114 | 100 | 0 | 0 | 1 | 0 | 4.00 / 0.52 | 10.2 / 10.9 / 11.3 | 42 | 0 | no time-out | no time-out |
+| 25 | 243,663 | 100 | 0 | 0 | 2 | 0 | 4.00 / 0.52 | 9.8 / 10.7 / 11.1 | 61 | 0 | no time-out | no time-out |
+| 26 | 250,697 | 98 | 0 | 2 | 1 | 0 | 4.00 / 0.52 | 10.1 / 10.7 / 11.6 | 47 | 0 | 8.5 [7.9, 9.1] (n 2) | 6.8 / 10.9 |
+| 27 | 257,169 | 100 | 0 | 0 | 2 | 0 | 4.00 / 0.52 | 9.8 / 10.6 / 11.4 | 56 | 0 | no time-out | no time-out |
+| 28 | 264,168 | 97 | 1 | 2 | 1 | 0 | 4.00 / 0.52 | 9.7 / 10.5 / 11.2 | 66 | 0 | 8.0 [7.0, 8.9] (n 2) | 6.8 / 10.5 |
+| 29 | 270,903 | 99 | 0 | 1 | 1 | 0 | 4.00 / 0.52 | 10.2 / 10.9 / 11.2 | 42 | 0 | 3.7 [3.7, 3.7] (n 1) | 7.5 / 10.3 |
+| 30 | 277,647 | 98 | 0 | 2 | 2 | 0 | 4.00 / 0.52 | 10.0 / 10.8 / 11.2 | 49 | 0 | 9.7 [8.0, 11.3] (n 2) | 7.2 / 9.8 |
+| 31 | 285,239 | 95 | 0 | 5 | 1 | 0 | 4.00 / 0.52 | 10.0 / 10.5 / 11.1 | 52 | 0 | 4.6 [1.8, 8.7] (n 5) | 6.9 / 10.1 |
+| 32 | 292,074 | 99 | 0 | 1 | 1 | 0 | 4.00 / 0.52 | 10.1 / 10.7 / 11.4 | 47 | 0 | 6.4 [6.4, 6.4] (n 1) | 7.2 / 10.1 |
 
 ## 5. Dev selection at three budgets and final evaluation in the measured-parameter sim
 (pending)
+
+
+### 5.1 Baseline `cont_mse_s0` (finished 02:44 Toronto, 2026-12-16)
+- 40 rounds = 279,305 real online steps (< 414,720, so the headline budget = all 40 rounds); selected r24 = 190,167.
+- Dev selection: 18 rounds -> r17 (dev pooled macro 0.598); headline and 40 rounds -> r24 (0.840).
+- Final evaluation r24: test 89.4 %, test_inj 76.1 %, unseen_f 86.1 %, unseen_g 88.8 %; force stops 8.9 / 12.5 /
+  7.6 % (test / unseen_f / unseen_g); time-outs 1.7 / 1.4 / 3.6 %. **Bar 1 fails, bar 2 passes.**
+- Failure = force stops, at step ~30-50, 15-20 mm before full depth, 2-7 mm off the hole (pressing on the board face
+  next to the hole): `results_piper_s17/baseline/breakdown_r24.md`.
+- Secondary line (calibration-chain error only, lower bound, not a pose-estimate accuracy): test 95.0 %, force
+  stops 4.4 %.
+
+
+### 5.2 Variant A `stopmargin_s0` (finished 04:44 Toronto)
+- 40 rounds = 411,676 real online steps (all inside 414,720).
+- Dev selection: 18 rounds -> r13 (0.727); headline and 40 rounds -> r34 (0.906, 378,018 steps).
+- Final r34: test 100.0 %, test_inj 83.9 %, unseen_f 93.1 %, unseen_g 97.5 %; force stops 0.0 / 1.4 / 0.4 %;
+  time-outs 0.0 / 5.6 / 2.2 %. **Bars 1 and 2 pass.** 18-round line r13: 81.7 / 61.1 / 73.2 %, fails both.
+- Calibration-chain line (lower bound): test 99.4 %, force stops 0 %.
+- Breakdown: `results_piper_s17/stopmargin_s0/breakdown_data.md`.
+
+### 5.3 Variant A `stopmargin_s1` (finished 04:39 Toronto)
+- 40 rounds = 376,958 real online steps.
+- Dev selection: 18 rounds -> r17 (0.863); headline and 40 rounds -> r31 (0.881, 325,557 steps).
+- Final r31: test 99.4 %, test_inj 78.3 %, unseen_f 93.1 %, unseen_g 96.4 %; force stops 0.0 / 0.0 / 0.7 %;
+  time-outs 0.6 / 6.9 / 2.9 %. **Bars 1 and 2 pass**, also at 18 rounds (r17: 93.9 / 87.5 / 89.9 %, force stops
+  <= 0.6 %).
+- Calibration-chain line (lower bound): test 99.4 %, force stops 0 %.
+- Breakdown: `results_piper_s17/stopmargin_s1/breakdown_data.md`.
+
+
+### 5.4 Variant A `stopmargin_s2` (finished 05:21 Toronto)
+- 40 rounds = 341,470 real online steps.
+- Dev selection: 18 rounds -> r17 (0.885); headline and 40 rounds -> r23 (0.919, 230,107 steps).
+- Final r23: test 99.4 %, test_inj 83.3 %, unseen_f 90.3 %, unseen_g 90.6 %; force stops 0.0 / 0.0 / 0.4 %;
+  time-outs 0.6 / 9.7 / 9.1 %. **Bars 1 and 2 pass**, also at 18 rounds (r17: 97.2 / 91.7 / 89.5 %, force stops
+  <= 1.5 %).
+- Calibration-chain line (lower bound): test 100 %, force stops 0 %.
+- Breakdown: `results_piper_s17/stopmargin_s2/breakdown_data.md`.
 
 ## 6. Variant B (forcepen_s0): negative result, stopped 23:29 Toronto (HANDOFF 17-X)
 - **Run.** `runs_piper_s17/forcepen_s0`: reward ramp −max(0, |F̂| − 10 N) / 4.7 N per step, seed 0. Stopped after
