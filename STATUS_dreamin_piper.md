@@ -246,5 +246,5 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   - Baseline training done 02:01 (40 rounds, r39: 85 % success, 14 % force stops online). The old launcher stopped at
     its dev_select as intended (empty marker file); the baseline eval chain (tmux qingxin-s17base, 10 workers)
     started the dev sweep over 40 rounds at 02:02, then 3-budget selection, final eval, calibchain line.
-  - A s0 r34 (99 %, 1 % force stops; margin back up); A s1 r22 (97 %, 0 %); A s2 r20 (99 %, 0 %).
+  - A s0 r34 (99 %, 1 % force stops; margin 0.06-1.3 N at r30-r34, next 2.7 N; force stops 10 % -> 1 %); A s1 r22 (97 %, 0 %); A s2 r20 (99 %, 0 %).
   - ppo_warm_s0 starts when the baseline chain writes "done" (~03:00).
