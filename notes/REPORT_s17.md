@@ -8,14 +8,37 @@
 | baseline (N_r <= 414,720 (headline); r24) | 190,167 | 89.4 | 86.1 | 88.8 | 76.1 | 8.9 / 12.5 / 7.6 | 1.7 / 1.4 / 3.6 | FAIL | PASS |
 | baseline (18 rounds; r17) | 142,185 | 66.7 | 62.5 | 69.9 | 53.3 | 32.8 / 36.1 / 25.7 | 0.6 / 1.4 / 4.3 | FAIL | FAIL |
 | baseline (40 rounds; r24) | 190,167 | 89.4 | 86.1 | 88.8 | 76.1 | 8.9 / 12.5 / 7.6 | 1.7 / 1.4 / 3.6 | FAIL | PASS |
-| stopmargin_s0 | training done, dev selection / final evaluation running, at round 39 (411,676 real steps) | | | | | | | | |
-| stopmargin_s1 | training done, dev selection / final evaluation running, at round 39 (376,958 real steps) | | | | | | | | |
+| stopmargin_s0 (N_r <= 414,720 (headline); r34) | 378,018 | 100.0 | 93.1 | 97.5 | 83.9 | 0.0 / 1.4 / 0.4 | 0.0 / 5.6 / 2.2 | PASS | PASS |
+| stopmargin_s0 (18 rounds; r13) | 200,484 | 81.7 | 61.1 | 73.2 | 65.0 | 1.7 / 30.6 / 5.1 | 16.7 / 8.3 / 21.7 | FAIL | FAIL |
+| stopmargin_s0 (40 rounds; r34) | 378,018 | 100.0 | 93.1 | 97.5 | 83.9 | 0.0 / 1.4 / 0.4 | 0.0 / 5.6 / 2.2 | PASS | PASS |
+| stopmargin_s1 (N_r <= 414,720 (headline); r31) | 325,557 | 99.4 | 93.1 | 96.4 | 78.3 | 0.0 / 0.0 / 0.7 | 0.6 / 6.9 / 2.9 | PASS | PASS |
+| stopmargin_s1 (18 rounds; r17) | 230,646 | 93.9 | 87.5 | 89.9 | 75.6 | 0.6 / 0.0 / 0.4 | 5.6 / 12.5 / 9.8 | PASS | PASS |
+| stopmargin_s1 (40 rounds; r31) | 325,557 | 99.4 | 93.1 | 96.4 | 78.3 | 0.0 / 0.0 / 0.7 | 0.6 / 6.9 / 2.9 | PASS | PASS |
 | stopmargin_s2 | training done, dev selection / final evaluation running, at round 39 (341,470 real steps) | | | | | | | | |
 | ppo_warm_s0 (b414720; r0019) | 406651 | 13.3 | 15.3 | 9.8 | 11.7 | 0.0 / 0.0 / 0.7 | 86.7 / 84.7 / 89.5 | PASS | FAIL |
-| ppo_warm_s0 | running, at step 836,906 | | | | | | | | |
-| ppo_warm_s1 | not started | | | | | | | | |
-| ppo_warm_s2 | not started | | | | | | | | |
+| ppo_warm_s0 | running, at step 1,194,478 | | | | | | | | |
+| ppo_warm_s1 | running, at step 38,971 | | | | | | | | |
+| ppo_warm_s2 | running, at step 0 | | | | | | | | |
 
+**Which bars pass (measured-parameter sim, locked suites, headline budget N_r <= 414,720):**
+- Variant A (stop margin), seeds 0 and 1: **bar 1 PASS, bar 2 PASS** (force stops <= 1.4 % on test / unseen_f /
+  unseen_g; success 93-100 %). Seed 2: evaluation running.
+- Baseline (no stop margin): bar 1 FAIL (force stops 7.6-12.5 %), bar 2 PASS.
+- Bar 3 (sample efficiency vs warm-started online PPO, same inputs / outputs / network / reward): see below; the
+  ratio is printed, pass/fail is the user's call.
+
+**Bar 3, PPO comparison (filled as the PPO runs progress):**
+- At <= 414,720 real online steps: PPO seed 0 (dev-selected at 406,651 steps) test 13.3 %, unseen_f 15.3 %,
+  unseen_g 9.8 %, almost all time-outs. Ours at <= 414,720: A s0 100 % test (378,018 steps), A s1 99.4 % (325,557),
+  baseline 89.4 % (190,167).
+- Steps PPO needs to reach our dev success: PPO runs to 2,073,600 real steps or until its dev pooled macro >= ours
+  (best headline: A s0, 0.906). Pending.
+
+## Changes made overnight (HANDOFF 17-AB)
+None. Under 17-AB the reward, the model's inputs / outputs and the agent's rules could be changed to reach the 17-Z
+bars, but the existing variant A (stop margin, approved in 17-T) already passes bars 1 and 2 on seeds 0 and 1, so no
+change was made and nothing was tried and switched off. Operational fixes (no effect on the method) are in
+`notes/DECISIONS_auto.md` rows 62-66.
 
 <!-- MORNING-TABLE-END -->
 
@@ -355,6 +378,24 @@ The variant B table is in §6 (stopped).
   next to the hole): `results_piper_s17/baseline/breakdown_r24.md`.
 - Secondary line (calibration-chain error only, lower bound, not a pose-estimate accuracy): test 95.0 %, force
   stops 4.4 %.
+
+
+### 5.2 Variant A `stopmargin_s0` (finished 04:44 Toronto)
+- 40 rounds = 411,676 real online steps (all inside 414,720).
+- Dev selection: 18 rounds -> r13 (0.727); headline and 40 rounds -> r34 (0.906, 378,018 steps).
+- Final r34: test 100.0 %, test_inj 83.9 %, unseen_f 93.1 %, unseen_g 97.5 %; force stops 0.0 / 1.4 / 0.4 %;
+  time-outs 0.0 / 5.6 / 2.2 %. **Bars 1 and 2 pass.** 18-round line r13: 81.7 / 61.1 / 73.2 %, fails both.
+- Calibration-chain line (lower bound): test 99.4 %, force stops 0 %.
+- Breakdown: `results_piper_s17/stopmargin_s0/breakdown_data.md`.
+
+### 5.3 Variant A `stopmargin_s1` (finished 04:39 Toronto)
+- 40 rounds = 376,958 real online steps.
+- Dev selection: 18 rounds -> r17 (0.863); headline and 40 rounds -> r31 (0.881, 325,557 steps).
+- Final r31: test 99.4 %, test_inj 78.3 %, unseen_f 93.1 %, unseen_g 96.4 %; force stops 0.0 / 0.0 / 0.7 %;
+  time-outs 0.6 / 6.9 / 2.9 %. **Bars 1 and 2 pass**, also at 18 rounds (r17: 93.9 / 87.5 / 89.9 %, force stops
+  <= 0.6 %).
+- Calibration-chain line (lower bound): test 99.4 %, force stops 0 %.
+- Breakdown: `results_piper_s17/stopmargin_s1/breakdown_data.md`.
 
 ## 6. Variant B (forcepen_s0): negative result, stopped 23:29 Toronto (HANDOFF 17-X)
 - **Run.** `runs_piper_s17/forcepen_s0`: reward ramp −max(0, |F̂| − 10 N) / 4.7 N per step, seed 0. Stopped after

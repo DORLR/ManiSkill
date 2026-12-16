@@ -268,3 +268,9 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
     A s0 is slowest (5 workers, dev suite took 38 min).
   - ppo_warm_s0 chunk 2 done 04:09 (836,906 real steps; online success 29 %); dev sweep of chunk 2 running.
   - Orphan-looking multiprocessing processes on the host belong to Ramy (openpi, VLLM); not ours, untouched.
+- 2026-12-16 04:55 Toronto check.
+  - A s0 final (r34, 378,018 steps): test 100 %, unseen_f 93.1 %, unseen_g 97.5 %; force stops 0 / 1.4 / 0.4 % ->
+    bars 1 and 2 PASS. A s1 final (r31, 325,557 steps): 99.4 / 93.1 / 96.4 %; force stops 0 / 0 / 0.7 % -> PASS.
+  - A s2 dev sweep running. ppo_warm_s0 chunk 3 (1.19M steps); ppo_warm_s1 started 04:45 (5 workers, A s0's slot);
+    ppo_warm_s2 started 04:52 (10 workers, A s1's freed slot; DECISIONS 66).
+  - No overnight change (17-AB) needed: "Changes made overnight: none" written under the morning table.
