@@ -5,10 +5,10 @@
 
 | run (budget, ckpt) | real online steps | test % | unseen_f % | unseen_g % | test_inj % | force stop % (test / unseen_f / unseen_g) | time-out % (test / unseen_f / unseen_g) | bar 1 (<3 %) | bar 2 (>70 % both unseen) |
 |---|---|---|---|---|---|---|---|---|---|
-| baseline | running, at round 30 (226,549 real steps) | | | | | | | | |
-| stopmargin_s0 | running, at round 22 (291,513 real steps) | | | | | | | | |
-| stopmargin_s1 | running, at round 10 (172,709 real steps) | | | | | | | | |
-| stopmargin_s2 | running, at round 8 (109,118 real steps) | | | | | | | | |
+| baseline | running, at round 33 (244,500 real steps) | | | | | | | | |
+| stopmargin_s0 | running, at round 25 (316,305 real steps) | | | | | | | | |
+| stopmargin_s1 | running, at round 13 (198,822 real steps) | | | | | | | | |
+| stopmargin_s2 | running, at round 11 (137,901 real steps) | | | | | | | | |
 | ppo_warm_s0 | not started | | | | | | | | |
 | ppo_warm_s1 | not started | | | | | | | | |
 | ppo_warm_s2 | not started | | | | | | | | |
@@ -151,7 +151,7 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
   runs.
 - **Results:** `results_piper_s17/{baseline,stopmargin_s0,forcepen_s0}/`.
 
-## 4. Online rounds (updated 00:21 Toronto, 2026-12-16)
+## 4. Online rounds (updated 01:22 Toronto, 2026-12-16)
 **Columns:**
 - N_r = cumulative real online steps (17-U).
 - margin F / M = m_r and mt_r used in that round's imagination (A only).
@@ -200,6 +200,14 @@ The variant B table is in §6 (stopped).
 | 23 | 184,052 | 92 | 6 | 2 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 | 24 | 190,167 | 89 | 11 | 0 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 | 25 | 196,672 | 92 | 7 | 1 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 26 | 202,581 | 85 | 14 | 1 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 27 | 208,697 | 91 | 8 | 1 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 28 | 215,174 | 89 | 9 | 2 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 29 | 220,842 | 84 | 15 | 1 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 30 | 226,549 | 85 | 15 | 0 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 31 | 232,263 | 90 | 10 | 0 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 32 | 238,669 | 94 | 4 | 2 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 33 | 244,500 | 86 | 14 | 0 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 
 **stopmargin_s0**
 
@@ -224,6 +232,13 @@ The variant B table is in §6 (stopped).
 | 16 | 231,154 | 77 | 3 | 20 | 11 | 0 | 4.00 / 0.00 | 10.7 / 11.4 / 11.8 | 31 | 0 | (not logged) | (not logged) |
 | 17 | 241,930 | 82 | 4 | 14 | 9 | 0 | 4.00 / 0.00 | 10.9 / 11.7 / 12.4 | 14 | 0 | (not logged) | (not logged) |
 | 18 | 252,108 | 83 | 1 | 16 | 10 | 0 | 4.00 / 0.00 | 10.8 / 11.4 / 12.2 | 22 | 0 | (not logged) | (not logged) |
+| 19 | 261,747 | 88 | 1 | 11 | 5 | 0 | 4.00 / 0.00 | 10.8 / 11.7 / 12.1 | 25 | 0 | (not logged) | (not logged) |
+| 20 | 271,919 | 85 | 0 | 15 | 1 | 0 | 3.20 / 0.00 | 11.2 / 11.9 / 12.8 | 22 | 0 | (not logged) | (not logged) |
+| 21 | 282,116 | 85 | 1 | 14 | 3 | 0 | 3.20 / 0.00 | 11.4 / 12.0 / 12.6 | 12 | 0 | (not logged) | (not logged) |
+| 22 | 291,513 | 90 | 1 | 9 | 7 | 0 | 4.00 / 0.00 | 11.1 / 11.8 / 12.2 | 22 | 0 | (not logged) | (not logged) |
+| 23 | 299,920 | 96 | 1 | 3 | 0 | 0 | 0.85 / 0.00 | 10.8 / 11.5 / 12.2 | 21 | 0 | (not logged) | (not logged) |
+| 24 | 308,440 | 95 | 1 | 4 | 6 | 0 | 4.00 / 0.00 | 11.1 / 12.0 / 12.9 | 18 | 0 | (not logged) | (not logged) |
+| 25 | 316,305 | 97 | 0 | 3 | 0 | 0 | 1.29 / 0.00 | 10.8 / 11.4 / 12.3 | 14 | 0 | (not logged) | (not logged) |
 
 **stopmargin_s1**
 
@@ -236,6 +251,13 @@ The variant B table is in §6 (stopped).
 | 4 | 96,653 | 56 | 0 | 44 | 13 | 0 | 4.00 / 0.00 | 11.7 / 12.3 / 12.8 | 0 | 0 | 4.5 [2.0, 6.8] (n 42) | 7.8 / 10.4 |
 | 5 | 112,468 | 59 | 0 | 41 | 8 | 0 | 4.00 / 0.00 | 11.3 / 11.7 / 12.5 | 11 | 0 | 4.3 [2.6, 6.0] (n 39) | 7.7 / 10.0 |
 | 6 | 125,918 | 67 | 0 | 33 | 11 | 0 | 4.00 / 0.00 | 10.6 / 11.4 / 11.9 | 19 | 0 | 4.2 [2.2, 6.9] (n 32) | 8.1 / 10.4 |
+| 7 | 139,309 | 66 | 0 | 34 | 3 | 0 | 4.00 / 0.00 | 10.7 / 11.2 / 11.9 | 25 | 0 | 4.3 [2.5, 7.7] (n 33) | 7.9 / 10.3 |
+| 8 | 151,878 | 77 | 0 | 23 | 2 | 0 | 4.00 / 0.00 | 11.1 / 11.7 / 12.1 | 11 | 0 | 4.7 [2.2, 8.2] (n 22) | 7.9 / 11.0 |
+| 9 | 163,375 | 81 | 1 | 18 | 10 | 0 | 4.00 / 0.00 | 11.3 / 11.9 / 12.3 | 10 | 0 | 6.5 [2.8, 8.5] (n 17) | 8.0 / 10.7 |
+| 10 | 172,709 | 91 | 0 | 9 | 5 | 0 | 4.00 / 0.00 | 10.4 / 11.2 / 12.1 | 34 | 0 | 5.2 [4.3, 9.1] (n 9) | 8.0 / 11.4 |
+| 11 | 181,306 | 94 | 1 | 5 | 1 | 0 | 4.00 / 0.00 | 10.3 / 11.1 / 12.0 | 40 | 0 | 7.2 [4.9, 9.7] (n 5) | 8.3 / 10.7 |
+| 12 | 190,128 | 92 | 0 | 8 | 5 | 0 | 4.00 / 0.00 | 10.3 / 11.0 / 11.7 | 31 | 0 | 8.1 [4.2, 10.2] (n 8) | 7.9 / 10.6 |
+| 13 | 198,822 | 94 | 2 | 4 | 2 | 0 | 4.00 / 0.00 | 10.4 / 11.2 / 12.0 | 34 | 0 | 6.7 [3.0, 9.6] (n 4) | 7.8 / 10.6 |
 
 **stopmargin_s2**
 
@@ -246,30 +268,13 @@ The variant B table is in §6 (stopped).
 | 2 | 40,908 | 39 | 3 | 56 | 13 | 0 | 3.22 / 0.00 | 10.5 / 11.5 / 12.2 | 27 | 2 | 4.3 [2.1, 7.0] (n 54) | 8.1 / 10.2 |
 | 3 | 56,795 | 50 | 0 | 49 | 6 | 0 | 4.00 / 0.52 | 10.7 / 11.2 / 11.7 | 15 | 1 | 4.1 [2.2, 6.4] (n 47) | 7.0 / 10.2 |
 | 4 | 70,001 | 65 | 1 | 34 | 6 | 1 | 4.00 / 0.52 | 10.6 / 11.5 / 12.6 | 19 | 0 | 4.3 [2.4, 6.2] (n 33) | 7.5 / 10.4 |
-
-**Reading at 00:21 (not a result).** Rounds so far: baseline r0–r25, A s0 r0–r18, A s1 r0–r6, A s2 r0–r4.
-- **The baseline caught up late.** From r19 its force stops fell to 6–21 % and its success rose to 77–92 % (r22–r25:
-  88 / 92 / 89 / 92 %). It is now about level with A s0, which is at 77–85 % with 1–11 % force stops since r9.
-- **At equal real data, A s0 is not clearly ahead.** At about 190k real steps the baseline (r24) is at 89 % and A s0
-  (r12) at 85 %. A uses real steps faster because few of its episodes end early. The 17-U data-budget selection on the
-  dev suites will decide.
-- **A's lasting effect is the lower force-stop rate on the way there.** A had 0–5 % force stops in almost every round.
-  The baseline had 36–93 % in r1–r13.
-- **The margin matters, and is noisy.**
-  - The margin drops to 0.0–0.35 N whenever the previous round's few stop steps were over-predicted (A s0: r9, r13,
-    r15).
-  - In A s0's r15 (margin 0.35 N) force stops rose to 11 %.
-  - In A s2's r1 the margin was still m_0 = 0.25 N because r0 had no sim stop: force stops 93 %.
-  - Otherwise the margin sits at the 4 N clip.
-- **A's time-outs (s1, s2 logs) look like DIAG_timeouts.** The pin ends on the face outside the mouth: final lateral
-  offset 4.2–5.6 mm median, against a 0.5 mm success tolerance. The policy presses at 7–8 N on average (about 10 N
-  max) over the last 100 steps. The share of time-outs falls with training (88 → 33 % for s1 by r6).
-- **Torque:** the A s2 torque margin went to 0.52 N·m (the clip) after r2. Sim torque stops are 0–2 % in every run.
-
-**17-W actions:**
-- All three seed-0 runs continue to 40 rounds.
-- `stopmargin_s1` (variant A exactly, seed 1, same pool, 40 rounds, 10 workers) started 23:18 Toronto in tmux `qingxin-s17A1`,
-  right after the Section 19 final evaluation freed its threads.
+| 5 | 79,348 | 68 | 18 | 15 | 2 | 0 | 1.25 / 0.52 | 13.0 / 13.7 / 14.2 | 3 | 0 | 5.3 [2.9, 9.0] (n 14) | 9.4 / 12.7 |
+| 6 | 89,765 | 69 | 15 | 17 | 3 | 0 | 1.74 / 0.52 | 12.5 / 13.4 / 13.9 | 5 | 0 | 5.0 [2.8, 8.3] (n 16) | 10.4 / 13.4 |
+| 7 | 100,262 | 62 | 15 | 23 | 5 | 0 | 1.65 / 0.52 | 12.8 / 13.6 / 14.2 | 3 | 0 | 6.3 [2.6, 8.5] (n 22) | 10.2 / 12.7 |
+| 8 | 109,118 | 86 | 5 | 8 | 2 | 0 | 1.74 / 0.52 | 12.3 / 13.1 / 13.8 | 2 | 0 | 4.1 [1.8, 7.0] (n 8) | 9.7 / 12.5 |
+| 9 | 118,684 | 80 | 9 | 10 | 2 | 0 | 1.77 / 0.52 | 12.5 / 13.4 / 13.9 | 3 | 0 | 3.9 [1.3, 7.9] (n 10) | 9.9 / 12.8 |
+| 10 | 128,816 | 78 | 2 | 20 | 8 | 0 | 2.89 / 0.52 | 11.7 / 12.5 / 13.0 | 12 | 0 | 5.0 [1.5, 8.0] (n 19) | 9.1 / 11.7 |
+| 11 | 137,901 | 90 | 0 | 10 | 4 | 0 | 3.08 / 0.52 | 11.7 / 12.6 / 13.2 | 8 | 0 | 5.2 [2.2, 7.5] (n 10) | 8.1 / 11.4 |
 
 ## 5. Dev selection at three budgets and final evaluation in the measured-parameter sim
 (pending)
