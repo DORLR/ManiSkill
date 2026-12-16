@@ -20,5 +20,35 @@ evaluation (`dreamin/scripts/s19_train_eval.sh`).
 ## 1. Rounds vs Section 15 Cont s0
 (filled in as rounds finish: success / force stop / time-out, imagined vs sim stops, p̂ error at stop steps)
 
+### Rounds 0–18 at 22:21 Toronto (old sim; training continues to r23)
+| round | S15 s0 success / force stop / time-out | S19 s0 success / force stop / time-out | S19 img force stop | p resid at stop (N) |
+|---|---|---|---|---|
+| 0 | 0.06 / 0.07 / 0.86 | 0.11 / 0.01 / 0.88 | 0.00 | 0.25 |
+| 1 | 0.17 / 0.12 / 0.71 | 0.16 / 0.08 / 0.76 | 0.01 | 3.05 |
+| 2 | 0.19 / 0.34 / 0.47 | 0.15 / 0.31 / 0.54 | 0.05 | 2.59 |
+| 3 | 0.08 / 0.67 / 0.25 | 0.26 / 0.05 / 0.69 | 0.01 | 1.64 |
+| 4 | 0.27 / 0.31 / 0.42 | 0.24 / 0.23 / 0.53 | 0.03 | 2.13 |
+| 5 | 0.45 / 0.16 / 0.40 | 0.21 / 0.16 / 0.64 | 0.05 | 2.47 |
+| 6 | 0.45 / 0.17 / 0.39 | 0.31 / 0.09 / 0.59 | 0.07 | 2.50 |
+| 7 | 0.47 / 0.26 / 0.27 | 0.25 / 0.17 / 0.58 | 0.12 | 1.91 |
+| 8 | 0.50 / 0.25 / 0.25 | 0.34 / 0.20 / 0.46 | 0.08 | 2.38 |
+| 9 | 0.47 / 0.33 / 0.20 | 0.41 / 0.25 / 0.34 | 0.03 | 2.34 |
+| 10 | 0.52 / 0.42 / 0.06 | 0.46 / 0.27 / 0.27 | 0.06 | 1.92 |
+| 11 | 0.54 / 0.27 / 0.19 | 0.43 / 0.27 / 0.30 | 0.07 | 2.24 |
+| 12 | 0.57 / 0.30 / 0.12 | 0.45 / 0.29 / 0.26 | 0.07 | 1.90 |
+| 13 | 0.52 / 0.35 / 0.12 | 0.51 / 0.22 / 0.27 | 0.03 | 1.62 |
+| 14 | 0.67 / 0.17 / 0.17 | 0.49 / 0.27 / 0.24 | 0.07 | 2.13 |
+| 15 | 0.71 / 0.22 / 0.07 | 0.65 / 0.09 / 0.26 | 0.02 | 2.35 |
+| 16 | 0.62 / 0.26 / 0.11 | 0.58 / 0.17 / 0.25 | 0.04 | 1.93 |
+| 17 | 0.66 / 0.26 / 0.08 | 0.55 / 0.24 / 0.21 | 0.07 | 1.96 |
+| 18 | – / – / – | 0.62 / 0.26 / 0.11 | 0.04 | 1.97 |
+
+- **Success follows Section 15 a little lower.** r15–r18 are at 0.55–0.65; Section 15 was at 0.62–0.71 at r14–r17.
+- **Force stops are lower** (0.09–0.27 against 0.17–0.42). **Time-outs are higher** (0.11–0.30).
+- **The peak output does not close the imagined-stop gap.** Imagined force stops stay at 2–12 %. The predicted peak
+  at sim stop steps is still too low by about 2 N (p_true − p̂, mean 1.6–3.0 N), so the policy rarely meets the stop
+  in imagination.
+- Old sim: reference line only (HANDOFF 17-V).
+
 ## 2. Final evaluation
 (pending; reference Section 15 Cont s0 r17: test 72.8 %, test_inj 50.6 %, unseen_f 54.2 %, unseen_g 67.4 %)

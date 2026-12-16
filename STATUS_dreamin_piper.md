@@ -181,3 +181,10 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   - Seed 1 postponed.
   - Reporting at three budgets (17-U); measured-parameter sim only from now on (17-V).
   - Section 19 is still training on the old sim.
+- 2026-12-15 22:21 Toronto check.
+  - S17 baseline at r7: 55 % success, 39 % force stops.
+  - A stopmargin at r2: 42 % success, 0 % force stops, 58 % time-outs.
+  - B forcepen at r3: 45 % success, 33 % force stops.
+  - S19 at r18: 62 % success (old sim).
+  - S16 s0 complete.
+  - Round tables in REPORT_s16/s17/s19.
