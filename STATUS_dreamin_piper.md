@@ -302,3 +302,8 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   - ppo_warm_s0 done 07:00: end (r0106, 2,030,390 steps) test 60.0 %, unseen_f 59.7 %, unseen_g 64.9 %.
   - ppo_warm_s1 849k steps (dev chunk 2), s2 1.26M (dev chunk 3).
   - Frozen-WM P1 round 15 of 40 (~7.5 min per round now) -> ~10:30-11:00. P2 / P3 not started (DECISIONS 68).
+- 2026-12-16 07:53 Toronto: morning table final for the 08:00 deadline (top of notes/REPORT_s17.md).
+  - Bars 1 and 2 PASS for all three variant-A seeds; baseline passes bar 2 only.
+  - Bar 3: PPO seed 0 (full 2,073,600 steps) best dev 0.521 vs ours 0.84-0.92 at 190-378k steps -> ratio > 5.5-10.8x;
+    PPO s1 (850k) and s2 (1.66M) still running, rows marked running.
+  - No overnight change (17-AB) made. Frozen-WM P1 at round 20 of 40.

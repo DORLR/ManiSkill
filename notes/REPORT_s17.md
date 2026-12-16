@@ -1,4 +1,4 @@
-# REPORT Section 17 — training in the dead-zone sim (Section 15 Cont, seed 0) — RUNNING
+# REPORT Section 17 — training in the dead-zone sim (Section 15 Cont, seed 0) — 40-round runs FINISHED (PPO baseline seeds 1-2 and frozen-WM test still running)
 
 <!-- MORNING-TABLE-START -->
 ## Morning table (HANDOFF 17-Z): acceptance bars, measured-parameter sim, locked suites
@@ -22,7 +22,7 @@
 | ppo_warm_s1 (b414720; r0017) | 357095 | 16.7 | 19.4 | 10.1 | 11.7 | 1.7 / 2.8 / 3.3 | 81.7 / 77.8 / 86.6 | FAIL | FAIL |
 | ppo_warm_s1 | running, at step 849,718 | | | | | | | | |
 | ppo_warm_s2 (b414720; r0015) | 316114 | 6.7 | 5.6 | 11.2 | 11.1 | 1.1 / 1.4 / 0.0 | 92.2 / 93.1 / 88.8 | PASS | FAIL |
-| ppo_warm_s2 | running, at step 1,259,870 | | | | | | | | |
+| ppo_warm_s2 | running, at step 1,664,686 | | | | | | | | |
 
 **Which bars pass (measured-parameter sim, locked suites, headline budget N_r <= 414,720):**
 - Variant A (stop margin), seeds 0, 1 and 2: **bar 1 PASS, bar 2 PASS** on every seed (force stops <= 1.4 % on
@@ -37,7 +37,7 @@
   baseline 89.4 % (190,167).
 - Sample efficiency on the dev-selection metric (dev + dev_inj pooled 4-port macro success, same episodes for
   both): best value among checkpoints within each budget of real online steps (`results_piper_s17/bar3.md`, curve
-  points there; updated 07:23 Toronto, PPO s1 / s2 still running):
+  points there; updated 07:53 Toronto, PPO s1 at 850k and s2 at 1.66M steps still running):
 
 | run | best dev macro, <= 100,000 steps | best dev macro, <= 200,000 steps | best dev macro, <= 414,720 steps | max steps | best overall |
 |---|---|---|---|---|---|
@@ -47,13 +47,17 @@
 | stopmargin_s2 | 0.617 | 0.900 | 0.919 | 341,470 | 0.919 |
 | ppo_warm_s0 | 0.048 | 0.067 | 0.108 | 2,061,381 | 0.521 |
 | ppo_warm_s1 | 0.067 | 0.085 | 0.102 | 397,901 | 0.102 |
-| ppo_warm_s2 | 0.033 | 0.090 | 0.100 | 817,750 | 0.192 |
+| ppo_warm_s2 | 0.033 | 0.090 | 0.100 | 1,241,259 | 0.229 |
 
 - PPO seed 0 at the end of its budget (dev-selected r0106, 2,030,390 steps): test 60.0 %, unseen_f 59.7 %, unseen_g
   64.9 %, test_inj 44.4 %; force stops 0.0 / 1.4 / 2.2 %, time-outs 40 / 39 / 33 %.
 - Ratio (PPO steps to reach our dev level / our steps), printed, no pass/fail: PPO seed 0 ran the full 2,073,600
   steps and did not reach any of our four runs' levels (its best 0.521, still rising): ratio > 5.5x (A s0) to
   > 10.8x (baseline); > 9.0x for the best run A s2 (0.919 at 230,107 steps).
+
+**Frozen-WM test (17-Y b, priority iv):** P1 (our PPO + GRU trained only inside the frozen final WM of A s0 and of
+the baseline, seeds 1 and 2) running, round 20 of 40 at 07:53, done ~10:30-11:00; P2 / P3 not run (RecurrentPPO
+would need 75-100 h for the equal budget, DECISIONS 65). `notes/REPORT_s17_frozenwm.md`.
 
 ## Changes made overnight (HANDOFF 17-AB)
 None. Under 17-AB the reward, the model's inputs / outputs and the agent's rules could be changed to reach the 17-Z
