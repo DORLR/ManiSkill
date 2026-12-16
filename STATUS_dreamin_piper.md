@@ -236,3 +236,9 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   (test not evaluated). Remaining failure = time-outs (never entered), mostly at 3-5 mm goal error, ending 6-7 mm off
   the hole after 100-170 mm of sliding. Breakdown: results_piper_s17/diag/A_s0_r22_breakdown.md. No overnight
   change (17-AB) is started while the selected checkpoints may already pass; decided after the finals.
+- 2026-12-16 01:53 Toronto check.
+  - Baseline r37 (88 % success, 11 % force stops); A s0 r29 (85 %, 10 %); A s1 r17 (92 %, 3 %); A s2 r15 (95 %, 0 %).
+  - A s0: the stop margin fell to 0-0.8 N from r26 on (the WM's force error at the few sim stop steps came out
+    <= 0, clipped to 0), and force stops came back (12.5 %, 10.4 % at r28-r29). Mechanism property, not a bug;
+    the run is a reference and is not touched. Dev selection over all rounds decides.
+  - RecurrentPPO measured: ~213 s per 131k-step update; the equal frozen-WM budget is not reachable (DECISIONS 65).
