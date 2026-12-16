@@ -263,3 +263,8 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   - ppo_warm_s0 at <= 414,720 real steps (dev-selected r0019, 406,651 steps): test 13.3 %, unseen_f 15.3 %, unseen_g
     9.8 %, test_inj 11.7 %; force stops 0-0.7 %, time-outs 85-90 %. Ours (baseline) at 190,167 steps: 89.4 % test.
     Chunk 2 training (to 829,440) running.
+- 2026-12-16 04:23 Toronto check.
+  - A s0 / s1 / s2 dev sweeps in their second suite (dev_inj); all eval processes busy (CPU matches workers).
+    A s0 is slowest (5 workers, dev suite took 38 min).
+  - ppo_warm_s0 chunk 2 done 04:09 (836,906 real steps; online success 29 %); dev sweep of chunk 2 running.
+  - Orphan-looking multiprocessing processes on the host belong to Ramy (openpi, VLLM); not ours, untouched.

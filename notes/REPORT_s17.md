@@ -12,7 +12,7 @@
 | stopmargin_s1 | training done, dev selection / final evaluation running, at round 39 (376,958 real steps) | | | | | | | | |
 | stopmargin_s2 | training done, dev selection / final evaluation running, at round 39 (341,470 real steps) | | | | | | | | |
 | ppo_warm_s0 (b414720; r0019) | 406651 | 13.3 | 15.3 | 9.8 | 11.7 | 0.0 / 0.0 / 0.7 | 86.7 / 84.7 / 89.5 | PASS | FAIL |
-| ppo_warm_s0 | running, at step 549,537 | | | | | | | | |
+| ppo_warm_s0 | running, at step 836,906 | | | | | | | | |
 | ppo_warm_s1 | not started | | | | | | | | |
 | ppo_warm_s2 | not started | | | | | | | | |
 
