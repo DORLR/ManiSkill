@@ -143,7 +143,7 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   pool: 0.478); force stops unchanged (~0.46-0.6), WM stop recall still ~0 -> data alone does not close the gap.
   ALL WORK DONE; nothing running from this session. Report final: notes/MORNING_REPORT.md.
 
-## 2026-12-15 19:25 — Sections 15 / 16 / 18 (status refreshed)
+## 2026-12-15 19:15 — Sections 15 / 16 / 18 (status refreshed)
 - **Section 15:** Cont s0 final. Dev selection picked r17. Test **72.8 %**, test_inj 50.6 %, unseen_f 54.2 %, unseen_g
   67.4 %. The Section 14.2 ppo48 run scored 57.2 % on test. Cat runs stopped at 18:30 by Qingxin's decision (16-L):
   mp03 after r12, mp15 after r11. See `notes/REPORT_s15.md`.
@@ -154,3 +154,6 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
 - **Coordinator:** tmux `qingxin-slots` runs `dreamin/scripts/piper_slots_s16_s18.sh` (three 10-worker slots, then the
   dev sweeps and final evals). Logs: `runs_piper_s16/logs/`, `runs_piper_s18/logs/`.
 - **Section 17 (sim arm dead zone + fitted delay):** prepare only, in progress next. No pipeline until Qingxin's go.
+- 2026-12-15 ~20:30 Section 17 PREPARE done (DECISIONS 53, `notes/REPORT_s17_prepare.md`): the fit passes 37/58 rows vs the
+  current sim's 32/58. Ramps and reversals fail in both. Open question for Qingxin: drop the stick-slip reading? Nothing
+  launched for Section 17.
