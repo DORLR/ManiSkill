@@ -806,6 +806,7 @@ def _real_rollout_worker(job: tuple) -> dict:
             pi.reset(1)
             f_max = 0.0
             depth_left_min = float("inf")   # TRUE depth left (sim truth), HANDOFF 16 entry-share log
+            lat_true, f_ax_true = [], []    # HANDOFF 17-W time-out log: true lateral offset (mm), true F_ax (N) per step
             stop_ax = stop_lat = stop_torque = False
             n_steps = 0
             for t in range(steps):
@@ -825,6 +826,8 @@ def _real_rollout_worker(job: tuple) -> dict:
                 f_peak_next[t] = float(rec["f_peak_next"])
                 f_max = max(f_max, abs(float(rec["fmax_ax"])), abs(float(rec["fmax_lat"])))
                 depth_left_min = min(depth_left_min, float(rec["depth_left_mm"]))
+                lat_true.append(float(rec["lateral_mm"]))
+                f_ax_true.append(float(rec["f_true_ax_next"]))
                 if ep.fail_force:  # any cell stop on this step: split into axial / lateral force and torque
                     stop_ax = bool(rec["fail_force_only"]) and abs(float(rec["fmax_ax"])) > float(F_STOP_N)
                     stop_lat = bool(rec["fail_force_only"]) and abs(float(rec["fmax_lat"])) > float(F_STOP_N)
@@ -844,6 +847,12 @@ def _real_rollout_worker(job: tuple) -> dict:
                 "stop_torque": bool(stop_torque),
                 "steps": T_ep,
                 "f_max": round(float(f_max), 3),
+                # HANDOFF 17-W (DIAG_timeouts columns): final / smallest true lateral offset, true F_ax over the
+                # last 100 steps (mean, max)
+                "end_tel": {"lat_end_mm": lat_true[-1] if lat_true else None,
+                            "lat_min_mm": min(lat_true) if lat_true else None,
+                            "f_ax_mean_last100": float(np.mean(f_ax_true[-100:])) if f_ax_true else None,
+                            "f_ax_max_last100": float(np.max(f_ax_true[-100:])) if f_ax_true else None},
                 "ik_fails": int(ep.ik_fails),
                 "strict_true_vs_enc": dict(ep.strict_true_vs_enc),
                 "stochastic": bool(stochastic),
@@ -981,6 +990,7 @@ def collect_online_real_round(
     strict_tve = {"n_true_only": 0, "n_enc_only": 0, "n_both": 0}
     f_max_list: list[float] = []
     f_max_succ: list[float] = []   # HANDOFF 17-T log: the episode's largest sim force (N), successes only
+    to_tel: list[dict] = []        # HANDOFF 17-W log: end telemetry of the time-out episodes
 
     if float(grasp_stats_decay) < 1.0:
         for _st in grasp_stats.values():
@@ -1010,6 +1020,8 @@ def collect_online_real_round(
             f_max_list.append(float(ep["f_max"]))
             if ep["outcome"] == "success":
                 f_max_succ.append(float(ep["f_max"]))
+            elif ep["outcome"] == "timeout" and ep.get("end_tel") and ep["end_tel"]["lat_end_mm"] is not None:
+                to_tel.append(ep["end_tel"])
             tel_eps.append(ep["tel"])
             by_port[port]["ok"] += 1
             grasp_stats[gid]["ok"] += 1
@@ -1108,6 +1120,15 @@ def collect_online_real_round(
             "max": round(float(np.max(f_max_succ)), 3),
             "share_lt_10n": round(float(np.mean(np.asarray(f_max_succ) < 10.0)), 4),
         } if f_max_succ else {"n": 0}),
+        # HANDOFF 17-W: time-out episodes (DIAG_timeouts columns): median [p10, p90] of the final true lateral offset,
+        # median smallest lateral offset, median of the mean / max true F_ax over the last 100 steps
+        "timeout_tel": ({
+            "n": len(to_tel),
+            "lat_end_mm": [round(float(np.percentile([e["lat_end_mm"] for e in to_tel], q)), 3) for q in (50, 10, 90)],
+            "lat_min_mm_p50": round(float(np.median([e["lat_min_mm"] for e in to_tel])), 3),
+            "f_ax_mean_last100_p50": round(float(np.median([e["f_ax_mean_last100"] for e in to_tel])), 3),
+            "f_ax_max_last100_p50": round(float(np.median([e["f_ax_max_last100"] for e in to_tel])), 3),
+        } if to_tel else {"n": 0}),
     }
 
 
@@ -2141,6 +2162,7 @@ def main() -> None:
                         "strict_true_vs_enc", "f_max_n", "force_tel",
                         "entry_stage_share", "entry_stage_share_encoder", "outcome_by_eps_lat",   # HANDOFF 16 / 16-L
                         "f_max_success_n",                                                          # HANDOFF 17-T
+                        "timeout_tel",                                                              # HANDOFF 17-W
                     )},
                     "n_errors": len(real_res["errors"]),
                     "errors": real_res["errors"][:10],

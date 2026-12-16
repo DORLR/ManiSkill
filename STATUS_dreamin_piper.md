@@ -188,3 +188,9 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   - S19 at r18: 62 % success (old sim).
   - S16 s0 complete.
   - Round tables in REPORT_s16/s17/s19.
+- 2026-12-15 23:05 Toronto (17-W).
+  - stopmargin_s1 queued in tmux qingxin-s17A1; it starts when the Section 19 final evaluation is written.
+  - The trainer now logs, for time-out episodes, the final true lateral offset and the axial force over the last
+    100 steps (logging only).
+  - REPORT_s17 round table has margin / torque-stop / time-out columns.
+  - Section 19 training is done (r23); its dev sweep started 22:54.

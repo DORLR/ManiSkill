@@ -133,53 +133,83 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
   runs.
 - **Results:** `results_piper_s17/{baseline,stopmargin_s0,forcepen_s0}/`.
 
-## 4. Online rounds (at 22:21 Toronto: baseline r0–r7, A and B r0–r2/r3)
-N_r = cumulative real online steps (17-U). The baseline was started before the largest-force log existed; its
-largest-force spread will come from the dev-sweep episodes.
+## 4. Online rounds (updated 23:05 Toronto)
+**Columns:**
+- N_r = cumulative real online steps (17-U).
+- margin F / M = m_r and mt_r used in that round's imagination (A only).
+- sim torque stop and the two time-out columns are the 17-W additions.
+- The time-out columns are logged by the trainer from 23:05 on: final true lateral offset to the hole, and the true
+  axial force over the last 100 steps, as in DIAG_timeouts.
+
+**Sources for runs started earlier:**
+- The three seed-0 runs were started before these logs existed. They show "(not logged)" and keep running untouched.
+- For them, the time-out end state will come from the dev-sweep episodes of each round's checkpoint: final lateral
+  offset and largest axial force per episode.
+- The largest force in successes for the baseline will come from the same source.
+- `stopmargin_s1` logs everything from round 0.
 
 **cont_mse_s0**
 
-| r | N_r | success % | force stop % | time-out % | img force stop % | img torque stop % | margin F / M | F_max succ p50 / p75 / p90 (N) | succ < 10 N % |
-|---|---|---|---|---|---|---|---|---|---|
-| 0 | 21,384 | 17 | 1 | 82 | 1 | 0 | – | (not logged) | – |
-| 1 | 33,522 | 19 | 45 | 36 | 5 | 0 | – | (not logged) | – |
-| 2 | 42,732 | 25 | 54 | 21 | 3 | 0 | – | (not logged) | – |
-| 3 | 48,532 | 20 | 78 | 2 | 5 | 0 | – | (not logged) | – |
-| 4 | 52,188 | 5 | 93 | 2 | 4 | 0 | – | (not logged) | – |
-| 5 | 57,423 | 23 | 74 | 3 | 6 | 0 | – | (not logged) | – |
-| 6 | 63,479 | 30 | 70 | 0 | 4 | 0 | – | (not logged) | – |
-| 7 | 70,476 | 55 | 39 | 6 | 4 | 0 | – | (not logged) | – |
+| r | N_r | success % | force stop % | time-out % | img force stop % | img torque stop % | margin F / M | F_max succ p50 / p75 / p90 (N) | succ < 10 N % | sim torque stop % | time-out: lat end mm p50 [p10, p90] | time-out: F_ax last 100 mean / max (N) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | 21,384 | 17 | 1 | 82 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 1 | 33,522 | 19 | 45 | 36 | 5 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 2 | 42,732 | 25 | 54 | 21 | 3 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 3 | 48,532 | 20 | 78 | 2 | 5 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 4 | 52,188 | 5 | 93 | 2 | 4 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 5 | 57,423 | 23 | 74 | 3 | 6 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 6 | 63,479 | 30 | 70 | 0 | 4 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 7 | 70,476 | 55 | 39 | 6 | 4 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 8 | 76,732 | 56 | 44 | 0 | 4 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 9 | 83,362 | 48 | 50 | 2 | 11 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 10 | 90,532 | 45 | 53 | 2 | 3 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 11 | 97,654 | 41 | 59 | 0 | 5 | 0 | – | (not logged) | – | 1 | (not logged) | (not logged) |
+| 12 | 105,261 | 61 | 39 | 0 | 2 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 13 | 112,957 | 61 | 36 | 2 | 2 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 14 | 120,750 | 65 | 33 | 2 | 3 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 
 **stopmargin_s0**
 
-| r | N_r | success % | force stop % | time-out % | img force stop % | img torque stop % | margin F / M | F_max succ p50 / p75 / p90 (N) | succ < 10 N % |
-|---|---|---|---|---|---|---|---|---|---|
-| 0 | 20,830 | 17 | 2 | 81 | 1 | 0 | 0.26 / 0.00 | 6.2 / 8.1 / 10.2 | 88 |
-| 1 | 39,161 | 38 | 1 | 61 | 10 | 0 | 3.40 / 0.00 | 10.0 / 11.1 / 11.8 | 50 |
-| 2 | 56,523 | 42 | 0 | 58 | 9 | 0 | 3.13 / 0.00 | 10.5 / 11.0 / 11.4 | 40 |
+| r | N_r | success % | force stop % | time-out % | img force stop % | img torque stop % | margin F / M | F_max succ p50 / p75 / p90 (N) | succ < 10 N % | sim torque stop % | time-out: lat end mm p50 [p10, p90] | time-out: F_ax last 100 mean / max (N) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | 20,830 | 17 | 2 | 81 | 1 | 0 | 0.26 / 0.00 | 6.2 / 8.1 / 10.2 | 88 | 0 | (not logged) | (not logged) |
+| 1 | 39,161 | 38 | 1 | 61 | 10 | 0 | 3.40 / 0.00 | 10.0 / 11.1 / 11.8 | 50 | 0 | (not logged) | (not logged) |
+| 2 | 56,523 | 42 | 0 | 58 | 9 | 0 | 3.13 / 0.00 | 10.5 / 11.0 / 11.4 | 40 | 0 | (not logged) | (not logged) |
+| 3 | 73,511 | 49 | 0 | 51 | 10 | 0 | 3.13 / 0.00 | 11.6 / 12.4 / 12.8 | 4 | 0 | (not logged) | (not logged) |
+| 4 | 90,196 | 45 | 3 | 52 | 2 | 0 | 3.13 / 0.00 | 12.0 / 12.8 / 13.1 | 0 | 0 | (not logged) | (not logged) |
+| 5 | 106,068 | 54 | 0 | 46 | 13 | 0 | 3.75 / 0.00 | 11.5 / 12.4 / 13.1 | 4 | 0 | (not logged) | (not logged) |
+| 6 | 120,225 | 61 | 4 | 34 | 8 | 0 | 3.75 / 0.00 | 11.1 / 11.7 / 13.3 | 8 | 0 | (not logged) | (not logged) |
+| 7 | 134,524 | 62 | 2 | 35 | 13 | 0 | 4.00 / 0.00 | 10.8 / 11.6 / 11.9 | 10 | 0 | (not logged) | (not logged) |
+| 8 | 148,059 | 70 | 1 | 29 | 8 | 0 | 3.89 / 0.00 | 10.9 / 11.6 / 12.4 | 15 | 0 | (not logged) | (not logged) |
 
 **forcepen_s0**
 
-| r | N_r | success % | force stop % | time-out % | img force stop % | img torque stop % | margin F / M | F_max succ p50 / p75 / p90 (N) | succ < 10 N % |
-|---|---|---|---|---|---|---|---|---|---|
-| 0 | 21,327 | 16 | 1 | 83 | 0 | 0 | – | 7.0 / 9.1 / 9.5 | 93 |
-| 1 | 26,646 | 8 | 88 | 4 | 2 | 0 | – | 13.5 / 14.4 / 14.4 | 38 |
-| 2 | 38,673 | 36 | 40 | 24 | 0 | 0 | – | 13.4 / 13.9 / 14.2 | 3 |
-| 3 | 50,323 | 45 | 33 | 22 | 2 | 0 | – | 13.3 / 14.1 / 14.5 | 14 |
+| r | N_r | success % | force stop % | time-out % | img force stop % | img torque stop % | margin F / M | F_max succ p50 / p75 / p90 (N) | succ < 10 N % | sim torque stop % | time-out: lat end mm p50 [p10, p90] | time-out: F_ax last 100 mean / max (N) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | 21,327 | 16 | 1 | 83 | 0 | 0 | – | 7.0 / 9.1 / 9.5 | 93 | 0 | (not logged) | (not logged) |
+| 1 | 26,646 | 8 | 88 | 4 | 2 | 0 | – | 13.5 / 14.4 / 14.4 | 38 | 0 | (not logged) | (not logged) |
+| 2 | 38,673 | 36 | 40 | 24 | 0 | 0 | – | 13.4 / 13.9 / 14.2 | 3 | 0 | (not logged) | (not logged) |
+| 3 | 50,323 | 45 | 33 | 22 | 2 | 0 | – | 13.3 / 14.1 / 14.5 | 14 | 0 | (not logged) | (not logged) |
+| 4 | 56,516 | 24 | 74 | 2 | 1 | 0 | – | 13.6 / 13.9 / 14.2 | 4 | 0 | (not logged) | (not logged) |
+| 5 | 61,586 | 28 | 70 | 2 | 7 | 0 | – | 13.4 / 14.1 / 14.4 | 4 | 0 | (not logged) | (not logged) |
+| 6 | 66,822 | 34 | 64 | 2 | 1 | 0 | – | 13.0 / 13.6 / 14.4 | 0 | 0 | (not logged) | (not logged) |
+| 7 | 73,828 | 45 | 51 | 4 | 3 | 0 | – | 13.5 / 14.2 / 14.6 | 0 | 0 | (not logged) | (not logged) |
+| 8 | 82,717 | 49 | 41 | 10 | 5 | 0 | – | 13.5 / 14.0 / 14.4 | 0 | 0 | (not logged) | (not logged) |
+| 9 | 90,434 | 52 | 41 | 7 | 3 | 0 | – | 13.7 / 14.1 / 14.5 | 0 | 0 | (not logged) | (not logged) |
 
-**Early reading. This is not a result:** 3–8 rounds, about 100 episodes per round.
-- **A (stop margin) nearly removes force stops from r1 on** (0–1 % against 39–93 % in the baseline). Its success at
-  r1–r2 is 38–42 % against 19–25 % for the baseline at the same rounds.
-  - Imagined force stops rose to 9–10 %, closer to the sim rate.
-  - The force margin settled at 3.1–3.4 N after r0. m_0 was 0.26 N with the full 18k-step offline WM; the smoke's
-    0.71 N came from a 400-step WM.
-  - The torque margin is 0: the pool's single torque-stop residual was ≤ 0 with the full WM.
-  - The cost: time-outs at 58–61 %, and the largest force in successes went up to 10–11 N at p50.
-- **B (force penalty) has not reduced force stops yet** (33–88 %). The largest force in successes sits at 13–14 N
-  (p50), against a 10 N target.
-  - Imagined force stops are 0–2 %. The penalty is paid on the WM's |F_hat|, which under-predicts the sim force near
-    the limit, so in imagination the policy seldom sees forces above 10 N.
-- **Baseline:** success went from 0.05 to 0.55 by r7, and force stops are still 39–93 %.
+**Reading at 23:05 (not a result; under 15 rounds):**
+- **A keeps the force stops at 0–4 % through r7.** Success rose 17 → 62 % and time-outs fell 81 → 35 %.
+  - The force margin climbed to the 4 N clip by r7: the WM's shortfall at the few sim stop steps is still large.
+  - Imagined force stops are 8–13 %, against 0–4 % in the sim. A now over-predicts stops a little, which is the safe
+    side.
+  - Time-outs are A's main failure. The first time-out columns will come from `stopmargin_s1` and from the dev sweep.
+- **B has no effect on force stops so far.**
+- **The baseline reached 61 % at r13–r14 with 36–59 % force stops.**
+
+**17-W actions:**
+- All three seed-0 runs continue to 40 rounds.
+- `stopmargin_s1` (variant A exactly, seed 1, same pool, 40 rounds, 10 workers) waits in tmux `qingxin-s17A1`. It
+  starts when the Section 19 final evaluation is written; Section 19 has been in its dev sweep since 22:54.
 
 ## 5. Dev selection at three budgets and final evaluation in the measured-parameter sim
 (pending)
