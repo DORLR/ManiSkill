@@ -20,7 +20,7 @@
 | ppo_warm_s0 (b414720; r0019) | 406651 | 13.3 | 15.3 | 9.8 | 11.7 | 0.0 / 0.0 / 0.7 | 86.7 / 84.7 / 89.5 | PASS | FAIL |
 | ppo_warm_s0 (end; r0106) | 2030390 | 60.0 | 59.7 | 64.9 | 44.4 | 0.0 / 1.4 / 2.2 | 40.0 / 38.9 / 33.0 | PASS | FAIL |
 | ppo_warm_s1 (b414720; r0017) | 357095 | 16.7 | 19.4 | 10.1 | 11.7 | 1.7 / 2.8 / 3.3 | 81.7 / 77.8 / 86.6 | FAIL | FAIL |
-| ppo_warm_s1 | running, at step 1,256,576 | | | | | | | | |
+| ppo_warm_s1 | running, at step 1,536,472 | | | | | | | | |
 | ppo_warm_s2 (b414720; r0015) | 316114 | 6.7 | 5.6 | 11.2 | 11.1 | 1.1 / 1.4 / 0.0 | 92.2 / 93.1 / 88.8 | PASS | FAIL |
 | ppo_warm_s2 (end; r0105) | 2067973 | 50.6 | 50.0 | 48.5 | 32.8 | 2.2 / 1.4 / 1.1 | 47.2 / 48.6 / 50.4 | PASS | FAIL |
 
@@ -58,7 +58,7 @@
   > 10.8x (baseline); > 9.0x for the best run A s2 (0.919 at 230,107 steps).
 
 **Frozen-WM test (17-Y b, priority iv):** P1 (our PPO + GRU trained only inside the frozen final WM of A s0 and of
-the baseline, seeds 1 and 2) running, round 33 of 40 at 09:23, done ~10:30-11:00; P2 / P3 not run (RecurrentPPO
+the baseline, seeds 1 and 2) running, round 38 of 40 at 09:53, done ~10:30-11:00; P2 / P3 not run (RecurrentPPO
 would need 75-100 h for the equal budget, DECISIONS 65). `notes/REPORT_s17_frozenwm.md`.
 
 ## Changes made overnight (HANDOFF 17-AB)

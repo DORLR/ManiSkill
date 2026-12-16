@@ -313,3 +313,5 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   (dev chunk 3); frozen-WM P1 round 29 of 40 (~10:15 done). Nothing broken.
 - 2026-12-16 09:23 Toronto check: PPO s2 done 09:09 (end r0105, 2.07M steps: test 50.6 %, unseen_f 50.0 %, unseen_g
   48.5 %; best dev 0.454 < ours). PPO s1 1.26M (dev chunk 3). Frozen-WM P1 round 33 of 40.
+- 2026-12-16 09:53 Toronto check: PPO s1 1.54M steps (chunk 4; best dev 0.215); frozen-WM P1 rounds 37-38 of 40,
+  then imagined + four-suite evaluation (1 worker each, ~45 min) -> results ~11:00. Nothing broken.
