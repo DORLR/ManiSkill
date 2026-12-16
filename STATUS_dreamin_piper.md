@@ -174,3 +174,10 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   - s1 queued in `qingxin-s17s1`. It starts when Section 16 s0 or Section 19 finishes its final evaluation
     (32-thread cap).
   - Dev selection over all rounds, then final evaluation for both seeds.
+- 2026-12-15 21:40 Toronto: Section 16 s0 final evaluation done on the old sim (reference only).
+  - r23: test 55.6 %, test_inj 45.6 %, unseen_f 37.5 %, unseen_g 44.6 %.
+  - Section 17 runs (all PIPER_SIM17=1, seed 0, 40 rounds): baseline (since 21:23); A stopmargin_s0 and
+    B forcepen_s0 (since 21:40, 5 workers each).
+  - Seed 1 postponed.
+  - Reporting at three budgets (17-U); measured-parameter sim only from now on (17-V).
+  - Section 19 is still training on the old sim.

@@ -82,23 +82,59 @@ Episodes per suite: 180, 180, 72, 276. Brackets: 95 % Wilson intervals.
   arm too little against the dead zone.
 - The new sim is harder but does not break the old policy. Section 3 shows whether training in it recovers the loss.
 
-## 3. Training plan after 17-S (Qingxin 21:25)
-- **Lever:** training length. Success was still rising when Sections 15 and 16 stopped.
-- **Runs:** two seeds, each 40 online rounds, from scratch on the shared pool. Same settings as before: Section 15 Cont,
-  96 online episodes per round, 5 WM members, 18k offline WM steps, 10 workers, dead-zone sim, 5 mm disc.
-  Script: `dreamin/scripts/s17_seed.sh SEED`.
-  - **Seed 0** (tmux `qingxin-s17s0`) started 21:23. The 24-round run started at 21:21 was stopped during its offline
-    WM, before any round; it had written no file. Its log is in `runs_piper_s17/stopped_2130_cont_mse_s0_r24plan/`.
-    The trainer cannot extend a running process, and nothing in it depends on the round count, so 40 rounds from
-    scratch is the same run, only longer.
-  - **Seed 1** (tmux `qingxin-s17s1`) is waiting for a slot. Sections 16 s0 (dev sweep, then final evaluation),
-    Section 19 (training) and Section 17 s0 each use 10 workers. A fourth would break the 32-thread cap. It starts by
-    itself as soon as Section 16 s0 or Section 19 writes its `final_eval.json`.
-- **Per seed, afterwards:** dev sweep over all 40 rounds (r00–r39, dev + dev_inj), `v2_select_dev`, the four suites in
-  the dead-zone sim, and the one secondary calibration-chain line on `test`. Results: `results_piper_s17/seed{0,1}/`.
+## 3. Runs (17-S, 17-T, 17-U, 17-V)
+All three runs use the measured-parameter sim (`PIPER_SIM17=1`; 5 mm disc goal error), the Section 15 Cont algorithm,
+seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
+
+| run | change | dir | tmux | workers | started |
+|---|---|---|---|---|---|
+| baseline | none | `runs_piper_s17/cont_mse_s0` | `qingxin-s17s0` (train), `qingxin-s17base` (dev / eval) | 10 | 21:23 |
+| A stopmargin_s0 | `--stop-margin` | `runs_piper_s17/stopmargin_s0` | `qingxin-s17A` | 5 | 21:40 |
+| B forcepen_s0 | `--force-pen` | `runs_piper_s17/forcepen_s0` | `qingxin-s17B` | 5 | 21:40 |
+
+- **Seed 1 (17-S)** is postponed (17-T). Its waiter was stopped before it started anything.
+- **Workers.** A and B run on 5 workers each, to stay inside the 32-thread cap: baseline 10 + Section 19 10 + 5 + 5.
+  The online episodes of a round do not depend on the worker count; only the speed does.
+- **A, stop margin.**
+  - The imagined stop limits are lowered: 14.7 N − m_r for force and 1.91 N·m − mt_r for torque.
+  - m_r is the mean of |F_true| − |F_hat| over the sim force-stop steps of round r − 1, using the WM ensemble mean
+    before the WM update. It is clipped to [0, 4] N.
+  - mt_r is the same quantity on torque-stop steps. It is clipped to [0, 0.52] N·m, which is my choice: the same share
+    of the limit as 4 N of 14.7 N.
+  - A round with no stop step keeps the previous margin.
+  - m_0 comes from the offline pool's stop steps after the offline WM fit. Smoke values: force 0.71 N (453 stop
+    steps); torque 0.52 N·m, at the clip, from the pool's single torque-stop step (residual 2.25 N·m). The torque
+    margin rests on almost no data. The per-round log shows whether sim torque stops ever update it.
+  - The sim and every evaluation keep 14.7 N and 1.91 N·m.
+- **B, force penalty.**
+  - Each imagined step's reward gets −max(0, |F_hat| − 10 N) / 4.7 N on the noise-free WM force, on top of −w_f |F_hat|.
+  - Like the −w_f |F| term, it is part of r_t before the absorbing-end scaling. On the last step of an episode it is
+    therefore multiplied by 1/(1 − γ) = 100: a stop at 14.7 N pays about −100 more, and a success ending at 12.35 N
+    loses about 50.
+  - The imagined stop rule is unchanged.
+- **Checks before launch.**
+  - Both switches are off by default and identical to before when off (reviewed).
+  - 59 tests pass, including new ones for the margin, the ramp, the clipping and the pool stop steps.
+  - Independent review: no defect. Its minor notes were applied: a guard against `--stop-margin` with the peak output,
+    and file handling in the budget script.
+  - Smoke: 2 rounds plus 1 resumed round for each variant in the new sim.
+- **Budgets (17-U).** For each run: N_r = cumulative real online steps (completed episodes × mean steps), logged per
+  round. The dev sweep covers all 40 rounds. A best checkpoint is picked at each of three budgets
+  (`dreamin/scripts/s17_budgets.py`):
+  1. 18 rounds;
+  2. N_r ≤ 414,720 real steps (**headline**);
+  3. 40 rounds.
+
+  The picked checkpoints are evaluated on the four suites. The one 17-R calibration-chain line runs on `test` for the
+  headline checkpoint only.
+- **Logged per round.** Success, force stop, time-out, imagined stop rate, the margin used (A), and the largest force
+  of the episode in successes (quartiles, p90, share below 10 N). The baseline was started before that last log
+  existed. For it, the largest-force spread in successes comes from the dev-sweep episodes, which exist for all three
+  runs.
+- **Results:** `results_piper_s17/{baseline,stopmargin_s0,forcepen_s0}/`.
 
 ## 4. Online rounds
-(pending; per round: success / force stop / time-out / imagined stop rate, both seeds)
+(pending; per round: N_r, success, force stop, time-out, imagined stop rate, margin, largest force in successes)
 
-## 5. Dev selection and final evaluation in the new sim
+## 5. Dev selection at three budgets and final evaluation in the measured-parameter sim
 (pending)

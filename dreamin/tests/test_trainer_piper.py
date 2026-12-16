@@ -870,3 +870,68 @@ def test_peak_mode_subprocess():
                        env=env, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
     assert "3 passed" in r.stdout, r.stdout[-1500:]
+
+
+# ------------------------------------------------------------------------------------------------ HANDOFF 17-T
+def _rollout_17t(wm, gaps, H=6, **kw):
+    torch.manual_seed(0)
+    return tcd.collect_imagined_rollout(wm, _PushPolicy(), _ConstCritic(), torch.full((6,), -10.0),
+                                        _StubSampler(gaps), B=len(gaps), H=H, rew_cfg=RewardCfg(), min_p=0.15,
+                                        device=CPU, **kw)
+
+
+@pytest.mark.skipif(WM_PEAK, reason="end-of-step wrench stop (the peak law has its own tests)")
+def test_17t_stop_margin_lowers_imagined_limits():
+    B = 64
+    w12 = [0.0, 0.0, -12.0, 0.0, 0.0, 0.0]
+    # off (None) and a zero margin are the same rollout as before
+    a = _rollout_17t(_StubWM("stuck", w_const=w12), [-2.0] * B)
+    b = _rollout_17t(_StubWM("stuck", w_const=w12), [-2.0] * B, stop_margin=(0.0, 0.0))
+    assert all(torch.equal(a[k], b[k]) for k in ("rew", "alive", "done", "obs"))
+    assert float(a["force_stop_rate"]) == 0.0          # 12 N + offset + noise stays below 14.7 N
+    c = _rollout_17t(_StubWM("stuck", w_const=w12), [-2.0] * B, stop_margin=(4.0, 0.0))
+    assert float(c["force_stop_rate"]) == 1.0          # limit 10.7 N
+    assert float(c["done"][0].mean()) == 1.0            # on the first step
+    # torque: |M| = 1.8 N m < 1.91 N m; with a 0.5 N m margin every episode stops
+    wm_m = [0.0, 0.0, -1.0, 1.8, 0.0, 0.0]
+    d = _rollout_17t(_StubWM("stuck", w_const=wm_m), [-2.0] * B)
+    e = _rollout_17t(_StubWM("stuck", w_const=wm_m), [-2.0] * B, stop_margin=(0.0, 0.5))
+    assert float(d["torque_stop_rate"]) == 0.0 and float(e["torque_stop_rate"]) == 1.0
+
+
+def test_17t_force_pen_ramp():
+    for f, pen in ((9.0, 0.0), (10.0, 0.0), (12.35, 0.5), (13.5, 3.5 / 4.7)):
+        w = [0.0, 0.0, -f, 0.0, 0.0, 0.0]
+        a = _rollout_17t(_StubWM("stuck", w_const=w), [-2.0] * 8, H=4)
+        b = _rollout_17t(_StubWM("stuck", w_const=w), [-2.0] * 8, H=4, force_pen=True)
+        assert torch.equal(a["alive"], b["alive"]) and float(a["alive"].min()) == 1.0   # no stop, no success
+        assert torch.allclose(b["rew"] - a["rew"], torch.full_like(a["rew"], -pen), atol=1e-5), (f, pen)
+    # default off: identical to the pre-17-T reward (the other reward tests use force_pen=False implicitly)
+    assert tcd.FPEN_SAFE_N == 10.0 and tcd.FPEN_W == 1.0
+
+
+def test_17t_clip_margins_and_pool_residuals():
+    cap_m = 4.0 * tcd.TORQUE_STOP_NM / F_STOP_N
+    assert tcd._clip_margins(1.2, 0.1, (0.0, 0.0)) == (1.2, 0.1)
+    assert tcd._clip_margins(-0.5, 9.0, (0.0, 0.0)) == (0.0, pytest.approx(cap_m))
+    assert tcd._clip_margins(7.0, None, (0.3, 0.2)) == (4.0, 0.2)
+    assert tcd._clip_margins(None, None, (0.3, 0.2)) == (0.3, 0.2)
+    # pool: traj 0 ends in a force stop (last row fmax 15 N, true |F| 14 N); traj 1 crosses 15 N on a middle row only
+    T = 5
+    traj = np.repeat([0, 1], T)
+    t = np.tile(np.arange(T), 2)
+    fmax = np.zeros(2 * T, np.float32)
+    fmax[T - 1] = 15.0
+    fmax[T + 2] = 15.0
+    wt = np.zeros((2 * T, 6), np.float32)
+    wt[:, 2] = -14.0
+    z = {"traj": traj, "t": t, "fmax_ax": fmax, "fmax_lat": np.zeros_like(fmax),
+         "fail_torque": np.zeros(2 * T, bool), "x": np.zeros((2 * T, 6), np.float32),
+         "xc": np.zeros((2 * T, 6), np.float32), "w_obs": np.zeros((2 * T, 6), np.float32),
+         "pin_mm": np.full(2 * T, PIN, np.float32), "w_true_next": wt}
+    wm = _StubWM("stuck", w_const=[0.0, 0.0, -10.5, 0.0, 0.0, 0.0])
+    res = tcd.pool_stop_residuals(wm, z, np.ones(2 * T, bool), CPU)
+    assert res["force"]["n"] == 1 and abs(res["force"]["mean"] - 3.5) < 1e-4
+    assert res["torque"] == {"n": 0, "mean": None}
+    res2 = tcd.pool_stop_residuals(wm, z, traj == 1, CPU)
+    assert res2["force"]["n"] == 0

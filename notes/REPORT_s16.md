@@ -47,5 +47,17 @@ Status: s0 running to 24 rounds (launched 18:52 Toronto, 2026-12-15).
   that reach the insertion pose finish; the shortfall is in getting there.
 - **No decision yet.** The runs continue to 24 rounds, as decided (16-L). This is one comparison at r12, not a gate.
 
-## 2. Dev selection and final evaluation
-(pending; the reference is Section 15 Cont s0 r17: test 72.8 %, test_inj 50.6 %, unseen_f 54.2 %, unseen_g 67.4 %)
+## 2. Dev selection and final evaluation (old sim; reference line only, HANDOFF 17-V)
+- Dev selection (odd rounds 3..23, dev + dev_inj) picked **r23** (pooled macro 0.465). Final evaluation finished
+  21:37 Toronto. Files: `results_piper_s16/selected_dev.json`, `results_piper_s16/final_eval.json`.
+
+| run | test | test_inj | unseen_f | unseen_g |
+|---|---|---|---|---|
+| Section 15 Cont s0 r17 (old reward) | 72.8 % [65.9, 78.8] | 50.6 % [43.3, 57.8] | 54.2 % [42.7, 65.2] | 67.4 % [61.7, 72.7] |
+| **Section 16 s0 r23 (16-R reward)** | **55.6 %** [48.3, 62.6] | **45.6 %** [38.5, 52.8] | **37.5 %** [27.2, 49.0] | **44.6 %** [38.8, 50.5] |
+| Section 16: force stop / time-out | 31.7 / 12.8 % | 36.1 / 17.8 % | 41.7 / 20.8 % | 44.6 / 10.9 % |
+
+- The 16-R insertion-pose reward is worse than the old reward on every suite. The gap is 17 points on test, with
+  non-overlapping intervals, and 23 points on unseen_g.
+- Force stops are higher (32–45 % vs about 20–26 %), and so are time-outs.
+- This is an old-sim result. Under the standing rule 17-V it is a reference line only and never a headline.

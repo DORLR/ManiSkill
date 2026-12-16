@@ -121,6 +121,15 @@ from piper_sim.insertion import port_spec  # noqa: E402
 MODES = ("cat_ar_gru", "cont_mse_gru", "cat_ar_frozen_gru", "cont_mse_frozen_gru")
 TRAIN_PROTOCOL = "dreamin_piper_v1"
 # Step limit, cell stops and force cost (HANDOFF 10, 12.1) stored in train_state.pt and checked on resume
+# HANDOFF 17-T (Qingxin 2026-12-15 21:35), two default-off one-change variants (CLI --stop-margin / --force-pen):
+# A: imagined stop at F_STOP_N - m_r (force) and TORQUE_STOP_NM - mt_r (torque); m_r = mean(|F_true| - |F_hat|) over
+#    the sim force-stop steps of the previous round (WM ensemble mean, before the WM update), clipped to [0, 4] N;
+#    m_0 = the same on the offline pool's force-stop steps after the offline WM fit; torque likewise with its own margin
+#    (clip [0, 4 x TORQUE_STOP_NM / F_STOP_N] N m, the same share of the limit). No stop steps in a round -> keep m.
+# B: per-step reward - FPEN_W x max(0, |F_hat| - FPEN_SAFE_N) / (F_STOP_N - FPEN_SAFE_N), on top of -w_f |F_hat|.
+STOP_MARGIN_F_MAX_N = 4.0
+FPEN_SAFE_N = 10.0
+FPEN_W = 1.0
 _LIMIT_CONSTS = {"TRANS_STEP_MAX_MM": float(TRANS_STEP_MAX_MM), "F_STOP_N": float(F_STOP_N),
                  "TORQUE_STOP_NM": float(TORQUE_STOP_NM), "w_f": float(RewardCfg().w_f),
                  "stop_pen": float(RewardCfg().stop_pen)}
@@ -405,8 +414,14 @@ def collect_imagined_rollout(
     device: torch.device,
     explore_random: bool = False,
     log_std_max: float = LOG_STD_MAX,
+    stop_margin: tuple[float, float] | None = None,
+    force_pen: bool = False,
 ) -> dict[str, torch.Tensor]:
     """Roll out `B` parallel `H`-step imagined episodes inside `wm` (HANDOFF 9.7, 10, 12.1).
+
+    HANDOFF 17-T (default off = unchanged): `stop_margin` = (m_F N, m_M N m) lowers the imagined stop limits to
+    F_STOP_N - m_F and TORQUE_STOP_NM - m_M (variant A); `force_pen` adds -FPEN_W x max(0, |F_hat| - FPEN_SAFE_N) /
+    (F_STOP_N - FPEN_SAFE_N) to every step's reward (variant B).
 
     Each step mirrors `blindins.piper_episode.PiperEpisode.step` (no contact rules): policy observation
     [x_g, W_obs] with x_g = x + eps and W_obs the wrench reading at the end of the previous step (per episode sigma_F ~
@@ -489,14 +504,19 @@ def collect_imagined_rollout(
             f_mag = torch.linalg.norm(w_hat[:, :3], dim=-1)             # |F| for the reward (noise-free, HANDOFF 10.2)
             # HANDOFF 14.1 + 5 readings per step (Qingxin 12-15): 5 imagined readings W_hat + b_ep + n_k against the
             # cell limits (any crossing stops, like the cell's 5 ticks); the last one is the policy's next input
-            fstop_t, tstop_t, w_read = tick_reading_stops(w_hat, w_sigma, w_bias, float(F_STOP_N), float(TORQUE_STOP_NM))
+            f_lim, m_lim = float(F_STOP_N), float(TORQUE_STOP_NM)
+            if stop_margin is not None:   # HANDOFF 17-T A: limits lowered by the WM's measured |F| / |M| shortfall
+                f_lim, m_lim = f_lim - float(stop_margin[0]), m_lim - float(stop_margin[1])
+            fstop_t, tstop_t, w_read = tick_reading_stops(w_hat, w_sigma, w_bias, f_lim, m_lim)
             if WM_PEAK:   # HANDOFF 18 (= 13): force stop on the predicted per-step peak with per-tick sensor noise
-                fstop_t = imagined_peak_stop(f_hat[:, W_DIM], w_sigma, w_bias, float(F_STOP_N))
+                fstop_t = imagined_peak_stop(f_hat[:, W_DIM], w_sigma, w_bias, f_lim)
             fail_t = fstop_t | tstop_t
             strict_t = strict_pose(xn_new, pin)
             succ_t = strict_t & ~fail_t  # HANDOFF 9.2: both on one step -> failure
             done_t = alive & (succ_t | fail_t)
             r_t = reward(xn_new, rp, pin, rew_cfg) - float(rew_cfg.w_f) * f_mag  # HANDOFF 10.2, |W_hat[:3]|
+            if force_pen:   # HANDOFF 17-T B: ramp 0 at 10 N -> -1 at 14.7 N (per step, before the terminal scaling)
+                r_t = r_t - float(FPEN_W) * (f_mag - float(FPEN_SAFE_N)).clamp(min=0.0) / (float(F_STOP_N) - float(FPEN_SAFE_N))
             # stop terminal (force or torque): r_T without the strict +1 term (Qingxin 2026-12-15)
             r_t = torch.where(fail_t, r_t - float(rew_cfg.bonus) * strict_t.float(), r_t)
             r_t = torch.where(done_t, r_t * term_scale, r_t)  # absorbing end: r_T / (1 - gamma)
@@ -840,6 +860,7 @@ def _real_rollout_worker(job: tuple) -> dict:
                     "bota_offset": np.asarray(spec.params.bota_offset, np.float32).copy(),  # (HANDOFF 13 stop agreement)
                     "fail_force": bool(ep.fail_force),  # any cell stop; if True, the stop is on the last step T_ep - 1
                     "stop_force": bool(stop_ax or stop_lat),  # cell FORCE stop (HANDOFF 15 residual log)
+                    "stop_torque": bool(stop_torque),          # cell TORQUE stop (HANDOFF 17-T margin)
                     "pin": L_mm,
                     "outcome": outcome,                                   # HANDOFF 16-L per-bin outcome log
                     "eps_lat": float(np.linalg.norm(eps[1:3])),           # goal-estimate lateral error (mm)
@@ -959,6 +980,7 @@ def collect_online_real_round(
     tot_steps = tot_ik_fails = 0
     strict_tve = {"n_true_only": 0, "n_enc_only": 0, "n_both": 0}
     f_max_list: list[float] = []
+    f_max_succ: list[float] = []   # HANDOFF 17-T log: the episode's largest sim force (N), successes only
 
     if float(grasp_stats_decay) < 1.0:
         for _st in grasp_stats.values():
@@ -986,6 +1008,8 @@ def collect_online_real_round(
             for k in strict_tve:
                 strict_tve[k] += int(ep["strict_true_vs_enc"][k])
             f_max_list.append(float(ep["f_max"]))
+            if ep["outcome"] == "success":
+                f_max_succ.append(float(ep["f_max"]))
             tel_eps.append(ep["tel"])
             by_port[port]["ok"] += 1
             grasp_stats[gid]["ok"] += 1
@@ -1077,7 +1101,65 @@ def collect_online_real_round(
             "p90": round(float(np.percentile(f_max_list, 90)), 3),
             "max": round(float(np.max(f_max_list)), 3),
         },
+        # HANDOFF 17-T: largest force of the episode in the successes (quantiles, share below 10 N)
+        "f_max_success_n": ({
+            "n": len(f_max_succ),
+            **{f"p{q}": round(float(np.percentile(f_max_succ, q)), 3) for q in (25, 50, 75, 90)},
+            "max": round(float(np.max(f_max_succ)), 3),
+            "share_lt_10n": round(float(np.mean(np.asarray(f_max_succ) < 10.0)), 4),
+        } if f_max_succ else {"n": 0}),
     }
+
+
+def _clip_margins(f_mean, m_mean, prev: tuple[float, float]) -> tuple[float, float]:
+    """HANDOFF 17-T A: margins from the stop-step residual means (None = no stop step -> keep the previous margin)."""
+    m_cap = STOP_MARGIN_F_MAX_N * float(TORQUE_STOP_NM) / float(F_STOP_N)
+    mf = prev[0] if f_mean is None else float(np.clip(float(f_mean), 0.0, STOP_MARGIN_F_MAX_N))
+    mm = prev[1] if m_mean is None else float(np.clip(float(m_mean), 0.0, m_cap))
+    return mf, mm
+
+
+@torch.no_grad()
+def pool_stop_residuals(wm: nn.Module, z: dict, rows_ok: np.ndarray, device: torch.device) -> dict:
+    """HANDOFF 17-T A, m_0: |F_true| - |F_hat| (ensemble mean) on the offline pool's cell FORCE-stop steps (per-step
+    fmax_ax or fmax_lat > F_STOP_N) and |M_true| - |M_hat| on its TORQUE-stop steps (fail_torque), restricted to
+    `rows_ok` (train grasps). Each stop step sees its trajectory's history built as in force_telemetry
+    (padded_wm_history over the trajectory's rows in t order)."""
+    traj = np.asarray(z["traj"])
+    t_arr = np.asarray(z["t"], np.int64)
+    # stop step = the LAST step of a trajectory whose per-step sim peak crosses the limit (the cell ends the episode
+    # there; same test as the collector's stop_axial / stop_lateral / stop_torque)
+    last = np.ones(len(traj), bool)
+    order = np.lexsort((t_arr, traj))
+    last[order[:-1]] = traj[order[:-1]] != traj[order[1:]]
+    fstop = last & (np.maximum(np.abs(z["fmax_ax"]), np.abs(z["fmax_lat"])) > float(F_STOP_N)) & rows_ok
+    tstop = last & np.asarray(z["fail_torque"], bool) & rows_ok
+    out = {}
+    for name, sel in (("force", fstop), ("torque", tstop)):
+        hx_l, hxc_l, cmd_l, cd_l, pn_l, wt_l = [], [], [], [], [], []
+        for i in np.flatnonzero(sel):
+            rows = np.flatnonzero(traj == traj[i])
+            rows = rows[np.argsort(t_arr[rows])]
+            rows = rows[t_arr[rows] <= t_arr[i]]
+            hx_e, hxc_e = padded_wm_history(z["x"][rows], z["xc"][rows])
+            hx_l.append(hx_e[-1:]); hxc_l.append(hxc_e[-1:]); cmd_l.append(z["xc"][rows[-1:]])
+            cd_l.append(z["w_obs"][rows[-1:]]); pn_l.append(z["pin_mm"][rows[-1:]]); wt_l.append(z["w_true_next"][rows[-1:]])
+        if not hx_l:
+            out[name] = {"n": 0, "mean": None}
+            continue
+        tt = lambda a: torch.as_tensor(np.concatenate(a).astype(np.float32), device=device)
+        was_tr = wm.training
+        wm.eval()
+        try:
+            w_mean = wm.predict_force(tt(hx_l), tt(hxc_l), tt(cmd_l), tt(cd_l), tt(pn_l)).float().cpu().numpy()
+        finally:
+            if was_tr:
+                wm.train()
+        wt = np.concatenate(wt_l).astype(np.float64)
+        sl = slice(0, 3) if name == "force" else slice(3, W_DIM)
+        r = np.linalg.norm(wt[:, sl], axis=-1) - np.linalg.norm(w_mean[:, sl].astype(np.float64), axis=-1)
+        out[name] = {"n": int(r.size), "mean": round(float(r.mean()), 4), "median": round(float(np.median(r)), 4)}
+    return out
 
 
 @torch.no_grad()
@@ -1173,21 +1255,27 @@ def force_telemetry(
     # HANDOFF 15: |F_true| - |F_hat| (member mean) on this round's episodes, before the WM update; contact = true
     # |F| >= 1 N; stop = the step of a cell FORCE stop (last step of the episode)
     f_mean_hat = torch.linalg.norm(w_mean_t[:, :3], dim=-1).cpu().numpy().astype(np.float64)
-    res_ct, res_st, o2 = [], [], 0
+    m_mean_hat = torch.linalg.norm(w_mean_t[:, 3:W_DIM], dim=-1).cpu().numpy().astype(np.float64)
+    res_ct, res_st, res_mst, o2 = [], [], [], 0
     for e in eps_l:
         T = len(e["xc"])
-        ft = np.linalg.norm(np.asarray(e["w_true_next"], np.float64).reshape(T, W_DIM)[:, :3], axis=-1)
+        wt_e = np.asarray(e["w_true_next"], np.float64).reshape(T, W_DIM)
+        ft = np.linalg.norm(wt_e[:, :3], axis=-1)
         r = ft - f_mean_hat[o2:o2 + T]
+        rm = np.linalg.norm(wt_e[:, 3:], axis=-1) - m_mean_hat[o2:o2 + T]
         o2 += T
         res_ct.append(r[ft >= 1.0])
         if bool(e.get("stop_force", False)):
             res_st.append(r[-1:])
+        if bool(e.get("stop_torque", False)):   # HANDOFF 17-T: |M_true| - |M_hat| on the cell TORQUE-stop step
+            res_mst.append(rm[-1:])
 
     def _rs(parts):
         v = np.concatenate(parts) if parts else np.zeros((0,))
         return {"n": int(v.size), "mean": round(float(v.mean()), 4) if v.size else None,
                 "median": round(float(np.median(v)), 4) if v.size else None}
     resid_absf = {"contact": _rs(res_ct), "stop": _rs(res_st)}
+    resid_absm = {"stop": _rs(res_mst)}
     resid_p = None
     if WM_PEAK:   # HANDOFF 18: p_true - p_hat (member mean) on contact steps (true p >= 1 N) and force-stop steps
         p_mean_hat = w_mean_t[:, W_DIM].cpu().numpy().astype(np.float64)
@@ -1212,6 +1300,7 @@ def force_telemetry(
         "wm_f_rmse_contact_n": frm["rmse"],  # |F| = |W[:3]|
         "wm_absf_resid_mean_member": resid_absf,  # HANDOFF 15: |F_true| - |F_hat_mean|, contact / force-stop steps
         "wm_p_resid_mean_member": resid_p,        # HANDOFF 18: p_true - p_hat_mean (None without the peak output)
+        "wm_absm_resid_mean_member": resid_absm,  # HANDOFF 17-T: |M_true| - |M_hat_mean| on torque-stop steps
         "n_contact_steps": n_ct,
         "wm_stop": merge_stop_agreement(stop_l),              # HANDOFF 14.1 stop: imagined reading over the cell limits
         "wm_stop_noisefree": merge_stop_agreement(stop_nf_l),  # diagnostic: the same test on the noise-free W_hat
@@ -1357,10 +1446,16 @@ def main() -> None:
     ap.add_argument("--online-eps-per-round", type=int, default=96)
     ap.add_argument("--workers", type=int, default=10)
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--stop-margin", action="store_true",
+                    help="HANDOFF 17-T A: imagined stop limits lowered by the WM's measured |F| / |M| shortfall")
+    ap.add_argument("--force-pen", action="store_true",
+                    help="HANDOFF 17-T B: per-step reward ramp -max(0, |F_hat| - 10 N) / 4.7 N")
     args = ap.parse_args()
 
     if not torch.cuda.is_available():
         raise RuntimeError("train_cam_dyna.py requires CUDA GPU")
+    if args.stop_margin and WM_PEAK:   # HANDOFF 17-T A is defined on the end-of-step |F|, not on the peak output
+        raise ValueError("--stop-margin is not defined with PIPER_WM_PEAK=1 (the margin is an |F| residual, not a peak one)")
     if args.rounds < 1 or args.horizon < 16 or args.online_eps_per_round < 1:
         raise ValueError("rounds >= 1, horizon >= 16, online_eps_per_round >= 1 required")
     if args.ppo_iters < 1 or args.ppo_batch < 2 or args.ppo_epochs < 1 or args.ppo_minibatches < 1:
@@ -1433,6 +1528,9 @@ def main() -> None:
             if "f_peak_next" not in raw_z:
                 raise ValueError(f"{states_path} has no 'f_peak_next' (PIPER_WM_PEAK=1): use the press-16 pool")
             z["f_peak_next"] = raw_z["f_peak_next"]
+        if args.stop_margin:   # HANDOFF 17-T A: the pool's stop steps for m_0
+            for _k in ("fmax_ax", "fmax_lat", "fail_torque"):
+                z[_k] = raw_z[_k]
     z["grasp"] = np.asarray(z["grasp"], dtype=np.int64)
     z["pin_mm"] = np.asarray(z["pin_mm"], dtype=np.float32)
     for _wk in ("w_true_next", "w_obs_next", "w_obs"):
@@ -1606,6 +1704,9 @@ def main() -> None:
     free_buf: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
     start_round = 0
     stats_initialized = False
+    # HANDOFF 17-T: variant switches (default off) and the stop margins (m_F N, m_M N m) of variant A
+    variant_17t = {"stop_margin": bool(args.stop_margin), "force_pen": bool(args.force_pen)}
+    stop_m: tuple[float, float] = (0.0, 0.0)
     state_path = out_dir / "train_state.pt"
     metrics_path = out_dir / "metrics.jsonl"
 
@@ -1629,6 +1730,11 @@ def main() -> None:
         _rc_ck = ck.get("reward_cfg", asdict(RewardCfg()))   # pre-16 states: the old (default) reward
         if _rc_ck != asdict(rew_cfg):
             raise ValueError(f"Resume reward_cfg mismatch: checkpoint={_rc_ck!r} vs {asdict(rew_cfg)!r}")
+        _v_ck = ck.get("variant_17t", {"stop_margin": False, "force_pen": False})
+        if _v_ck != variant_17t:
+            raise ValueError(f"Resume 17-T variant mismatch: checkpoint={_v_ck!r} vs args={variant_17t!r}")
+        if args.stop_margin:
+            stop_m = (float(ck["stop_margin"][0]), float(ck["stop_margin"][1]))
         _check_policy_obs_dim(ck["policy"], f"resume {state_path}")
         for _sk in ("w_scale", "w_obs_scale"):
             check_w_scale(ck.get("wm_bundle", {}).get("state_dict", {}).get(_sk), where=f"resume {state_path} WM {_sk}",
@@ -1742,7 +1848,14 @@ def main() -> None:
                 f"({time.time() - t_r0:.1f}s)",
                 flush=True,
             )
-            _append_jsonl({"stage": "wm_r0", **wm_val_r0, "info": r0_info, "gate0": g0_r0}, metrics_path)
+            m0_info = None
+            if args.stop_margin:   # HANDOFF 17-T A: m_0 on the offline pool's stop steps (train grasps)
+                m0_info = pool_stop_residuals(wm, z, ~is_test, device)
+                stop_m = _clip_margins(m0_info["force"]["mean"], m0_info["torque"]["mean"], (0.0, 0.0))
+                m0_info["margin"] = [round(stop_m[0], 4), round(stop_m[1], 5)]
+                print(f"[17-T A] m_0 from the pool: {m0_info}", flush=True)
+            _append_jsonl({"stage": "wm_r0", **wm_val_r0, "info": r0_info, "gate0": g0_r0,
+                           **({"stop_margin_r0": m0_info} if m0_info is not None else {})}, metrics_path)
 
         # Initialize normalization stats BEFORE Round 0 rollout collection (guaranteeing ratio==1.0 on Round 0)
         if not stats_initialized:
@@ -1759,6 +1872,8 @@ def main() -> None:
                 device=device,
                 explore_random=True,
                 log_std_max=log_std_max,
+                stop_margin=(stop_m if args.stop_margin else None),
+                force_pen=bool(args.force_pen),
             )
             _alive_m = exp_batch["alive"].reshape(-1) > 0.5  # PiPER: stats over real (pre-termination) steps only
             xg_flat = exp_batch["obs"].reshape(-1, POLICY_OBS_DIM)[_alive_m][:, :OBS_DIM]
@@ -1775,6 +1890,8 @@ def main() -> None:
         cfg_meta["rot_lever_mm"] = float(ROT_LEVER_MM)
         cfg_meta["xg0_box_mm"] = {"axial": [float(v) for v in XG0_AX_RANGE_MM], "lat_half": float(XG0_LAT_HALF_MM)}
         cfg_meta["limit_consts"] = dict(_LIMIT_CONSTS)
+        cfg_meta["variant_17t"] = {**variant_17t, "stop_margin_f_max_n": STOP_MARGIN_F_MAX_N,
+                                   "force_pen_safe_n": FPEN_SAFE_N, "force_pen_w": FPEN_W}
         cfg_meta["reward"] = ("r_t = r_t(v2) - w_f * |W_hat[:3]|_t (WM wrench, no noise); stops |W_hat[:3]| > 14.7 N or "
                               "|W_hat[3:]| > 1.91 N m; r_T / (1 - gamma) on the success / stop step (stop: no strict "
                               "+1); truncation at H bootstraps")
@@ -1804,6 +1921,7 @@ def main() -> None:
         for r_idx in range(start_round, int(args.rounds)):
             t_rd = time.time()
             ppo_logs = []
+            _stop_m_next = stop_m   # HANDOFF 17-T A: kept when the round has no sim stop step
 
             n_warmup_iters = int(args.ppo_iters) if (r_idx < critic_warmup_rounds) else 0
             for it_idx in range(int(args.ppo_iters)):
@@ -1820,6 +1938,8 @@ def main() -> None:
                     device=device,
                     explore_random=False,
                     log_std_max=log_std_max,
+                    stop_margin=(stop_m if args.stop_margin else None),
+                    force_pen=bool(args.force_pen),
                 )
                 is_wu_iter = it_idx < n_warmup_iters
                 up_info = ppo_update(
@@ -1885,6 +2005,11 @@ def main() -> None:
                         for o in ("success", "fail_force", "timeout")}}
                 real_res["outcome_by_eps_lat"] = _bins
                 real_res["force_tel"] = force_telemetry(wm, real_res.pop("tel_eps"), float(args.min_p), device)
+                if args.stop_margin:   # HANDOFF 17-T A: m_{r+1} from this round's sim stop steps (WM before its update)
+                    _ft = real_res["force_tel"] or {}
+                    _stop_m_next = _clip_margins(
+                        ((_ft.get("wm_absf_resid_mean_member") or {}).get("stop") or {}).get("mean"),
+                        ((_ft.get("wm_absm_resid_mean_member") or {}).get("stop") or {}).get("mean"), stop_m)
                 if real_res["trans"] is not None:
                     hx_o, hxc_o, cmd_o, cd_o, pn_o, dx_o, f_o = real_res["trans"]
                     if is_cat:
@@ -2015,6 +2140,7 @@ def main() -> None:
                         "force_stop_lat_rate", "torque_stop_rate", "timeout_rate", "mean_steps", "ik_fails",
                         "strict_true_vs_enc", "f_max_n", "force_tel",
                         "entry_stage_share", "entry_stage_share_encoder", "outcome_by_eps_lat",   # HANDOFF 16 / 16-L
+                        "f_max_success_n",                                                          # HANDOFF 17-T
                     )},
                     "n_errors": len(real_res["errors"]),
                     "errors": real_res["errors"][:10],
@@ -2027,6 +2153,10 @@ def main() -> None:
                 "gate0_actor_noforce": gate0_pol["policies"]["actor"],   # diagnostic: the run's reward (rew_cfg), no force cost or stop
                 "gate0_scrub_ghost15": gate0_pol["face_scrub_2mm"]["ghost_15_rate"],
             }
+            if args.stop_margin:   # HANDOFF 17-T A: margins used in this round's imagination and for the next one
+                rec_log["stop_margin"] = {"used": [round(stop_m[0], 4), round(stop_m[1], 5)],
+                                          "next": [round(_stop_m_next[0], 4), round(_stop_m_next[1], 5)]}
+                stop_m = _stop_m_next
             # Log metrics BEFORE committing train_state.pt so a crash can never skip a metrics row
             _append_jsonl(rec_log, metrics_path)
 
@@ -2039,6 +2169,8 @@ def main() -> None:
                 "limit_consts": dict(_LIMIT_CONSTS),
                 "obs_consts": dict(_OBS_CONSTS),
                 "reward_cfg": asdict(rew_cfg),
+                "variant_17t": dict(variant_17t),
+                "stop_margin": [float(stop_m[0]), float(stop_m[1])],
                 "completed_round": int(r_idx),
                 "policy": deploy_ck["policy"],
                 "critic": {k: v.detach().cpu().clone() for k, v in critic.state_dict().items()},
