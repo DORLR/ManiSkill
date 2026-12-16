@@ -18,11 +18,11 @@
 | stopmargin_s2 (18 rounds; r17) | 186,050 | 97.2 | 91.7 | 89.5 | 76.7 | 0.0 / 0.0 / 1.5 | 2.8 / 8.3 / 9.1 | PASS | PASS |
 | stopmargin_s2 (40 rounds; r23) | 230,107 | 99.4 | 90.3 | 90.6 | 83.3 | 0.0 / 0.0 / 0.4 | 0.6 / 9.7 / 9.1 | PASS | PASS |
 | ppo_warm_s0 (b414720; r0019) | 406651 | 13.3 | 15.3 | 9.8 | 11.7 | 0.0 / 0.0 / 0.7 | 86.7 / 84.7 / 89.5 | PASS | FAIL |
-| ppo_warm_s0 | running, at step 2,076,125 | | | | | | | | |
+| ppo_warm_s0 (end; r0106) | 2030390 | 60.0 | 59.7 | 64.9 | 44.4 | 0.0 / 1.4 / 2.2 | 40.0 / 38.9 / 33.0 | PASS | FAIL |
 | ppo_warm_s1 (b414720; r0017) | 357095 | 16.7 | 19.4 | 10.1 | 11.7 | 1.7 / 2.8 / 3.3 | 81.7 / 77.8 / 86.6 | FAIL | FAIL |
-| ppo_warm_s1 | running, at step 584,538 | | | | | | | | |
+| ppo_warm_s1 | running, at step 849,718 | | | | | | | | |
 | ppo_warm_s2 (b414720; r0015) | 316114 | 6.7 | 5.6 | 11.2 | 11.1 | 1.1 / 1.4 / 0.0 | 92.2 / 93.1 / 88.8 | PASS | FAIL |
-| ppo_warm_s2 | running, at step 1,020,016 | | | | | | | | |
+| ppo_warm_s2 | running, at step 1,259,870 | | | | | | | | |
 
 **Which bars pass (measured-parameter sim, locked suites, headline budget N_r <= 414,720):**
 - Variant A (stop margin), seeds 0, 1 and 2: **bar 1 PASS, bar 2 PASS** on every seed (force stops <= 1.4 % on
@@ -37,7 +37,7 @@
   baseline 89.4 % (190,167).
 - Sample efficiency on the dev-selection metric (dev + dev_inj pooled 4-port macro success, same episodes for
   both): best value among checkpoints within each budget of real online steps (`results_piper_s17/bar3.md`, curve
-  points there; updated 06:53 Toronto, PPO s1 / s2 still running):
+  points there; updated 07:23 Toronto, PPO s1 / s2 still running):
 
 | run | best dev macro, <= 100,000 steps | best dev macro, <= 200,000 steps | best dev macro, <= 414,720 steps | max steps | best overall |
 |---|---|---|---|---|---|
@@ -49,11 +49,8 @@
 | ppo_warm_s1 | 0.067 | 0.085 | 0.102 | 397,901 | 0.102 |
 | ppo_warm_s2 | 0.033 | 0.090 | 0.100 | 817,750 | 0.192 |
 
-- baseline: best dev macro 0.840 at 190,167 real steps; PPO steps to reach it: ppo_warm_s0: not reached by 2,061,381 steps (ratio > 10.8x); ppo_warm_s1: not reached by 397,901 steps (ratio > 2.1x); ppo_warm_s2: not reached by 817,750 steps (ratio > 4.3x)
-- stopmargin_s0: best dev macro 0.906 at 378,018 real steps; PPO steps to reach it: ppo_warm_s0: not reached by 2,061,381 steps (ratio > 5.5x); ppo_warm_s1: not reached by 397,901 steps (ratio > 1.1x); ppo_warm_s2: not reached by 817,750 steps (ratio > 2.2x)
-- stopmargin_s1: best dev macro 0.881 at 325,557 real steps; PPO steps to reach it: ppo_warm_s0: not reached by 2,061,381 steps (ratio > 6.3x); ppo_warm_s1: not reached by 397,901 steps (ratio > 1.2x); ppo_warm_s2: not reached by 817,750 steps (ratio > 2.5x)
-- stopmargin_s2: best dev macro 0.919 at 230,107 real steps; PPO steps to reach it: ppo_warm_s0: not reached by 2,061,381 steps (ratio > 9.0x); ppo_warm_s1: not reached by 397,901 steps (ratio > 1.7x); ppo_warm_s2: not reached by 817,750 steps (ratio > 3.6x)
-
+- PPO seed 0 at the end of its budget (dev-selected r0106, 2,030,390 steps): test 60.0 %, unseen_f 59.7 %, unseen_g
+  64.9 %, test_inj 44.4 %; force stops 0.0 / 1.4 / 2.2 %, time-outs 40 / 39 / 33 %.
 - Ratio (PPO steps to reach our dev level / our steps), printed, no pass/fail: PPO seed 0 ran the full 2,073,600
   steps and did not reach any of our four runs' levels (its best 0.521, still rising): ratio > 5.5x (A s0) to
   > 10.8x (baseline); > 9.0x for the best run A s2 (0.919 at 230,107 steps).

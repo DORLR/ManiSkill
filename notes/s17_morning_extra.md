@@ -11,7 +11,7 @@
   baseline 89.4 % (190,167).
 - Sample efficiency on the dev-selection metric (dev + dev_inj pooled 4-port macro success, same episodes for
   both): best value among checkpoints within each budget of real online steps (`results_piper_s17/bar3.md`, curve
-  points there; updated 06:53 Toronto, PPO s1 / s2 still running):
+  points there; updated 07:23 Toronto, PPO s1 / s2 still running):
 
 | run | best dev macro, <= 100,000 steps | best dev macro, <= 200,000 steps | best dev macro, <= 414,720 steps | max steps | best overall |
 |---|---|---|---|---|---|
@@ -23,11 +23,8 @@
 | ppo_warm_s1 | 0.067 | 0.085 | 0.102 | 397,901 | 0.102 |
 | ppo_warm_s2 | 0.033 | 0.090 | 0.100 | 817,750 | 0.192 |
 
-- baseline: best dev macro 0.840 at 190,167 real steps; PPO steps to reach it: ppo_warm_s0: not reached by 2,061,381 steps (ratio > 10.8x); ppo_warm_s1: not reached by 397,901 steps (ratio > 2.1x); ppo_warm_s2: not reached by 817,750 steps (ratio > 4.3x)
-- stopmargin_s0: best dev macro 0.906 at 378,018 real steps; PPO steps to reach it: ppo_warm_s0: not reached by 2,061,381 steps (ratio > 5.5x); ppo_warm_s1: not reached by 397,901 steps (ratio > 1.1x); ppo_warm_s2: not reached by 817,750 steps (ratio > 2.2x)
-- stopmargin_s1: best dev macro 0.881 at 325,557 real steps; PPO steps to reach it: ppo_warm_s0: not reached by 2,061,381 steps (ratio > 6.3x); ppo_warm_s1: not reached by 397,901 steps (ratio > 1.2x); ppo_warm_s2: not reached by 817,750 steps (ratio > 2.5x)
-- stopmargin_s2: best dev macro 0.919 at 230,107 real steps; PPO steps to reach it: ppo_warm_s0: not reached by 2,061,381 steps (ratio > 9.0x); ppo_warm_s1: not reached by 397,901 steps (ratio > 1.7x); ppo_warm_s2: not reached by 817,750 steps (ratio > 3.6x)
-
+- PPO seed 0 at the end of its budget (dev-selected r0106, 2,030,390 steps): test 60.0 %, unseen_f 59.7 %, unseen_g
+  64.9 %, test_inj 44.4 %; force stops 0.0 / 1.4 / 2.2 %, time-outs 40 / 39 / 33 %.
 - Ratio (PPO steps to reach our dev level / our steps), printed, no pass/fail: PPO seed 0 ran the full 2,073,600
   steps and did not reach any of our four runs' levels (its best 0.521, still rising): ratio > 5.5x (A s0) to
   > 10.8x (baseline); > 9.0x for the best run A s2 (0.919 at 230,107 steps).

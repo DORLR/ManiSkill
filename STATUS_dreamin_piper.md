@@ -298,3 +298,7 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
     steps / ours > 5.5-10.8x (lower bounds; not reached). Its final evaluation (end) running.
   - ppo_warm_s1 at 414,720 (r0017): test 16.7 %, unseen_f 19.4 %, unseen_g 10.1 %; chunk 2 running. s2 1.02M.
   - Frozen-WM P1: round 11 of 40.
+- 2026-12-16 07:23 Toronto check.
+  - ppo_warm_s0 done 07:00: end (r0106, 2,030,390 steps) test 60.0 %, unseen_f 59.7 %, unseen_g 64.9 %.
+  - ppo_warm_s1 849k steps (dev chunk 2), s2 1.26M (dev chunk 3).
+  - Frozen-WM P1 round 15 of 40 (~7.5 min per round now) -> ~10:30-11:00. P2 / P3 not started (DECISIONS 68).
