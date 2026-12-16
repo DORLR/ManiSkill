@@ -1,6 +1,13 @@
 # REPORT Section 16 (16-R reward, Cont seeds 0/1/2) — RUNNING
 
-Status: s0 and s1 launched 18:52 Toronto (2026-12-15); s2 starts when the first slot frees (the third slot runs Section 18 s0).
+Status: s0 running to 24 rounds (launched 18:52 Toronto, 2026-12-15).
+
+**Seed 1 stopped, seed 2 cancelled (Qingxin's decision, HANDOFF 19, 20:27).**
+- `cont_mse_s1` was stopped after round 13 (14 rounds logged). Its logs and checkpoints are kept.
+- Seed 2 never started. The coordinator skipped it via a marker file, `runs_piper_s16/cont_mse_s2/ckpt_r23.pt`, which
+  is not a checkpoint.
+- Seed 0's dev selection and final evaluation run on their own once it finishes (`dreamin/scripts/s16_s0_eval.sh`).
+  The coordinator skips them because seed 1 counts as a failed run there.
 
 ## 0. What changed vs Section 15 Cont (one change: the reward)
 - **Reward (16-R).** r = −0.05·e_in − 0.05·|d| − 0.025·tilt + 1·[success] − 0.0025·|r_pred| − 0.02·|F̂|, where:
