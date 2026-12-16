@@ -257,3 +257,9 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   - ppo_warm_s0 chunk 1 done 03:12 (427,460 real steps, 20 updates; online success 15 %, 1-6 % force stops, ~80 %
     time-outs); dev sweep of its checkpoints <= 414,720 running, then final eval at 414,720.
   - A s0 dev sweep running (since 02:51, 5 workers). A s1 r35 (98 %), A s2 r32 (99 %): both end training ~04:00.
+- 2026-12-16 03:53 Toronto check.
+  - All four 40-round runs finished training (A s1 03:36, A s2 03:49); dev sweeps running for A s0 (since 02:51,
+    5 workers), A s1 (10), A s2 (6).
+  - ppo_warm_s0 at <= 414,720 real steps (dev-selected r0019, 406,651 steps): test 13.3 %, unseen_f 15.3 %, unseen_g
+    9.8 %, test_inj 11.7 %; force stops 0-0.7 %, time-outs 85-90 %. Ours (baseline) at 190,167 steps: 89.4 % test.
+    Chunk 2 training (to 829,440) running.

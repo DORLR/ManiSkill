@@ -8,10 +8,11 @@
 | baseline (N_r <= 414,720 (headline); r24) | 190,167 | 89.4 | 86.1 | 88.8 | 76.1 | 8.9 / 12.5 / 7.6 | 1.7 / 1.4 / 3.6 | FAIL | PASS |
 | baseline (18 rounds; r17) | 142,185 | 66.7 | 62.5 | 69.9 | 53.3 | 32.8 / 36.1 / 25.7 | 0.6 / 1.4 / 4.3 | FAIL | FAIL |
 | baseline (40 rounds; r24) | 190,167 | 89.4 | 86.1 | 88.8 | 76.1 | 8.9 / 12.5 / 7.6 | 1.7 / 1.4 / 3.6 | FAIL | PASS |
-| stopmargin_s0 | running, at round 39 (411,676 real steps) | | | | | | | | |
-| stopmargin_s1 | running, at round 35 (350,415 real steps) | | | | | | | | |
-| stopmargin_s2 | running, at round 32 (292,074 real steps) | | | | | | | | |
-| ppo_warm_s0 | running, at step 427,460 | | | | | | | | |
+| stopmargin_s0 | training done, dev selection / final evaluation running, at round 39 (411,676 real steps) | | | | | | | | |
+| stopmargin_s1 | training done, dev selection / final evaluation running, at round 39 (376,958 real steps) | | | | | | | | |
+| stopmargin_s2 | training done, dev selection / final evaluation running, at round 39 (341,470 real steps) | | | | | | | | |
+| ppo_warm_s0 (b414720; r0019) | 406651 | 13.3 | 15.3 | 9.8 | 11.7 | 0.0 / 0.0 / 0.7 | 86.7 / 84.7 / 89.5 | PASS | FAIL |
+| ppo_warm_s0 | running, at step 549,537 | | | | | | | | |
 | ppo_warm_s1 | not started | | | | | | | | |
 | ppo_warm_s2 | not started | | | | | | | | |
 

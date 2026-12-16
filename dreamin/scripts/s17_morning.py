@@ -60,7 +60,9 @@ def main():
         fe_p = res / "final_eval.json"
         if not fe_p.is_file():
             n = rds[-1] if rds else (None, 0)
-            lines.append(f"| {name} | running, at round {n[0]} ({n[1]:,.0f} real steps) | | | | | | | | |")
+            st = "training done, dev selection / final evaluation running" if (R / "runs_piper_s17" / run /
+                                                                                 "ckpt_r39.pt").is_file() else "running"
+            lines.append(f"| {name} | {st}, at round {n[0]} ({n[1]:,.0f} real steps) | | | | | | | | |")
             continue
         fe = json.loads(fe_p.read_text())
         steps_by_round = dict(rds)
