@@ -29,11 +29,11 @@ import sys, torch
 from pathlib import Path
 out, lo, hi, name = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 if lo < 0:
-    print(f"{name}@u_bc={out / 'ckpt_bc.pt'}")
+    print(f"{name}@bc={out / 'ckpt_bc.pt'}")
 for p in sorted(out.glob("ckpt_u*.pt")):
     s = int(torch.load(p, map_location="cpu", weights_only=False)["steps"])
-    if max(lo, 0) < s <= hi or (lo < 0 and s == 0):
-        print(f"{name}@{p.stem[5:]}={p}")
+    if max(lo, 0) < s <= hi or (lo < 0 and s == 0 and p.stem != "ckpt_u0000"):
+        print(f"{name}@r{p.stem[6:]}={p}")   # tag rNNNN: v2_select_dev tie-break "later wins" as for ours
 P
 }
 final() {   # $1 tag, $2 selected json

@@ -1,5 +1,21 @@
 # REPORT Section 17 — training in the dead-zone sim (Section 15 Cont, seed 0) — RUNNING
 
+<!-- MORNING-TABLE-START -->
+## Morning table (HANDOFF 17-Z): acceptance bars, measured-parameter sim, locked suites
+
+| run (budget, ckpt) | real online steps | test % | unseen_f % | unseen_g % | test_inj % | force stop % (test / unseen_f / unseen_g) | time-out % (test / unseen_f / unseen_g) | bar 1 (<3 %) | bar 2 (>70 % both unseen) |
+|---|---|---|---|---|---|---|---|---|---|
+| baseline | running, at round 30 (226,549 real steps) | | | | | | | | |
+| stopmargin_s0 | running, at round 22 (291,513 real steps) | | | | | | | | |
+| stopmargin_s1 | running, at round 10 (172,709 real steps) | | | | | | | | |
+| stopmargin_s2 | running, at round 8 (109,118 real steps) | | | | | | | | |
+| ppo_warm_s0 | not started | | | | | | | | |
+| ppo_warm_s1 | not started | | | | | | | | |
+| ppo_warm_s2 | not started | | | | | | | | |
+
+
+<!-- MORNING-TABLE-END -->
+
 Status: relaunched 21:08 Toronto (2026-12-15) per 17-R. Earlier launches stopped during pool collection, with no pool
 written: 20:46 (before 17-P), log in `runs_piper_s17/logs_stopped_2046`; 21:04 (with the 17-Q error law, withdrawn), log
 in `runs_piper_s17/logs_stopped_2104_eps17`. Script: `dreamin/scripts/s17_pipeline.sh` (tmux `qingxin-s17`).
