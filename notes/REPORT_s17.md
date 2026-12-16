@@ -42,7 +42,27 @@ in `runs_piper_s17/logs_stopped_2104_eps17`. Script: `dreamin/scripts/s17_pipeli
   - Collapse = success, contact, tip-inside or any face_rel coverage bin below 50 % of the old pool → stop and report.
 
 ## 1. Scripted-controller check (new pool vs old pool)
-(pending: `results_piper_s17/pool_check.json`)
+**Passed, no collapse.**
+- Pool: `data/piper_train_states_s17_press16.npz`, collected 21:08–21:15 (405 s, 10 workers).
+- Same collector, seed and press-16 settings as the old pool. The collector ran with `PIPER_SIM17=1` (checked in the
+  process environment). Goal error: the 5 mm disc (pool meta `eps_sampler`).
+- Check: `results_piper_s17/pool_check.json`. Old = `piper_train_states_s13_press16` (old sim); new = dead-zone sim.
+
+| quantity | old pool | new pool | new / old |
+|---|---|---|---|
+| success trajectories | 227 | 248 | 1.09 |
+| of which by hole entry | 208 | 224 | 1.08 |
+| force-stop trajectories | 479 | 453 | 0.95 |
+| contact rows | 29,444 | 31,621 | 1.07 |
+| rows with tip inside the hole | 7,133 | 7,548 | 1.06 |
+| IK failures | 35 | 26 | — |
+| face_rel < −10 mm (rows) | 17,673 | 17,754 | 1.00 |
+| face_rel −10 to −2 mm | 67,964 | 64,811 | 0.95 |
+| face_rel −2 to 0 mm | 31,626 | 33,289 | 1.05 |
+| face_rel ≥ 0 mm | 36,337 | 37,746 | 1.04 |
+
+The scripted controller does about as well in the new sim (slightly more successes and fewer force stops), and the
+coverage over approach depth is unchanged. The new arm model does not break the scripted insertion.
 
 ## 2. The Section 15 r17 policy in the new sim (no retraining)
 (pending: 4 suites, 5 mm disc goal error; old-sim reference: test 72.8 %,

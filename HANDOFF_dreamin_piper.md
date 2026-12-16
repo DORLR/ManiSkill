@@ -724,3 +724,17 @@ Use the new law everywhere in the Section 17 pipeline: pool, online episodes, im
 evaluation. Evaluation suites: the four suites with the new law are the main result; ALSO run the old area-uniform
 5 mm `test` suite as a secondary "wide error" line so it can be compared with the 72.8 %. Evaluate the Section 15 r17
 policy in the new sim under both laws as well. Then continue the 17-L/17-P pipeline without asking.
+
+### 17-R. Withdraw 17-Q (Qingxin, 2026-12-15 21:15 Toronto)
+
+The user rejected the 17-Q measurement: the scatter of a printed marker over viewpoints is a check of the calibration
+chain (camera + mount + arm), not the accuracy of estimating the port pose. It is a lower bound only and must not set
+the goal-estimate error. So:
+
+- Main line of Section 17: goal-estimate error law back to the original area-uniform 5 mm disc (`PIPER_EPS17` off).
+  Stop the pool collection started 21:04 with `PIPER_EPS17=1` (your own process), delete that partial pool, restart
+  with `PIPER_SIM17=1` only. Everything else of 17-L / 17-P stays (dead zone, delay, sensor noise).
+- Keep the `PIPER_EPS17` switch in the code, default off. In the final evaluation add ONE secondary line with it on,
+  labelled "calibration-chain error only (lower bound, not a pose-estimate accuracy)". It is never the headline.
+- A real number for the goal-estimate error is still missing. It needs the actual port estimate compared with the
+  encoder pose of the seated plug. Until it exists the 5 mm disc stays.
