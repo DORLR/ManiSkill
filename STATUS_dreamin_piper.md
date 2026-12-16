@@ -142,3 +142,15 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
 - 2026-12-15 07:15 Toronto: extra press-16 run done (training 06:57, eval 07:12): test 0.517 (cont_mse_s0 on the normal
   pool: 0.478); force stops unchanged (~0.46-0.6), WM stop recall still ~0 -> data alone does not close the gap.
   ALL WORK DONE; nothing running from this session. Report final: notes/MORNING_REPORT.md.
+
+## 2026-12-15 19:25 — Sections 15 / 16 / 18 (status refreshed)
+- **Section 15:** Cont s0 final. Dev selection picked r17. Test **72.8 %**, test_inj 50.6 %, unseen_f 54.2 %, unseen_g
+  67.4 %. The Section 14.2 ppo48 run scored 57.2 % on test. Cat runs stopped at 18:30 by Qingxin's decision (16-L):
+  mp03 after r12, mp15 after r11. See `notes/REPORT_s15.md`.
+- **Section 16 (16-R reward, d_in = L − 1 mm, 24 rounds):** Cont s0 and s1 running since 18:52 in `runs_piper_s16`.
+  s2 starts when the first slot frees. See `notes/REPORT_s16.md`.
+- **Section 18 (Section 13 peak output on the 16-R reward):** Cont s0 running since 19:14 in `runs_piper_s18`.
+  Offline stop check: recall 0.77 / precision 0.79 (Section 13: 0.79 / 0.78). See `notes/REPORT_s18.md`.
+- **Coordinator:** tmux `qingxin-slots` runs `dreamin/scripts/piper_slots_s16_s18.sh` (three 10-worker slots, then the
+  dev sweeps and final evals). Logs: `runs_piper_s16/logs/`, `runs_piper_s18/logs/`.
+- **Section 17 (sim arm dead zone + fitted delay):** prepare only, in progress next. No pipeline until Qingxin's go.
