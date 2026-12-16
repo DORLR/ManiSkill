@@ -90,6 +90,8 @@ from blindins.core import (  # noqa: E402
     insertion_depth,
     tick_reading_stops,
     wm_force_target,
+    WM_PEAK,
+    imagined_peak_stop,
     WM_F_DIM,
     WM_EXTRA_DIM,
     reward,
@@ -130,7 +132,9 @@ _OBS_CONSTS = {"policy_obs_dim": int(POLICY_OBS_DIM), "w_dim": int(W_DIM),
                             "sigma_M^2 I3)), W_obs_0 = b_ep + n; policy dims 6..11 = W_obs / WM w_obs_scale (std W_obs); "
                             "WM loss on W / w_scale, w_scale = max(std W_true, floor)",
                "w_scale_floor": [round(float(v), 6) for v in W_SCALE_FLOOR],
-               "wm_force_target": "W_true (6), end of step (HANDOFF 14.1); imagined stop: any of 5 readings W_hat + b + n_k",
+               "wm_force_target": ("[W_true (6), p = per-step noise-free peak stop force]; imagined force stop max_k "
+                                   "(p_hat + n_k) > 14.7 N, torque on 5 readings (HANDOFF 18 = 13)") if WM_PEAK else
+                                  "W_true (6), end of step (HANDOFF 14.1); imagined stop: any of 5 readings W_hat + b + n_k",
                "wm_extra_input": "W_obs_t = noisy reading at the start of the step (imagination: own imagined reading)",
                "wm_online_batch": "0.40 offline quad_balance + 0.25 online face_strata + 0.25 newest-round uniform + "
                                   "rest online uniform (HANDOFF 15)"}
@@ -486,6 +490,8 @@ def collect_imagined_rollout(
             # HANDOFF 14.1 + 5 readings per step (Qingxin 12-15): 5 imagined readings W_hat + b_ep + n_k against the
             # cell limits (any crossing stops, like the cell's 5 ticks); the last one is the policy's next input
             fstop_t, tstop_t, w_read = tick_reading_stops(w_hat, w_sigma, w_bias, float(F_STOP_N), float(TORQUE_STOP_NM))
+            if WM_PEAK:   # HANDOFF 18 (= 13): force stop on the predicted per-step peak with per-tick sensor noise
+                fstop_t = imagined_peak_stop(f_hat[:, W_DIM], w_sigma, w_bias, float(F_STOP_N))
             fail_t = fstop_t | tstop_t
             strict_t = strict_pose(xn_new, pin)
             succ_t = strict_t & ~fail_t  # HANDOFF 9.2: both on one step -> failure
@@ -848,7 +854,8 @@ def _real_rollout_worker(job: tuple) -> dict:
                         out["cmd"].append(xc_traj[t0])
                         out["pin"].append(L_mm)
                         out["dx"].append(x_traj[t0 + 1] - x_traj[t0])
-                        out["f"].append(w_true_next[t0])                                               # W (14.1)
+                        out["f"].append(np.r_[w_true_next[t0], f_peak_next[t0]].astype(np.float32) if WM_PEAK
+                                        else w_true_next[t0])                          # W (14.1) [+ p, HANDOFF 18]
                         out["cond"].append(w_obs_now[t0])                                              # WM input W_obs_t
             # Also record contact-free steps to validate & refit the linear free-space anchor (r_pred) online
             if T_ep >= 2:
@@ -1121,8 +1128,7 @@ def force_telemetry(
     finally:
         if was_tr:
             wm.train()
-    # HANDOFF 13: predicted force stop = max_k (p_hat + n_k) > 14.7 N with each episode's own sensor model
-    # (sigma_F, offset); torque stop unchanged (|W_hat[3:]| > 1.91 N m)
+    # each episode's own sensor model (sigma_F, offset) for the predicted stops below
     sig_l, off_l = [], []
     for e in eps_l:
         T = len(e["xc"])
@@ -1134,7 +1140,11 @@ def force_telemetry(
     # HANDOFF 14.1: predicted stop = the imagined reading W_hat + offset + noise (this episode's sensor model) over the
     # cell limits; diagnostic: the same test on the noise-free W_hat
     fstop_p, tstop_p, _ = tick_reading_stops(w_pred_t[:, :W_DIM], sig_t, off_t, float(F_STOP_N), float(TORQUE_STOP_NM))
+    if WM_PEAK:   # HANDOFF 18 (= 13): predicted force stop = max_k (p_hat + n_k) > 14.7 N, this episode's sensor model
+        fstop_p = imagined_peak_stop(w_pred_t[:, W_DIM], sig_t, off_t, float(F_STOP_N))
     fstop_nf, tstop_nf = reading_stops(w_pred_t[:, :W_DIM], float(F_STOP_N), float(TORQUE_STOP_NM))
+    if WM_PEAK:   # noise-free diagnostic mirrors the active force stop: p_hat > 14.7 N (DECISIONS 34)
+        fstop_nf = w_pred_t[:, W_DIM] > float(F_STOP_N)
     stop_pred = (fstop_p | tstop_p).cpu().numpy()
     stop_pred_nf = (fstop_nf | tstop_nf).cpu().numpy()
     w_pred = w_pred_t[:, :W_DIM].cpu().numpy().astype(np.float64)
@@ -1174,6 +1184,19 @@ def force_telemetry(
         return {"n": int(v.size), "mean": round(float(v.mean()), 4) if v.size else None,
                 "median": round(float(np.median(v)), 4) if v.size else None}
     resid_absf = {"contact": _rs(res_ct), "stop": _rs(res_st)}
+    resid_p = None
+    if WM_PEAK:   # HANDOFF 18: p_true - p_hat (member mean) on contact steps (true p >= 1 N) and force-stop steps
+        p_mean_hat = w_mean_t[:, W_DIM].cpu().numpy().astype(np.float64)
+        pc, ps, o3 = [], [], 0
+        for e in eps_l:
+            T = len(e["xc"])
+            pt = np.asarray(e["f_peak_next"], np.float64).reshape(T)
+            r = pt - p_mean_hat[o3:o3 + T]
+            o3 += T
+            pc.append(r[pt >= 1.0])
+            if bool(e.get("stop_force", False)):
+                ps.append(r[-1:])
+        resid_p = {"contact": _rs(pc), "stop": _rs(ps)}
     wrm = merge_wrench_contact_rmse(w_rm_l)
     frm = merge_contact_rmse(f_rm_l)
     mcf = merge_mean_contact_force(mcf_l)
@@ -1184,6 +1207,7 @@ def force_telemetry(
         "wm_w_bias_contact": wrm["bias"],
         "wm_f_rmse_contact_n": frm["rmse"],  # |F| = |W[:3]|
         "wm_absf_resid_mean_member": resid_absf,  # HANDOFF 15: |F_true| - |F_hat_mean|, contact / force-stop steps
+        "wm_p_resid_mean_member": resid_p,        # HANDOFF 18: p_true - p_hat_mean (None without the peak output)
         "n_contact_steps": n_ct,
         "wm_stop": merge_stop_agreement(stop_l),              # HANDOFF 14.1 stop: imagined reading over the cell limits
         "wm_stop_noisefree": merge_stop_agreement(stop_nf_l),  # diagnostic: the same test on the noise-free W_hat
@@ -1401,13 +1425,21 @@ def main() -> None:
                                  f"re-collect the pool")
         z = {k: raw_z[k] for k in ("x", "xc", "dx", "traj", "t", "grasp", "port", "pin_mm", "w_true_next",
                                    "w_obs_next", "w_obs")}
+        if WM_PEAK:   # HANDOFF 18 (= 13): the per-step noise-free peak label
+            if "f_peak_next" not in raw_z:
+                raise ValueError(f"{states_path} has no 'f_peak_next' (PIPER_WM_PEAK=1): use the press-16 pool")
+            z["f_peak_next"] = raw_z["f_peak_next"]
     z["grasp"] = np.asarray(z["grasp"], dtype=np.int64)
     z["pin_mm"] = np.asarray(z["pin_mm"], dtype=np.float32)
     for _wk in ("w_true_next", "w_obs_next", "w_obs"):
         z[_wk] = np.asarray(z[_wk], dtype=np.float32)
         if z[_wk].shape != (len(z["x"]), W_DIM) or not bool(np.isfinite(z[_wk]).all()):
             raise ValueError(f"{states_path}: {_wk} must be finite ({len(z['x'])}, {W_DIM}), got {z[_wk].shape}")
-    z["wm_f"] = wm_force_target(z["w_true_next"])   # WM force target W (HANDOFF 14.1: no peak output)
+    if WM_PEAK:   # HANDOFF 18: [W, p] target; the pool's per-step noise-free peak
+        z["f_peak_next"] = np.asarray(z["f_peak_next"], dtype=np.float32).reshape(-1)
+        if z["f_peak_next"].shape != (len(z["x"]),) or not bool(np.isfinite(z["f_peak_next"]).all()):
+            raise ValueError(f"{states_path}: f_peak_next must be finite ({len(z['x'])},), got {z['f_peak_next'].shape}")
+    z["wm_f"] = wm_force_target(z["w_true_next"], z.get("f_peak_next") if WM_PEAK else None)   # W [+ p, HANDOFF 18]
     cond = z["w_obs"]  # WM extra input = W_obs_t, the reading at the start of the step (Qingxin 12-15)
     is_test = ~np.isin(z["grasp"], list(split_gids["train"]))
     assert_test_split_integrity(z, is_test, split_gids=split_gids)

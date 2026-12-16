@@ -27,6 +27,8 @@ def rows(path: Path):
             "entry": ro.get("entry_stage_share"), "tout": ro.get("timeout_rate"),
             "res_ct": (ft.get("wm_absf_resid_mean_member") or {}).get("contact", {}).get("mean"),
             "res_st": (ft.get("wm_absf_resid_mean_member") or {}).get("stop", {}).get("mean"),
+            "p_st": (ft.get("wm_p_resid_mean_member") or {}).get("stop", {}).get("mean"),   # HANDOFF 18
+            "bins": ro.get("outcome_by_eps_lat"),                                            # HANDOFF 16-L
         }
 
 
@@ -41,12 +43,19 @@ def main():
         print(f"\n#### {n}\n")
         print("| round | success | force stop (ax/lat) | torque stop | img success | img force stop | img torque stop | "
               "stop recall/prec exact | stop recall/prec +-2 | mean contact F (N) | sliding mm/ep | critic EV | PPO KL | "
-              "policy std | img ghost 1.5 mm | |F| resid contact | |F| resid stop | entry stage share | time-out |")
-        print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+              "policy std | img ghost 1.5 mm | |F| resid contact | |F| resid stop | entry stage share | time-out | p resid stop |")
+        print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
         for r in rows(root / n / "metrics.jsonl"):
             print(f"| {r['round']} | {fmt(r['succ'])} | {fmt(r['ff'])} ({fmt(r['ff_ax'])}/{fmt(r['ff_lat'])}) | "
                   f"{fmt(r['tf'])} | {fmt(r['img_succ'])} | {fmt(r['img_ff'])} | {fmt(r['img_tf'])} | {fmt(r['rec'])}/{fmt(r['pre'])} | {fmt(r['rec2'])}/{fmt(r['pre2'])} | {fmt(r['F'], 1)} | "
-                  f"{fmt(r['slide'], 1)} | {fmt(r['v_ev'])} | {fmt(r['kl'], 4)} | {fmt(r['std'], 3)} | {fmt(r['ghost'])} | {fmt(r['res_ct'])} | {fmt(r['res_st'])} | {fmt(r['entry'])} | {fmt(r['tout'])} |")
+                  f"{fmt(r['slide'], 1)} | {fmt(r['v_ev'])} | {fmt(r['kl'], 4)} | {fmt(r['std'], 3)} | {fmt(r['ghost'])} | {fmt(r['res_ct'])} | {fmt(r['res_st'])} | {fmt(r['entry'])} | {fmt(r['tout'])} | {fmt(r['p_st'])} |")
+        print("\nOutcome split per goal-estimate lateral error bin: n, success / force stop / time-out\n")
+        print("| round | 0-2 mm | 2-3 mm | 3-4 mm | 4-5 mm |\n|---|---|---|---|---|")
+        for r in rows(root / n / "metrics.jsonl"):
+            b = r["bins"] or {}
+            cell = lambda k: "-" if not b.get(k) or not b[k]["n"] else \
+                f"{b[k]['n']}: {fmt(b[k]['success'])}/{fmt(b[k]['fail_force'])}/{fmt(b[k]['timeout'])}"
+            print(f"| {r['round']} | {cell('0-2')} | {cell('2-3')} | {cell('3-4')} | {cell('4-5')} |")
 
 
 if __name__ == "__main__":

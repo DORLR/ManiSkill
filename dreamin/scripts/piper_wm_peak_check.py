@@ -92,6 +92,11 @@ def main():
         p_true = torch.as_tensor(z["f_peak_next"], dtype=torch.float32)
         preds["peak_imagined"] = imagined_peak_stop_13(f_hat[:, W_DIM], sigma, b)
         preds["oracle_true_p"] = imagined_peak_stop_13(p_true, sigma, b)
+        preds["noisefree_p_hat"] = (f_hat[:, W_DIM] > float(F_STOP_N)).numpy()   # Section 13 'noisefree'
+        # HANDOFF 18 law (the run's stop): peak force stop OR torque on any of the 5 imagined readings
+        _t5 = np.logical_or.reduce([reading_stops(w_hat + b + torch.randn_like(w_hat) * sigma, *thr)[1].numpy()
+                                    for _ in range(5)])
+        preds["s18_peak_or_torque5"] = preds["peak_imagined"] | _t5
     stop_true = (z["fmax_ax"] > F_STOP_N) | (z["fmax_lat"] > F_STOP_N)
     _ids, start, counts = np.unique(traj, return_index=True, return_counts=True)
     res = {"wm": args.wm, "wm_type": wm_type, "npz": args.npz, "rows": int(len(x)), "trajs": int(len(start)),

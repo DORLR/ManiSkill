@@ -40,7 +40,11 @@ U_CAP = 2.0
 NOISE_STD = 0.1
 OBS_DIM = 6                   # x_g = x + eps: pose part of the policy observation and the critic's observation
 W_DIM = 6                     # Bota wrench (Fx, Fy, Fz, Mx, My, Mz), tool frame (HANDOFF 12.1)
-WM_F_DIM = W_DIM              # WM force target / output: W (6), end of step (HANDOFF 14.1: no peak output)
+# HANDOFF 18: the Section 13 per-step peak output, switched by the environment (set before import, inherited by the
+# spawned sim workers): PIPER_WM_PEAK=1 -> WM force target / output [W (6), p] with p = per-step noise-free peak stop
+# force, imagined force stop max_k (p_hat + n_k) > 14.7 N. Default (unset / 0): HANDOFF 14.1, W (6) only.
+WM_PEAK = os.environ.get("PIPER_WM_PEAK", "0") == "1"
+WM_F_DIM = W_DIM + (1 if WM_PEAK else 0)   # WM force target / output: W (6) [+ p (HANDOFF 13 / 18)]
 WM_EXTRA_DIM = W_DIM          # WM extra input = W_obs_t, the noisy reading at the start of the step (Qingxin 12-15)
 TICKS_PER_STEP = 5            # 100 Hz cell ticks per 20 Hz policy step (piper_sim SIM_STEPS_PER_ACTION)
 BOTA_SIGMA_F_RANGE = (0.1, 0.4)  # N, per-episode force noise std sigma_F ~ U[0.1, 0.4] (cell.sample_params bota_sigma)
@@ -179,7 +183,7 @@ def sample_wrench_sensor(B: int, device) -> tuple[torch.Tensor, torch.Tensor]:
 
 # WM wrench loss / target scale floor (DECISIONS 25): mean sigma_F of U[0.1, 0.4] = 0.25 N for the force channels and
 # 0.25 N x BOTA_SIGMA_M_PER_F for the torque channels, so channels far below the sensor noise are not blown up.
-W_SCALE_FLOOR = np.array([0.25] * 3 + [0.25 * BOTA_SIGMA_M_PER_F] * 3, np.float32)
+W_SCALE_FLOOR = np.array([0.25] * 3 + [0.25 * BOTA_SIGMA_M_PER_F] * 3 + ([0.25] if WM_PEAK else []), np.float32)
 W_SCALE_FLOOR.setflags(write=False)
 
 
@@ -206,10 +210,29 @@ def imagined_w_obs(w_hat: torch.Tensor, sigma: torch.Tensor, b_ep: torch.Tensor)
 
 
 def wm_force_target(w_true: np.ndarray, f_peak: np.ndarray | None = None) -> np.ndarray:
-    """WM force target (N, 6) = W_true, the noise-free wrench at the end of the step (HANDOFF 14.1: no peak output;
-    `f_peak` is accepted and ignored for call compatibility), float32."""
-    _ = f_peak
-    return np.asarray(w_true, np.float32).reshape(-1, W_DIM)
+    """WM force target, float32: (N, 6) = W_true, the noise-free wrench at the end of the step (HANDOFF 14.1;
+    `f_peak` ignored), or with WM_PEAK (HANDOFF 18 = 13) (N, 7) = [W_true (6), p (1)]."""
+    w = np.asarray(w_true, np.float32).reshape(-1, W_DIM)
+    if not WM_PEAK:
+        return w
+    if f_peak is None:
+        raise ValueError("wm_force_target: PIPER_WM_PEAK=1 needs the per-step peak f_peak")
+    p = np.asarray(f_peak, np.float32).reshape(-1, 1)
+    if len(w) != len(p):
+        raise ValueError(f"wm_force_target: {len(w)} wrench rows vs {len(p)} peak rows")
+    return np.concatenate([w, p], axis=1)
+
+
+def imagined_peak_stop(p_hat: torch.Tensor, sigma: torch.Tensor, b_ep: torch.Tensor,
+                       thr: float, ticks: int = TICKS_PER_STEP) -> torch.Tensor:
+    """Imagined cell force stop (HANDOFF 13, restored by 18): max_k (p_hat + n_k) > thr over the `ticks` ticks of the
+    step, with n_k = the per-tick force noise on the insertion axis: per-episode offset of that axis + N(0, sigma_F^2).
+    The insertion axis is tool -z (pressing gives Fz < 0 and F_ax = -Fz >= 0), so the offset term is -b_ep[:, 2].
+    p_hat (B,), sigma / b_ep (B, 6) from `sample_wrench_sensor`. Returns (B,) bool."""
+    p = p_hat.reshape(-1, 1)
+    n = -b_ep[:, 2:3].to(p.dtype) + torch.randn((p.shape[0], int(ticks)), dtype=p.dtype, device=p.device) \
+        * sigma[:, 0:1].to(p.dtype)
+    return (p + n).amax(dim=-1) > float(thr)
 
 
 def reading_stops(w_read: torch.Tensor, f_thr: float, m_thr: float) -> tuple[torch.Tensor, torch.Tensor]:

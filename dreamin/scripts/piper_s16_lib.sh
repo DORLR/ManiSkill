@@ -1,4 +1,4 @@
-#!/bin/bash
+# sourced by piper_slots_s16_s18.sh (functions + paths of the Section 16 pipeline)
 # HANDOFF 16-L launch (Qingxin 2026-12-15 18:50): Cont with the 16-R reward (insert_pose, d_in = L - 1 mm) on the
 # CURRENT sim, from scratch, seeds 0, 1, 2 -> runs_piper_s16/cont_mse_s{0,1,2}; everything else as Section 15 Cont
 # (PPO 48 default, newest-round WM slice, pool piper_train_states_s13_press16.npz, 18k offline WM steps, 96 episodes
@@ -49,25 +49,17 @@ s15_eval() {  # Section 15 Cont s0 (the pipeline stopped after the Cat runs were
         --out "$RES15/final_eval.json" "${F[@]}"
 }
 
-( s15_eval; echo "s15 eval exit $?" >> "$LOGS/pipeline.log" ) & P15=$!
-( train 0 10 ) & P0=$!
-sleep 60
-( train 1 10 ) & P1=$!
-wait $P15
-( train 2 10 ) & P2=$!
-FAIL=0
-for p in $P0 $P1 $P2; do wait "$p" || FAIL=1; done
-[[ $FAIL -eq 0 ]] || { echo "[PIPE16] a training run failed; see $STATUS" >> "$LOGS/pipeline.log"; exit 1; }
-
-C=(--ctrl "straight_push@fixed=straight_push")
-for s in 0 1 2; do for r in 3 5 7 9 11 13 15 17 19 21 23; do
-    C+=(--ctrl "cont_mse_s$s@r$(printf %02d $r)=$RUNS/cont_mse_s$s/ckpt_r$r.pt"); done; done
-step "$STATUS" dev_sweep "$RES/dev_sweep.json" "$LOGS/dev_sweep.log" nice -n 19 "$PY" scripts/piper_eval.py \
-    --suites dev dev_inj --seed $SEED_EVAL --workers 30 --out "$RES/dev_sweep.json" "${C[@]}" || exit 1
-step "$STATUS" dev_select "$RES/selected_dev.json" "$LOGS/dev_select.log" "$PY" scripts/v2_select_dev.py \
-    --dev-json "$RES/dev_sweep.json" --out "$RES/selected_dev.json" || exit 1
-mapfile -t F < <("$PY" -c "import json;d=json.load(open('$RES/selected_dev.json'));[print('--ctrl\n'+k+'='+v['spec']) for k,v in sorted(d['selected'].items())]")
-step "$STATUS" final_eval "$RES/final_eval.json" "$LOGS/final_eval.log" nice -n 19 "$PY" scripts/piper_eval.py \
-    --allow-test --seed $SEED_EVAL --suites test test_inj unseen_f unseen_g --workers 30 \
-    --out "$RES/final_eval.json" "${F[@]}" || exit 1
-echo "[PIPE16] done $(date +%F_%T)" >> "$LOGS/pipeline.log"
+s16_eval() {
+    C=(--ctrl "straight_push@fixed=straight_push")
+    for s in 0 1 2; do for r in 3 5 7 9 11 13 15 17 19 21 23; do
+        C+=(--ctrl "cont_mse_s$s@r$(printf %02d $r)=$RUNS/cont_mse_s$s/ckpt_r$r.pt"); done; done
+    step "$STATUS" dev_sweep "$RES/dev_sweep.json" "$LOGS/dev_sweep.log" nice -n 19 "$PY" scripts/piper_eval.py \
+        --suites dev dev_inj --seed $SEED_EVAL --workers "${EVAL_W:-10}" --out "$RES/dev_sweep.json" "${C[@]}" || return 1
+    step "$STATUS" dev_select "$RES/selected_dev.json" "$LOGS/dev_select.log" "$PY" scripts/v2_select_dev.py \
+        --dev-json "$RES/dev_sweep.json" --out "$RES/selected_dev.json" || return 1
+    mapfile -t F < <("$PY" -c "import json;d=json.load(open('$RES/selected_dev.json'));[print('--ctrl\n'+k+'='+v['spec']) for k,v in sorted(d['selected'].items())]")
+    step "$STATUS" final_eval "$RES/final_eval.json" "$LOGS/final_eval.log" nice -n 19 "$PY" scripts/piper_eval.py \
+        --allow-test --seed $SEED_EVAL --suites test test_inj unseen_f unseen_g --workers "${EVAL_W:-10}" \
+        --out "$RES/final_eval.json" "${F[@]}" || return 1
+    echo "[PIPE16] eval done $(date +%F_%T)" >> "$LOGS/pipeline.log"
+}

@@ -23,7 +23,8 @@ _spec.loader.exec_module(tcd)
 
 from blindins.action_limits import F_STOP_N, limit_action_t  # noqa: E402
 from blindins.core import (  # noqa: E402
-    ACT_SCALE, BOX, HIST, WM_EXTRA_DIM, WM_F_DIM, RewardCfg, apply_cmd_limits, reading_stops, reward, strict_pose,
+    ACT_SCALE, BOX, HIST, TICKS_PER_STEP, WM_EXTRA_DIM, WM_F_DIM, WM_PEAK, RewardCfg, apply_cmd_limits,
+    imagined_peak_stop, reading_stops, reward, strict_pose,
 )
 from piper_sim.cell import (  # noqa: E402
     BOTA_OFFSET_F_N, BOTA_OFFSET_M_NM, BOTA_SIGMA_M_PER_F, TORQUE_STOP_NM,
@@ -96,16 +97,17 @@ class _StubWM(nn.Module):
     WM extra input (Qingxin 12-15): cond (B, 6) = W_obs_t, recorded in cond_in.
     Records the state and command of every call (all envs, alive or not); f_out = |W[:3]|, w_out = W."""
 
-    def __init__(self, mode, k=4.0, w_const=None):
+    def __init__(self, mode, k=4.0, w_const=None, p_const=None):
         super().__init__()
         self.mode, self.k = mode, float(k)
+        self.p_const = p_const   # HANDOFF 18 (PIPER_WM_PEAK=1): peak output p (default |W[:3]|)
         self.w_const = None if w_const is None else torch.as_tensor(w_const, dtype=torch.float32)
         self.x_in, self.cmd_in, self.x_out, self.f_out, self.w_out = [], [], [], [], []
         self.cond_in = []
 
     def step(self, hx, hxc, cmd, cond, pin, min_p=0.15, return_mi=False, return_force=False):
         assert hx.shape[1:] == (4, 6) and hxc.shape[1:] == (3, 6)
-        assert WM_F_DIM == 6 and WM_EXTRA_DIM == 6 and cond.shape == (hx.shape[0], 6) and bool(torch.isfinite(cond).all())
+        assert WM_F_DIM == (7 if WM_PEAK else 6) and WM_EXTRA_DIM == 6 and cond.shape == (hx.shape[0], 6) and bool(torch.isfinite(cond).all())
         self.cond_in.append(cond.clone())
         x = hx[:, -1]
         xn = x.clone()
@@ -128,7 +130,11 @@ class _StubWM(nn.Module):
         if return_mi:
             out.append(torch.zeros(x.shape[0]))
         if return_force:
-            out.append(w)  # (B, 6) = W (HANDOFF 14.1: no peak output)
+            if WM_PEAK:   # HANDOFF 18: [W, p]
+                p = f_mag if self.p_const is None else torch.full_like(f_mag, float(self.p_const))
+                out.append(torch.cat([w, p[:, None]], dim=1))
+            else:
+                out.append(w)  # (B, 6) = W (HANDOFF 14.1: no peak output)
         return tuple(out)
 
     def predict_force(self, hx, hxc, cmd, cond, pin):
@@ -230,6 +236,8 @@ def _expected_rew(wm, ib, cfg):
     f = torch.linalg.norm(w[..., :3], dim=-1)
     r = torch.stack([reward(wm.x_out[t], torch.zeros(B, 6), pin, cfg) for t in range(H)]) - cfg.w_f * f
     fs, ts = reading_stops(w, F_STOP_N, TORQUE_STOP_NM)
+    if WM_PEAK and getattr(wm, "p_const", None) is not None:   # HANDOFF 18: force stop on the (noise-free) peak
+        fs = torch.full_like(fs, float(wm.p_const) > F_STOP_N)
     stop = fs | ts
     strict = torch.stack([strict_pose(wm.x_out[t], pin) for t in range(H)])
     r = torch.where(stop, r - cfg.bonus * strict.float(), r)
@@ -635,7 +643,7 @@ def test_force_telemetry_history_rmse_and_stop_agreement():
     out = tcd.force_telemetry(wm, tel, 0.15, CPU, chunk=7)
     assert out["n_steps"] == 2 * T and max(out["wm_w_rmse_contact"]) < 1e-5 and out["wm_f_rmse_contact_n"] < 1e-5
     assert len(out["wm_w_rmse_contact"]) == 6
-    assert not any(k.startswith("wm_p_") for k in out)  # HANDOFF 14.1: no peak metrics
+    assert out["wm_p_resid_mean_member"] is None  # HANDOFF 14.1 default: no peak metrics (18 only with the switch)
     st = out["wm_stop"]
     assert st["n_true"] == 2 and st["recall_exact"] == 1.0 and st["precision_exact"] == 1.0
     assert out["wm_stop_noisefree"] == st
@@ -777,3 +785,88 @@ def test_imagination_uses_insert_pose_reward_section16R():
     wm3 = _StubWM("hole", k=0.5)
     ib3 = _rollout(wm3, _StubSampler([-3.0, -3.0], lat_mm=1.5), H=12, cfg=RewardCfg())
     assert not torch.allclose(ib3["rew"], ib2["rew"])
+
+
+# ---------------- HANDOFF 18: the Section 13 peak output, restored behind PIPER_WM_PEAK=1 ----------------
+def test_imagined_peak_stop():
+    """core.imagined_peak_stop (Section 13 test, restored): max over 5 ticks of p_hat + n_k > thr,
+    n_k = -b_ep[:, 2] + N(0, sigma_F^2)."""
+    torch.manual_seed(0)
+    thr = float(F_STOP_N)
+    assert TICKS_PER_STEP == 5
+    B = 4096
+    p = torch.rand(B) * 30.0
+    p[:4] = torch.tensor([thr - 1e-3, thr + 1e-3, thr, 0.0])
+    z6 = torch.zeros((B, 6))
+    out = imagined_peak_stop(p, z6, z6, thr)
+    assert out.dtype == torch.bool and out.shape == (B,)
+    assert torch.equal(out, p > thr)
+    b = torch.zeros((2, 6))
+    b[:, 2] = -0.4
+    b[:, 0] = 5.0
+    b[:, 3:] = -1.0
+    assert imagined_peak_stop(torch.tensor([14.5, 14.2]), torch.zeros((2, 6)), b, thr).tolist() == [True, False]
+    b[:, 2] = 0.4
+    assert imagined_peak_stop(torch.tensor([14.9, 15.2]), torch.zeros((2, 6)), b, thr).tolist() == [False, True]
+    n = 200_000
+    s = 0.3
+    sig = torch.full((n, 6), s)
+    sig[:, 3:] = s * BOTA_SIGMA_M_PER_F
+    pb = torch.full((n,), thr - 0.2)
+    zb = torch.zeros((n, 6))
+    r5 = float(imagined_peak_stop(pb, sig, zb, thr).float().mean())
+    r1 = float(imagined_peak_stop(pb, sig, zb, thr, ticks=1).float().mean())
+    q1 = 0.5 * (1.0 - float(torch.erf(torch.tensor(0.2 / s / 2 ** 0.5))))
+    assert abs(r1 - q1) < 0.006, (r1, q1)
+    assert abs(r5 - (1.0 - (1.0 - q1) ** 5)) < 0.006, (r5, q1)
+    assert r5 > r1 + 0.3
+
+
+@pytest.mark.skipif(not WM_PEAK, reason="runs in the PIPER_WM_PEAK=1 subprocess (test_peak_mode_subprocess)")
+def test_imagined_force_stop_uses_peak_not_end_wrench():
+    """HANDOFF 18 (= 13): the imagined force stop tests p_hat = f_hat[:, 6], not the end-of-step W (which only sets
+    the reward); torque stays on the imagined reading."""
+    for cfg in (RewardCfg(), RewardCfg(insert_pose=True)):
+        wm = _StubWM("stuck", w_const=[0, 0, -30.0, 0, 0, 0], p_const=2.0)
+        ib = _rollout(wm, _StubSampler([-30.0] * 32), H=6, cfg=cfg)
+        _check_masks(ib)
+        assert float(ib["force_stop_rate"]) == 0.0 and float(ib["fail_force_rate"]) == 0.0
+        assert float(ib["timeout_rate"]) == 1.0
+        assert torch.allclose(ib["rew"], _expected_rew(wm, ib, cfg), atol=1e-5)
+        wm2 = _StubWM("stuck", w_const=[0, 0, -2.0, 0, 0, 0], p_const=30.0)
+        ib2 = _rollout(wm2, _StubSampler([-30.0] * 32), H=6, cfg=cfg)
+        _check_masks(ib2)
+        assert float(ib2["force_stop_rate"]) == 1.0 and float(ib2["fail_force_rate"]) == 1.0
+        assert float(ib2["torque_stop_rate"]) == 0.0 and torch.all(ib2["done"][0] == 1)
+        assert torch.allclose(ib2["rew"], _expected_rew(wm2, ib2, cfg), atol=1e-5)
+        # torque still stops on the imagined reading, with a small peak
+        m = TORQUE_STOP_NM
+        wm3 = _StubWM("stuck", w_const=[0, 0, -2.0, 0, 0, m + 0.3], p_const=2.0)
+        ib3 = _rollout(wm3, _StubSampler([-30.0] * 32), H=6, cfg=cfg)
+        assert float(ib3["torque_stop_rate"]) == 1.0 and float(ib3["force_stop_rate"]) == 0.0
+
+
+@pytest.mark.skipif(not WM_PEAK, reason="runs in the PIPER_WM_PEAK=1 subprocess (test_peak_mode_subprocess)")
+def test_peak_mode_core_dims():
+    from blindins.core import W_SCALE_FLOOR, wm_force_target
+    assert WM_F_DIM == 7 and W_SCALE_FLOOR.shape == (7,) and float(W_SCALE_FLOOR[6]) == 0.25
+    w = np.arange(12, dtype=np.float32).reshape(2, 6)
+    t = wm_force_target(w, np.array([3.0, 4.0]))
+    assert t.shape == (2, 7) and np.array_equal(t[:, :6], w) and t[:, 6].tolist() == [3.0, 4.0]
+    with pytest.raises(ValueError):
+        wm_force_target(w)
+
+
+def test_peak_mode_subprocess():
+    """Runs the PIPER_WM_PEAK=1 tests above in a fresh interpreter (the switch is read at import)."""
+    import os
+    import subprocess
+    import sys
+    if WM_PEAK:
+        pytest.skip("already in peak mode")
+    env = dict(os.environ, PIPER_WM_PEAK="1")
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", __file__,
+                        "-k", "uses_peak_not_end_wrench or peak_mode_core_dims or imagined_peak_stop"],
+                       env=env, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
+    assert "3 passed" in r.stdout, r.stdout[-1500:]

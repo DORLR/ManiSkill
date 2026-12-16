@@ -1,6 +1,12 @@
 # REPORT — HANDOFF Section 15: online WM follows the newest data + PPO 48 (2026-12-15, Toronto)
 
-Status: RUNNING (launched 16:39).
+Status: Cont training finished 18:48 (18 rounds); dev selection + final eval running (launched 16:39).
+
+**Cat dropped (Qingxin's decision, HANDOFF 16-L).** Both Cat runs were stopped at 18:30 Toronto:
+`cat_ar_mp03_s0` after round 12 (13 rounds logged) and `cat_ar_mp15_s0` after round 11 (12 rounds logged). Because
+of that, the Section 15 pipeline ends after training, so Cont s0's dev sweep, selection and final eval run separately
+under the same protocol (odd rounds 3–17 + straight_push, `v2_select_dev`, locked test suites), from
+`dreamin/scripts/piper_s16_lib.sh` (`s15_eval`).
 
 ## 0. What changed (DECISIONS 49); everything else is as in Section 14.1 with 5 readings
 - **PPO:** 48 iterations per round for every run (was 12).
