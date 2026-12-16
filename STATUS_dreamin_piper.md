@@ -274,3 +274,8 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   - A s2 dev sweep running. ppo_warm_s0 chunk 3 (1.19M steps); ppo_warm_s1 started 04:45 (5 workers, A s0's slot);
     ppo_warm_s2 started 04:52 (10 workers, A s1's freed slot; DECISIONS 66).
   - No overnight change (17-AB) needed: "Changes made overnight: none" written under the morning table.
+- 2026-12-16 05:25 Toronto check.
+  - A s2 final (r23, 230,107 steps): test 99.4 %, unseen_f 90.3 %, unseen_g 90.6 %; force stops 0 / 0 / 0.4 % ->
+    bars 1 and 2 PASS. All three A seeds pass.
+  - PPO: s0 1.31M steps (dev pooled macro 0.196 vs ours 0.919, continues), s1 337k, s2 chunk 1 done (dev sweep).
+  - Frozen-WM test (priority iv) on A s2's freed slot: P1 smoke (2 rounds, A s0 final WM, fixed margin 2.12 N) running.

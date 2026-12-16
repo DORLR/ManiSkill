@@ -14,29 +14,31 @@
 | stopmargin_s1 (N_r <= 414,720 (headline); r31) | 325,557 | 99.4 | 93.1 | 96.4 | 78.3 | 0.0 / 0.0 / 0.7 | 0.6 / 6.9 / 2.9 | PASS | PASS |
 | stopmargin_s1 (18 rounds; r17) | 230,646 | 93.9 | 87.5 | 89.9 | 75.6 | 0.6 / 0.0 / 0.4 | 5.6 / 12.5 / 9.8 | PASS | PASS |
 | stopmargin_s1 (40 rounds; r31) | 325,557 | 99.4 | 93.1 | 96.4 | 78.3 | 0.0 / 0.0 / 0.7 | 0.6 / 6.9 / 2.9 | PASS | PASS |
-| stopmargin_s2 | training done, dev selection / final evaluation running, at round 39 (341,470 real steps) | | | | | | | | |
+| stopmargin_s2 (N_r <= 414,720 (headline); r23) | 230,107 | 99.4 | 90.3 | 90.6 | 83.3 | 0.0 / 0.0 / 0.4 | 0.6 / 9.7 / 9.1 | PASS | PASS |
+| stopmargin_s2 (18 rounds; r17) | 186,050 | 97.2 | 91.7 | 89.5 | 76.7 | 0.0 / 0.0 / 1.5 | 2.8 / 8.3 / 9.1 | PASS | PASS |
+| stopmargin_s2 (40 rounds; r23) | 230,107 | 99.4 | 90.3 | 90.6 | 83.3 | 0.0 / 0.0 / 0.4 | 0.6 / 9.7 / 9.1 | PASS | PASS |
 | ppo_warm_s0 (b414720; r0019) | 406651 | 13.3 | 15.3 | 9.8 | 11.7 | 0.0 / 0.0 / 0.7 | 86.7 / 84.7 / 89.5 | PASS | FAIL |
-| ppo_warm_s0 | running, at step 1,194,478 | | | | | | | | |
-| ppo_warm_s1 | running, at step 38,971 | | | | | | | | |
-| ppo_warm_s2 | running, at step 0 | | | | | | | | |
+| ppo_warm_s0 | running, at step 1,328,219 | | | | | | | | |
+| ppo_warm_s1 | running, at step 357,095 | | | | | | | | |
+| ppo_warm_s2 | running, at step 424,537 | | | | | | | | |
 
 **Which bars pass (measured-parameter sim, locked suites, headline budget N_r <= 414,720):**
-- Variant A (stop margin), seeds 0 and 1: **bar 1 PASS, bar 2 PASS** (force stops <= 1.4 % on test / unseen_f /
-  unseen_g; success 93-100 %). Seed 2: evaluation running.
+- Variant A (stop margin), seeds 0, 1 and 2: **bar 1 PASS, bar 2 PASS** on every seed (force stops <= 1.4 % on
+  test / unseen_f / unseen_g; success 90.3-100 %), at 230,107-378,018 real online steps.
 - Baseline (no stop margin): bar 1 FAIL (force stops 7.6-12.5 %), bar 2 PASS.
 - Bar 3 (sample efficiency vs warm-started online PPO, same inputs / outputs / network / reward): see below; the
   ratio is printed, pass/fail is the user's call.
 
 **Bar 3, PPO comparison (filled as the PPO runs progress):**
 - At <= 414,720 real online steps: PPO seed 0 (dev-selected at 406,651 steps) test 13.3 %, unseen_f 15.3 %,
-  unseen_g 9.8 %, almost all time-outs. Ours at <= 414,720: A s0 100 % test (378,018 steps), A s1 99.4 % (325,557),
+  unseen_g 9.8 %, almost all time-outs. Ours at <= 414,720: A s0 100 % test (378,018 steps), A s1 99.4 % (325,557), A s2 99.4 % (230,107),
   baseline 89.4 % (190,167).
 - Steps PPO needs to reach our dev success: PPO runs to 2,073,600 real steps or until its dev pooled macro >= ours
-  (best headline: A s0, 0.906). Pending.
+  (best headline: A s2, 0.919). Pending.
 
 ## Changes made overnight (HANDOFF 17-AB)
 None. Under 17-AB the reward, the model's inputs / outputs and the agent's rules could be changed to reach the 17-Z
-bars, but the existing variant A (stop margin, approved in 17-T) already passes bars 1 and 2 on seeds 0 and 1, so no
+bars, but the existing variant A (stop margin, approved in 17-T) already passes bars 1 and 2 on seeds 0, 1 and 2, so no
 change was made and nothing was tried and switched off. Operational fixes (no effect on the method) are in
 `notes/DECISIONS_auto.md` rows 62-66.
 
@@ -396,6 +398,16 @@ The variant B table is in §6 (stopped).
   <= 0.6 %).
 - Calibration-chain line (lower bound): test 99.4 %, force stops 0 %.
 - Breakdown: `results_piper_s17/stopmargin_s1/breakdown_data.md`.
+
+
+### 5.4 Variant A `stopmargin_s2` (finished 05:21 Toronto)
+- 40 rounds = 341,470 real online steps.
+- Dev selection: 18 rounds -> r17 (0.885); headline and 40 rounds -> r23 (0.919, 230,107 steps).
+- Final r23: test 99.4 %, test_inj 83.3 %, unseen_f 90.3 %, unseen_g 90.6 %; force stops 0.0 / 0.0 / 0.4 %;
+  time-outs 0.6 / 9.7 / 9.1 %. **Bars 1 and 2 pass**, also at 18 rounds (r17: 97.2 / 91.7 / 89.5 %, force stops
+  <= 1.5 %).
+- Calibration-chain line (lower bound): test 100 %, force stops 0 %.
+- Breakdown: `results_piper_s17/stopmargin_s2/breakdown_data.md`.
 
 ## 6. Variant B (forcepen_s0): negative result, stopped 23:29 Toronto (HANDOFF 17-X)
 - **Run.** `runs_piper_s17/forcepen_s0`: reward ramp −max(0, |F̂| − 10 N) / 4.7 N per step, seed 0. Stopped after
