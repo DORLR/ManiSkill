@@ -286,3 +286,10 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
     steps): test 6.7 %, unseen_f 5.6 %, unseen_g 11.2 %.
   - Frozen-WM P1: 4 runs at round 2, ~404 s per round with four sharing GPU 0 -> done ~10:00; skeleton
     notes/REPORT_s17_frozenwm.md.
+- 2026-12-16 06:24 Toronto check.
+  - Correction: the baseline's 40 rounds = 279,305 real steps (REPORT_s17 §5.1 said 190,167, which is its selected
+    r24); fixed.
+  - PPO: s0 in its last chunk (1.92M steps; best dev 0.358 vs ours 0.919); s1 final at 414,720 running; s2 838k.
+  - Bar-3 script `s17_bar3.py` (dev macro vs real steps; table at 100k / 200k / 414,720; step ratio): PPO has not
+    reached any of our dev levels so far (ratio lower bounds 4.4-8.7x from seed 0 at 1.65M steps).
+  - Frozen-WM P1: 4 runs at round 6 (imagined success 97-99 %).

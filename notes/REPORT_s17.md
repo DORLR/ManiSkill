@@ -373,7 +373,7 @@ The variant B table is in §6 (stopped).
 
 
 ### 5.1 Baseline `cont_mse_s0` (finished 02:44 Toronto, 2026-12-16)
-- 40 rounds = 190,167 real online steps (< 414,720, so the headline budget = all 40 rounds).
+- 40 rounds = 279,305 real online steps (< 414,720, so the headline budget = all 40 rounds); selected r24 = 190,167.
 - Dev selection: 18 rounds -> r17 (dev pooled macro 0.598); headline and 40 rounds -> r24 (0.840).
 - Final evaluation r24: test 89.4 %, test_inj 76.1 %, unseen_f 86.1 %, unseen_g 88.8 %; force stops 8.9 / 12.5 /
   7.6 % (test / unseen_f / unseen_g); time-outs 1.7 / 1.4 / 3.6 %. **Bar 1 fails, bar 2 passes.**
