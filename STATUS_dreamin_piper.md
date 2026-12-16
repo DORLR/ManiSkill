@@ -279,3 +279,5 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
     bars 1 and 2 PASS. All three A seeds pass.
   - PPO: s0 1.31M steps (dev pooled macro 0.196 vs ours 0.919, continues), s1 337k, s2 chunk 1 done (dev sweep).
   - Frozen-WM test (priority iv) on A s2's freed slot: P1 smoke (2 rounds, A s0 final WM, fixed margin 2.12 N) running.
+- 2026-12-16 05:30 Toronto: frozen-WM test P1 launched (4 runs: A s0 / baseline final WM x seeds 1, 2; 40 rounds;
+  ~140 s per round alone, slower with 4 sharing GPU 0); eval of each after training. 29 / 32 threads.
