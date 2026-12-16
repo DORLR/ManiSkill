@@ -20,9 +20,9 @@
 | ppo_warm_s0 (b414720; r0019) | 406651 | 13.3 | 15.3 | 9.8 | 11.7 | 0.0 / 0.0 / 0.7 | 86.7 / 84.7 / 89.5 | PASS | FAIL |
 | ppo_warm_s0 (end; r0106) | 2030390 | 60.0 | 59.7 | 64.9 | 44.4 | 0.0 / 1.4 / 2.2 | 40.0 / 38.9 / 33.0 | PASS | FAIL |
 | ppo_warm_s1 (b414720; r0017) | 357095 | 16.7 | 19.4 | 10.1 | 11.7 | 1.7 / 2.8 / 3.3 | 81.7 / 77.8 / 86.6 | FAIL | FAIL |
-| ppo_warm_s1 | running, at step 849,718 | | | | | | | | |
+| ppo_warm_s1 | running, at step 1,066,403 | | | | | | | | |
 | ppo_warm_s2 (b414720; r0015) | 316114 | 6.7 | 5.6 | 11.2 | 11.1 | 1.1 / 1.4 / 0.0 | 92.2 / 93.1 / 88.8 | PASS | FAIL |
-| ppo_warm_s2 | running, at step 1,664,686 | | | | | | | | |
+| ppo_warm_s2 | running, at step 1,809,319 | | | | | | | | |
 
 **Which bars pass (measured-parameter sim, locked suites, headline budget N_r <= 414,720):**
 - Variant A (stop margin), seeds 0, 1 and 2: **bar 1 PASS, bar 2 PASS** on every seed (force stops <= 1.4 % on
@@ -38,7 +38,7 @@
   96.4 % (325,557), A s2 99.4 / 90.3 / 90.6 % (230,107), baseline 89.4 / 86.1 / 88.8 % (190,167).
 - Sample efficiency on the dev-selection metric (dev + dev_inj pooled 4-port macro success, same episodes for
   both): best value among checkpoints within each budget of real online steps (`results_piper_s17/bar3.md`, curve
-  points there; updated 07:53 Toronto, PPO s1 at 850k and s2 at 1.66M steps still running):
+  points there; updated 08:23 Toronto, PPO s1 at 1.07M and s2 at 1.79M steps still running):
 
 | run | best dev macro, <= 100,000 steps | best dev macro, <= 200,000 steps | best dev macro, <= 414,720 steps | max steps | best overall |
 |---|---|---|---|---|---|
@@ -47,8 +47,8 @@
 | stopmargin_s1 | 0.423 | 0.840 | 0.881 | 376,958 | 0.881 |
 | stopmargin_s2 | 0.617 | 0.900 | 0.919 | 341,470 | 0.919 |
 | ppo_warm_s0 | 0.048 | 0.067 | 0.108 | 2,061,381 | 0.521 |
-| ppo_warm_s1 | 0.067 | 0.085 | 0.102 | 397,901 | 0.102 |
-| ppo_warm_s2 | 0.033 | 0.090 | 0.100 | 1,241,259 | 0.229 |
+| ppo_warm_s1 | 0.067 | 0.085 | 0.102 | 829,128 | 0.181 |
+| ppo_warm_s2 | 0.033 | 0.090 | 0.100 | 1,644,732 | 0.294 |
 
 - PPO seed 0 at the end of its budget (dev-selected r0106, 2,030,390 steps): test 60.0 %, unseen_f 59.7 %, unseen_g
   64.9 %, test_inj 44.4 %; force stops 0.0 / 1.4 / 2.2 %, time-outs 40 / 39 / 33 %.
@@ -57,7 +57,7 @@
   > 10.8x (baseline); > 9.0x for the best run A s2 (0.919 at 230,107 steps).
 
 **Frozen-WM test (17-Y b, priority iv):** P1 (our PPO + GRU trained only inside the frozen final WM of A s0 and of
-the baseline, seeds 1 and 2) running, round 20 of 40 at 07:53, done ~10:30-11:00; P2 / P3 not run (RecurrentPPO
+the baseline, seeds 1 and 2) running, round 24 of 40 at 08:23, done ~10:30-11:00; P2 / P3 not run (RecurrentPPO
 would need 75-100 h for the equal budget, DECISIONS 65). `notes/REPORT_s17_frozenwm.md`.
 
 ## Changes made overnight (HANDOFF 17-AB)
