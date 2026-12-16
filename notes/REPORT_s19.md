@@ -20,7 +20,7 @@ evaluation (`dreamin/scripts/s19_train_eval.sh`).
 ## 1. Rounds vs Section 15 Cont s0
 (filled in as rounds finish: success / force stop / time-out, imagined vs sim stops, p̂ error at stop steps)
 
-### Rounds 0–18 at 22:21 Toronto (old sim; training continues to r23)
+### Rounds 0–23 (old sim; training finished 22:54 Toronto)
 | round | S15 s0 success / force stop / time-out | S19 s0 success / force stop / time-out | S19 img force stop | p resid at stop (N) |
 |---|---|---|---|---|
 | 0 | 0.06 / 0.07 / 0.86 | 0.11 / 0.01 / 0.88 | 0.00 | 0.25 |
@@ -42,6 +42,11 @@ evaluation (`dreamin/scripts/s19_train_eval.sh`).
 | 16 | 0.62 / 0.26 / 0.11 | 0.58 / 0.17 / 0.25 | 0.04 | 1.93 |
 | 17 | 0.66 / 0.26 / 0.08 | 0.55 / 0.24 / 0.21 | 0.07 | 1.96 |
 | 18 | – / – / – | 0.62 / 0.26 / 0.11 | 0.04 | 1.97 |
+| 19 | – / – / – | 0.69 / 0.14 / 0.18 | 0.03 | 2.03 |
+| 20 | – / – / – | 0.72 / 0.15 / 0.14 | 0.03 | 1.85 |
+| 21 | – / – / – | 0.75 / 0.20 / 0.05 | 0.07 | 1.61 |
+| 22 | – / – / – | 0.76 / 0.18 / 0.06 | 0.06 | 2.02 |
+| 23 | – / – / – | 0.69 / 0.18 / 0.14 | 0.04 | 2.19 |
 
 - **Success follows Section 15 a little lower.** r15–r18 are at 0.55–0.65; Section 15 was at 0.62–0.71 at r14–r17.
 - **Force stops are lower** (0.09–0.27 against 0.17–0.42). **Time-outs are higher** (0.11–0.30).
@@ -50,5 +55,21 @@ evaluation (`dreamin/scripts/s19_train_eval.sh`).
   in imagination.
 - Old sim: reference line only (HANDOFF 17-V).
 
-## 2. Final evaluation
-(pending; reference Section 15 Cont s0 r17: test 72.8 %, test_inj 50.6 %, unseen_f 54.2 %, unseen_g 67.4 %)
+## 2. Final evaluation (old sim; the LAST old-sim line, HANDOFF 17-V; never a headline)
+- Dev selection (odd rounds 3..23) picked **r19** (pooled macro 0.629). The final evaluation finished 23:17 Toronto.
+  Files: `results_piper_s19/selected_dev.json`, `results_piper_s19/final_eval.json`.
+
+| run (old sim) | test | test_inj | unseen_f | unseen_g |
+|---|---|---|---|---|
+| Section 15 Cont s0 r17 | 72.8 % [65.9, 78.8] | 50.6 % [43.3, 57.8] | 54.2 % [42.7, 65.2] | 67.4 % [61.7, 72.7] |
+| **Section 19 s0 r19 (+ peak output)** | **69.4 %** [62.4, 75.7] | **58.3 %** [51.0, 65.3] | **70.8 %** [59.5, 80.1] | **59.4 %** [53.5, 65.0] |
+| Section 19: force stop / time-out | 21.7 / 8.9 % | 20.0 / 21.1 % | 23.6 / 5.6 % | 23.2 / 17.4 % |
+
+- **Mixed against Section 15; no clear winner.** Section 19 is lower on test (−3.4) and unseen_g (−8.0), and higher
+  on test_inj (+7.7) and unseen_f (+16.6, n = 72). Every interval overlaps Section 15's except unseen_f, where they
+  overlap only slightly.
+- **Force stops are similar** (20–24 %).
+- **Imagined stops stay at 3–7 %** through r23, and the predicted peak at sim stops is still about 2 N low. The peak
+  output does not close the imagined-stop gap that 17-T variant A targets.
+- Per 17-T item 4, whether the peak output goes onto the measured-parameter sim is Qingxin's call. I am not starting
+  it.

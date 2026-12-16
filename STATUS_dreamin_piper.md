@@ -194,3 +194,10 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
     100 steps (logging only).
   - REPORT_s17 round table has margin / torque-stop / time-out columns.
   - Section 19 training is done (r23); its dev sweep started 22:54.
+- 2026-12-15 23:21 Toronto check.
+  - Section 19 is done (old sim, the last old-sim line): r19, test 69.4 %, test_inj 58.3 %, unseen_f 70.8 %,
+    unseen_g 59.4 %.
+  - stopmargin_s1 started 23:18.
+  - S17 baseline at r17: 65 % success, 32 % force stops.
+  - A s0 at r10: 78 % success, 1 % force stops.
+  - B s0 at r12: 73 % success, 26 % force stops.

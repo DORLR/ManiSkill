@@ -133,7 +133,7 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
   runs.
 - **Results:** `results_piper_s17/{baseline,stopmargin_s0,forcepen_s0}/`.
 
-## 4. Online rounds (updated 23:05 Toronto)
+## 4. Online rounds (updated 23:21 Toronto)
 **Columns:**
 - N_r = cumulative real online steps (17-U).
 - margin F / M = m_r and mt_r used in that round's imagination (A only).
@@ -147,6 +147,7 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
   offset and largest axial force per episode.
 - The largest force in successes for the baseline will come from the same source.
 - `stopmargin_s1` logs everything from round 0.
+
 
 **cont_mse_s0**
 
@@ -167,6 +168,9 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
 | 12 | 105,261 | 61 | 39 | 0 | 2 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 | 13 | 112,957 | 61 | 36 | 2 | 2 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 | 14 | 120,750 | 65 | 33 | 2 | 3 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 15 | 128,800 | 73 | 24 | 3 | 2 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 16 | 135,019 | 67 | 33 | 0 | 3 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 17 | 142,185 | 65 | 32 | 3 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 
 **stopmargin_s0**
 
@@ -181,6 +185,8 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
 | 6 | 120,225 | 61 | 4 | 34 | 8 | 0 | 3.75 / 0.00 | 11.1 / 11.7 / 13.3 | 8 | 0 | (not logged) | (not logged) |
 | 7 | 134,524 | 62 | 2 | 35 | 13 | 0 | 4.00 / 0.00 | 10.8 / 11.6 / 11.9 | 10 | 0 | (not logged) | (not logged) |
 | 8 | 148,059 | 70 | 1 | 29 | 8 | 0 | 3.89 / 0.00 | 10.9 / 11.6 / 12.4 | 15 | 0 | (not logged) | (not logged) |
+| 9 | 158,615 | 82 | 5 | 12 | 0 | 0 | 0.00 / 0.00 | 12.0 / 12.8 / 13.5 | 3 | 0 | (not logged) | (not logged) |
+| 10 | 170,384 | 78 | 1 | 21 | 6 | 0 | 3.81 / 0.00 | 11.0 / 11.9 / 12.7 | 21 | 0 | (not logged) | (not logged) |
 
 **forcepen_s0**
 
@@ -196,20 +202,29 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
 | 7 | 73,828 | 45 | 51 | 4 | 3 | 0 | – | 13.5 / 14.2 / 14.6 | 0 | 0 | (not logged) | (not logged) |
 | 8 | 82,717 | 49 | 41 | 10 | 5 | 0 | – | 13.5 / 14.0 / 14.4 | 0 | 0 | (not logged) | (not logged) |
 | 9 | 90,434 | 52 | 41 | 7 | 3 | 0 | – | 13.7 / 14.1 / 14.5 | 0 | 0 | (not logged) | (not logged) |
+| 10 | 97,400 | 69 | 26 | 5 | 2 | 0 | – | 13.2 / 13.9 / 14.2 | 2 | 0 | (not logged) | (not logged) |
+| 11 | 105,124 | 64 | 32 | 4 | 2 | 0 | – | 13.2 / 13.9 / 14.2 | 5 | 0 | (not logged) | (not logged) |
+| 12 | 112,112 | 73 | 26 | 1 | 4 | 0 | – | 12.4 / 13.2 / 13.6 | 10 | 0 | (not logged) | (not logged) |
 
-**Reading at 23:05 (not a result; under 15 rounds):**
-- **A keeps the force stops at 0–4 % through r7.** Success rose 17 → 62 % and time-outs fell 81 → 35 %.
-  - The force margin climbed to the 4 N clip by r7: the WM's shortfall at the few sim stop steps is still large.
-  - Imagined force stops are 8–13 %, against 0–4 % in the sim. A now over-predicts stops a little, which is the safe
-    side.
-  - Time-outs are A's main failure. The first time-out columns will come from `stopmargin_s1` and from the dev sweep.
-- **B has no effect on force stops so far.**
-- **The baseline reached 61 % at r13–r14 with 36–59 % force stops.**
+**Reading at 23:21 (not a result):** baseline r0–r17, A r0–r10, B r0–r12.
+- **A: force stops 0–5 % for 11 rounds.** Success 70–82 % at r8–r10, against the baseline's 45–56 % at the same
+  rounds. Time-outs fell to 12–29 %.
+- **A's margin is noisy.** It is fed by only 1–5 sim stop episodes per round. At r9 it fell to 0 for one round: the
+  r8 stop steps were over-predicted, so the clip gave 0. That round's imagined stops dropped to 0 %, and the sim stops
+  rose to 5 %. Otherwise it sits at 3.8–4.0 N, near the clip.
+- **A uses more real steps per round.** Few episodes end early: N_r is 170k at r10, against 91k for the baseline.
+  - At this pace A will reach the 414,720-step budget around r25–r28.
+  - The baseline will not reach it in 40 rounds (about 8k steps per round). Its data-budget selection will therefore
+    cover all 40 rounds.
+  - The equal-data comparison (17-U headline) matters most for A.
+- **B: force stops 26–41 % at r8–r12**, against 33–59 % for the baseline at the same rounds. Success 49–73 %. Some
+  effect, but much weaker than A.
+- **Baseline: 65–73 % success at r14–r17, with force stops still 24–33 %.**
 
 **17-W actions:**
 - All three seed-0 runs continue to 40 rounds.
-- `stopmargin_s1` (variant A exactly, seed 1, same pool, 40 rounds, 10 workers) waits in tmux `qingxin-s17A1`. It
-  starts when the Section 19 final evaluation is written; Section 19 has been in its dev sweep since 22:54.
+- `stopmargin_s1` (variant A exactly, seed 1, same pool, 40 rounds, 10 workers) started 23:18 Toronto in tmux `qingxin-s17A1`,
+  right after the Section 19 final evaluation freed its threads.
 
 ## 5. Dev selection at three budgets and final evaluation in the measured-parameter sim
 (pending)
