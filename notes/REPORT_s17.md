@@ -65,8 +65,22 @@ The scripted controller does about as well in the new sim (slightly more success
 coverage over approach depth is unchanged. The new arm model does not break the scripted insertion.
 
 ## 2. The Section 15 r17 policy in the new sim (no retraining)
-(pending: 4 suites, 5 mm disc goal error; old-sim reference: test 72.8 %,
-test_inj 50.6 %, unseen_f 54.2 %, unseen_g 67.4 %)
+- Section 15 Cont s0 r17, unchanged, evaluated in the dead-zone sim. Goal error: the 5 mm disc. Same eval seed and
+  suites as REPORT_s15.
+- File: `results_piper_s17/s15_r17_newsim_eval.json` (21:15–21:21, 375 s). `straight_push` stays at 0–4 %.
+
+| sim | test | test_inj | unseen_f | unseen_g |
+|---|---|---|---|---|
+| old sim (REPORT_s15) | 72.8 % [65.9, 78.8] | 50.6 % [43.3, 57.8] | 54.2 % [42.7, 65.2] | 67.4 % [61.7, 72.7] |
+| **dead-zone sim (17-P)** | **67.8 %** [60.6, 74.2] | **48.3 %** [41.1, 55.6] | **44.4 %** [33.5, 55.9] | **64.5 %** [58.7, 69.9] |
+| new sim: force stop / time-out | 25.6 / 6.7 % | 36.7 / 14.4 % | 30.6 / 25.0 % | 21.7 / 13.8 % |
+
+Episodes per suite: 180, 180, 72, 276. Brackets: 95 % Wilson intervals.
+
+- The policy loses 2–10 points without retraining. The intervals overlap on every suite.
+- The biggest drop is on unseen_f (−9.8 points, n = 72). Its time-outs reach 25 %, which suggests the policy moves the
+  arm too little against the dead zone.
+- The new sim is harder but does not break the old policy. Section 3 shows whether training in it recovers the loss.
 
 ## 3. Online rounds
 (pending)
