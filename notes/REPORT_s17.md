@@ -20,9 +20,9 @@
 | ppo_warm_s0 (b414720; r0019) | 406651 | 13.3 | 15.3 | 9.8 | 11.7 | 0.0 / 0.0 / 0.7 | 86.7 / 84.7 / 89.5 | PASS | FAIL |
 | ppo_warm_s0 (end; r0106) | 2030390 | 60.0 | 59.7 | 64.9 | 44.4 | 0.0 / 1.4 / 2.2 | 40.0 / 38.9 / 33.0 | PASS | FAIL |
 | ppo_warm_s1 (b414720; r0017) | 357095 | 16.7 | 19.4 | 10.1 | 11.7 | 1.7 / 2.8 / 3.3 | 81.7 / 77.8 / 86.6 | FAIL | FAIL |
-| ppo_warm_s1 | running, at step 1,066,403 | | | | | | | | |
+| ppo_warm_s1 | running, at step 1,256,576 | | | | | | | | |
 | ppo_warm_s2 (b414720; r0015) | 316114 | 6.7 | 5.6 | 11.2 | 11.1 | 1.1 / 1.4 / 0.0 | 92.2 / 93.1 / 88.8 | PASS | FAIL |
-| ppo_warm_s2 | running, at step 1,809,319 | | | | | | | | |
+| ppo_warm_s2 | running, at step 2,083,081 | | | | | | | | |
 
 **Which bars pass (measured-parameter sim, locked suites, headline budget N_r <= 414,720):**
 - Variant A (stop margin), seeds 0, 1 and 2: **bar 1 PASS, bar 2 PASS** on every seed (force stops <= 1.4 % on
@@ -57,7 +57,7 @@
   > 10.8x (baseline); > 9.0x for the best run A s2 (0.919 at 230,107 steps).
 
 **Frozen-WM test (17-Y b, priority iv):** P1 (our PPO + GRU trained only inside the frozen final WM of A s0 and of
-the baseline, seeds 1 and 2) running, round 24 of 40 at 08:23, done ~10:30-11:00; P2 / P3 not run (RecurrentPPO
+the baseline, seeds 1 and 2) running, round 29 of 40 at 08:53, done ~10:30-11:00; P2 / P3 not run (RecurrentPPO
 would need 75-100 h for the equal budget, DECISIONS 65). `notes/REPORT_s17_frozenwm.md`.
 
 ## Changes made overnight (HANDOFF 17-AB)

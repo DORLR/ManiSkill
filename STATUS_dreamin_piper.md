@@ -309,3 +309,5 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   - No overnight change (17-AB) made. Frozen-WM P1 at round 20 of 40.
 - 2026-12-16 08:23 Toronto check: PPO s1 1.07M steps (best dev 0.181), s2 1.79M (0.294; last chunk); frozen-WM P1
   round 24 of 40. Nothing broken. Bar-3 table refreshed.
+- 2026-12-16 08:53 Toronto check: PPO s2 reached 2,073,600 steps (last dev sweep + end eval running); PPO s1 1.26M
+  (dev chunk 3); frozen-WM P1 round 29 of 40 (~10:15 done). Nothing broken.

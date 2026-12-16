@@ -31,7 +31,7 @@
   > 10.8x (baseline); > 9.0x for the best run A s2 (0.919 at 230,107 steps).
 
 **Frozen-WM test (17-Y b, priority iv):** P1 (our PPO + GRU trained only inside the frozen final WM of A s0 and of
-the baseline, seeds 1 and 2) running, round 24 of 40 at 08:23, done ~10:30-11:00; P2 / P3 not run (RecurrentPPO
+the baseline, seeds 1 and 2) running, round 29 of 40 at 08:53, done ~10:30-11:00; P2 / P3 not run (RecurrentPPO
 would need 75-100 h for the equal budget, DECISIONS 65). `notes/REPORT_s17_frozenwm.md`.
 
 ## Changes made overnight (HANDOFF 17-AB)
