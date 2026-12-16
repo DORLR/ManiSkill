@@ -293,3 +293,8 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   - Bar-3 script `s17_bar3.py` (dev macro vs real steps; table at 100k / 200k / 414,720; step ratio): PPO has not
     reached any of our dev levels so far (ratio lower bounds 4.4-8.7x from seed 0 at 1.65M steps).
   - Frozen-WM P1: 4 runs at round 6 (imagined success 97-99 %).
+- 2026-12-16 06:53 Toronto check.
+  - ppo_warm_s0 reached 2,073,600 steps: best dev 0.521 (r0106, 2.06M) vs ours 0.840-0.919 at 190-378k -> PPO
+    steps / ours > 5.5-10.8x (lower bounds; not reached). Its final evaluation (end) running.
+  - ppo_warm_s1 at 414,720 (r0017): test 16.7 %, unseen_f 19.4 %, unseen_g 10.1 %; chunk 2 running. s2 1.02M.
+  - Frozen-WM P1: round 11 of 40.
