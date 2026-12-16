@@ -28,7 +28,20 @@ Status: launched 19:14 Toronto (2026-12-15) in `runs_piper_s18/cont_mse_s0`. It 
 - **Smoke:** 2 rounds, OK. Imagined force stops were 5.5 % in round 1, and p̂ residuals are logged.
 
 ## 1. Rounds: imagined vs sim stops, and the stop-step error of p̂ (vs Section 16 s0)
-(filled in as rounds finish)
+
+### Progress at 20:20 Toronto (rounds 0–8)
+| round | S18 sim force stop / imagined force stop | S18 p̂ error on stop steps (N) | S18 success / time-out | S16 s0 sim / imagined force stop | S16 s0 success |
+|---|---|---|---|---|---|
+| 2 | 0.25 / 0.05 | 1.96 | 0.15 / 0.60 | 0.09 / 0.03 | 0.10 |
+| 4 | 0.03 / 0.01 | 0.63 | 0.16 / 0.81 | 0.20 / 0.02 | 0.16 |
+| 6 | 0.03 / 0.01 | 1.98 | 0.22 / 0.75 | 0.30 / 0.03 | 0.16 |
+| 8 | 0.09 / 0.03 | 4.67 | 0.21 / 0.70 | 0.45 / 0.04 | 0.24 |
+
+- **Fewer stops, more time-outs.** The Section 18 policy is hit by far fewer sim force stops than Section 16 s0
+  (0.03–0.09 vs 0.20–0.45 after r3), but it times out 70–80 % of the time.
+- **Imagined stops still below the sim.** Imagined stops stay at 1–5 %, below the sim's 3–25 %.
+- **p̂ under-predicts.** p̂ under-predicts the true peak at stop steps by 0.6–4.7 N. This rests on only a few stop
+  episodes per round, because sim stops are rare.
 
 ## 2. Dev selection and final evaluation
 (pending)

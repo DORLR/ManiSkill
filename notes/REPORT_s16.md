@@ -24,8 +24,21 @@ Status: s0 and s1 launched 18:52 Toronto (2026-12-15); s2 starts when the first 
   - Tests: 46 passed, later 48 with the Section 18 tests.
   - Smoke: Cont, 2 rounds, OK.
 
-## 1. Rounds vs Section 15 Cont s0
-(filled in as rounds finish: `piper_round_table.py runs_piper_s16` next to `runs_piper_s15 cont_mse_s0`)
+## 1. Rounds vs Section 15 Cont s0 (full tables: `piper_round_table.py runs_piper_s16`)
+
+### Progress at 20:20 Toronto (rounds 0–12)
+| round | S15 s0 success / time-out | S16 s0 success / time-out / entry | S16 s1 success / time-out / entry |
+|---|---|---|---|
+| 4 | 0.27 / 0.42 | 0.16 / 0.65 / 0.16 | 0.14 / 0.75 / 0.14 |
+| 8 | 0.50 / 0.25 | 0.24 / 0.31 / 0.24 | 0.32 / 0.50 / 0.34 |
+| 10 | 0.52 / 0.06 | 0.19 / 0.54 / 0.20 | 0.26 / 0.30 / 0.26 |
+| 12 | 0.57 / 0.12 | 0.36 / 0.45 / 0.36 | 0.30 / 0.22 / 0.30 |
+
+- **Behind Section 15.** With the 16-R reward, both seeds are behind Section 15 Cont at the same round: success
+  0.30–0.36 vs 0.57 at r12, with more time-outs.
+- **Entry stage ≈ success.** The entry stage share (true depth ≤ L − 1 mm) is almost equal to the success rate. Episodes
+  that reach the insertion pose finish; the shortfall is in getting there.
+- **No decision yet.** The runs continue to 24 rounds, as decided (16-L). This is one comparison at r12, not a gate.
 
 ## 2. Dev selection and final evaluation
 (pending; the reference is Section 15 Cont s0 r17: test 72.8 %, test_inj 50.6 %, unseen_f 54.2 %, unseen_g 67.4 %)
