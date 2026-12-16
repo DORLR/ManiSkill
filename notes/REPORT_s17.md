@@ -32,9 +32,10 @@
   ratio is printed, pass/fail is the user's call.
 
 **Bar 3, PPO comparison (filled as the PPO runs progress):**
-- At <= 414,720 real online steps: PPO seed 0 (dev-selected at 406,651 steps) test 13.3 %, unseen_f 15.3 %,
-  unseen_g 9.8 %; seed 2 (316,114 steps) 6.7 / 5.6 / 11.2 %; almost all failures are time-outs (85-93 %). Ours at <= 414,720: A s0 100 % test (378,018 steps), A s1 99.4 % (325,557), A s2 99.4 % (230,107),
-  baseline 89.4 % (190,167).
+- At <= 414,720 real online steps (four locked suites, dev-selected): PPO seed 0 (406,651 steps) test 13.3 %,
+  unseen_f 15.3 %, unseen_g 9.8 %; seed 1 (357,095) 16.7 / 19.4 / 10.1 %; seed 2 (316,114) 6.7 / 5.6 / 11.2 %;
+  almost all failures are time-outs (78-93 %). Ours: A s0 100 / 93.1 / 97.5 % (378,018 steps), A s1 99.4 / 93.1 /
+  96.4 % (325,557), A s2 99.4 / 90.3 / 90.6 % (230,107), baseline 89.4 / 86.1 / 88.8 % (190,167).
 - Sample efficiency on the dev-selection metric (dev + dev_inj pooled 4-port macro success, same episodes for
   both): best value among checkpoints within each budget of real online steps (`results_piper_s17/bar3.md`, curve
   points there; updated 07:53 Toronto, PPO s1 at 850k and s2 at 1.66M steps still running):
