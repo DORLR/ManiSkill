@@ -356,13 +356,69 @@ def table(res, cols):
     return "\n".join(lines), score
 
 
+def score(res_cfg, real):
+    rows = [r for r, v in real.items() if v and not r.startswith("joint")]
+    ps = [bool(row_pass(real[r], res_cfg.get(r, []), r)) for r in rows]
+    return sum(ps), len(rows), [r for r, p in zip(rows, ps) if not p]
+
+
+def coord_descent(real, ex, reading_stick, s0, d0, budget_s, log):
+    """HANDOFF 17-P: per-joint scale s_j (theta_j = s_j x floor_j) and delay by coordinate descent on the acceptance
+    score (one replay per run per config, seed 0, as the first grid). Ties keep the current value."""
+    import time
+    t0 = time.time()
+    short = lambda p: Path(p).name[-7:-1]  # noqa: E731
+
+    def evaluate(s, d):
+        dz = (np.asarray(s) * FLOOR_MRAD * 1e-3).tolist()
+        outs = list(ex.map(sim_metrics, [(p, d * 1e-3, dz, 0, reading_stick) for p in RUNS]))
+        res = summarize({short(p): [m] for p, m in zip(RUNS, outs)})
+        return score(res, real), res
+
+    s, d = list(s0), float(d0)
+    (best, n, fails), _ = evaluate(s, d)
+    hist = [{"s": list(s), "d_ms": d, "score": best}]
+    log(f"start s={s} d={d} score={best}/{n}")
+    grid_s = [round(x, 2) for x in np.arange(0.3, 1.31, 0.1)]
+    for sweep in range(4):
+        improved = False
+        for coord in list(range(6)) + ["d"]:
+            vals = [0, 10, 20, 30, 40] if coord == "d" else grid_s
+            for v in vals:
+                if time.time() - t0 > budget_s:
+                    log("time budget reached")
+                    return s, d, best, n, fails, hist
+                s2, d2 = list(s), d
+                if coord == "d":
+                    if v == d:
+                        continue
+                    d2 = float(v)
+                else:
+                    if abs(v - s[coord]) < 1e-9:
+                        continue
+                    s2[coord] = v
+                (sc, _, fl), _ = evaluate(s2, d2)
+                hist.append({"s": s2, "d_ms": d2, "score": sc})
+                if sc > best:
+                    s, d, best, fails, improved = s2, d2, sc, fl, True
+                    log(f"sweep {sweep} {coord}={v}: score {sc}/{n}  s={s} d={d}")
+        if not improved:
+            break
+    return s, d, best, n, fails, hist
+
+
 def q(v, p):
     return float(np.percentile(v, p)) if len(v) else None
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["real", "grid", "accept", "table"])
+    ap.add_argument("mode", choices=["real", "grid", "accept", "table", "cd"])
+    ap.add_argument("--budget-s", type=float, default=1700.0, help="cd: time budget")
+    ap.add_argument("--s0", type=float, nargs=6, default=[0.8] * 6, help="cd: start scales")
+    ap.add_argument("--d0", type=float, default=20.0, help="cd: start delay (ms)")
+    ap.add_argument("--dz-scales-j", type=float, nargs=12, default=None,
+                    help="accept: per-joint scale ranges lo1 hi1 ... lo6 hi6 (theta_j = U[lo_j, hi_j] x floor_j)")
     ap.add_argument("--inputs", nargs="*", default=[], help="table: result json files (their configs become columns)")
     ap.add_argument("--delays-ms", type=float, nargs="*", default=[0, 20, 40, 60, 80, 100])
     ap.add_argument("--dz-scales", type=float, nargs="*", default=[0.0, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
@@ -394,6 +450,19 @@ def main():
     short = lambda p: Path(p).name[-7:-1]  # noqa: E731
     real = {short(p): [real_metrics(load_run(p))] for p in RUNS}
     res = {"real": summarize(real)}
+    if a.mode == "cd":
+        logf = open(str(a.out) + ".log", "w")
+
+        def log(m):
+            print(m, flush=True)
+            logf.write(m + "\n")
+            logf.flush()
+        with ProcessPoolExecutor(max_workers=max(1, a.workers)) as ex:
+            s, d, best, n, fails, hist = coord_descent(res["real"], ex, a.reading == "stick", a.s0, a.d0, a.budget_s, log)
+        Path(a.out).write_text(json.dumps({"s": s, "d_ms": d, "score": best, "n_rows": n, "fails": fails,
+                                           "history": hist, "params": vars(a)}, indent=1))
+        log(f"best s={s} d={d} score={best}/{n}")
+        return
     jobs, keys = [], []
     if a.mode == "grid":
         for d in a.delays_ms:
@@ -410,7 +479,12 @@ def main():
         for p in RUNS:
             for s in range(a.seeds):
                 d = rng.uniform(*a.delay)
-                dz = ((rng.uniform(*a.dz_range, 6) * 1e-3).tolist() if a.dz_range is not None
+                if a.dz_scales_j is not None:
+                    lo, hi = np.asarray(a.dz_scales_j[0::2]), np.asarray(a.dz_scales_j[1::2])
+                    dz = (rng.uniform(lo, hi) * FLOOR_MRAD * 1e-3).tolist()
+                else:
+                    dz = None
+                dz = dz if dz is not None else ((rng.uniform(*a.dz_range, 6) * 1e-3).tolist() if a.dz_range is not None
                       else (rng.uniform(*a.dz_scale, 6) * FLOOR_MRAD * 1e-3).tolist())
                 jobs.append((p, d, dz, s, a.reading == "stick"))
                 keys.append(("accept", short(p)))

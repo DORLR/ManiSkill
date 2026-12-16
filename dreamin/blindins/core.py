@@ -31,6 +31,8 @@ import numpy as np
 import torch
 
 from piper_sim.cell import BOTA_OFFSET_F_N, BOTA_OFFSET_M_NM, BOTA_SIGMA_M_PER_F
+from piper_sim.cell import (SIM17, BOTA_SIGMA_F_RANGE_S17, BOTA_SIGMA_MXY_RANGE_S17,  # HANDOFF 17-P
+                            BOTA_SIGMA_MZ_RANGE_S17)
 
 HIST = 8                      # world-model history buffer length (hist_x / hist_xc hold HIST + 1 poses)
 ACT_SCALE = np.array([0.9, 0.9, 0.9, 0.08, 0.08, 0.08], np.float32)  # mm per step (PiPER: 0.9 mm, Handoff 1.2;
@@ -47,7 +49,7 @@ WM_PEAK = os.environ.get("PIPER_WM_PEAK", "0") == "1"
 WM_F_DIM = W_DIM + (1 if WM_PEAK else 0)   # WM force target / output: W (6) [+ p (HANDOFF 13 / 18)]
 WM_EXTRA_DIM = W_DIM          # WM extra input = W_obs_t, the noisy reading at the start of the step (Qingxin 12-15)
 TICKS_PER_STEP = 5            # 100 Hz cell ticks per 20 Hz policy step (piper_sim SIM_STEPS_PER_ACTION)
-BOTA_SIGMA_F_RANGE = (0.1, 0.4)  # N, per-episode force noise std sigma_F ~ U[0.1, 0.4] (cell.sample_params bota_sigma)
+BOTA_SIGMA_F_RANGE = BOTA_SIGMA_F_RANGE_S17 if SIM17 else (0.1, 0.4)  # N, per-episode sigma_F (cell.sample_params)
 TILT_RAD_4DEG = math.radians(4.0)  # 4 deg tilt limit in radians (times ROT_LEVER_MM -> mm)
 TILT_MM_PER_PIN = TILT_RAD_4DEG    # Back-compat alias
 
@@ -63,6 +65,12 @@ for _const_arr in (ACT_SCALE, BOX, U_PHYS, V_PHYS):
 V2_STEPS = 240                    # Blind control horizon (training == evaluation)
 ROT_LEVER_MM = 17.0               # Fixed port-agnostic rotation lever (rotvec x 17 mm), ZERO per-port CAD
 EPS_LAT_RADIUS_MM = 5.0           # Training lateral offset disk radius (area-uniform, 4-quadrant balanced)
+# HANDOFF 17-Q (goal-estimate error measured on the real wrist camera, 2026-12-15): PIPER_EPS17=1 (read at import,
+# inherited by spawned workers) replaces the area-uniform disk by independent N(0, 1.5^2) per lateral axis, redrawn
+# beyond EPS_LAT_RADIUS_MM (cap), 4-quadrant balance kept. Default off = the disk, bit-identical.
+EPS17 = os.environ.get("PIPER_EPS17", "0") == "1"
+EPS_LAT_SIGMA_MM = 1.5
+EPS_LAT_LAW = "gauss" if EPS17 else "disk"
 EPS_AX_MM = 1.5                   # Training axial offset half-range (covers +-1 mm grasp jitter + camera plane noise)
 EPS_ROT_MM = 0.75                 # Training rotation offset 3D-norm max at ROT_LEVER (~2.53 deg; covers real max ~2.3 deg)
 # PiPER episode start box in g (Handoff 1.2): axial U[-35, -25] mm, lateral U[-2, 2] mm each, rotation 0
@@ -175,7 +183,13 @@ def sample_wrench_sensor(B: int, device) -> tuple[torch.Tensor, torch.Tensor]:
     lo, hi = BOTA_SIGMA_F_RANGE
     B = int(B)
     sf = lo + (hi - lo) * torch.rand((B, 1), dtype=torch.float32, device=device)
-    sigma = torch.cat([sf.expand(B, 3), (float(BOTA_SIGMA_M_PER_F) * sf).expand(B, 3)], dim=-1)
+    if SIM17:   # HANDOFF 17-P: torque noise drawn on its own (x, y one draw; z its own), as cell.sample_params
+        u = torch.rand((B, 2), dtype=torch.float32, device=device)
+        mxy = BOTA_SIGMA_MXY_RANGE_S17[0] + (BOTA_SIGMA_MXY_RANGE_S17[1] - BOTA_SIGMA_MXY_RANGE_S17[0]) * u[:, :1]
+        mz = BOTA_SIGMA_MZ_RANGE_S17[0] + (BOTA_SIGMA_MZ_RANGE_S17[1] - BOTA_SIGMA_MZ_RANGE_S17[0]) * u[:, 1:]
+        sigma = torch.cat([sf.expand(B, 3), mxy, mxy, mz], dim=-1)
+    else:
+        sigma = torch.cat([sf.expand(B, 3), (float(BOTA_SIGMA_M_PER_F) * sf).expand(B, 3)], dim=-1)
     half = torch.tensor([BOTA_OFFSET_F_N] * 3 + [BOTA_OFFSET_M_NM] * 3, dtype=torch.float32, device=device)
     b_ep = (2.0 * torch.rand((B, W_DIM), dtype=torch.float32, device=device) - 1.0) * half
     return sigma, b_ep
@@ -183,7 +197,12 @@ def sample_wrench_sensor(B: int, device) -> tuple[torch.Tensor, torch.Tensor]:
 
 # WM wrench loss / target scale floor (DECISIONS 25): mean sigma_F of U[0.1, 0.4] = 0.25 N for the force channels and
 # 0.25 N x BOTA_SIGMA_M_PER_F for the torque channels, so channels far below the sensor noise are not blown up.
-W_SCALE_FLOOR = np.array([0.25] * 3 + [0.25 * BOTA_SIGMA_M_PER_F] * 3 + ([0.25] if WM_PEAK else []), np.float32)
+# HANDOFF 17-P: with PIPER_SIM17=1 the floor follows the new noise law (mean sigma per channel: 0.19 N; 0.0155,
+# 0.0155, 0.00185 N m), as DECISIONS 25 defines it.
+_F_FLOOR = 0.5 * sum(BOTA_SIGMA_F_RANGE)
+_M_FLOOR = ([0.5 * sum(BOTA_SIGMA_MXY_RANGE_S17)] * 2 + [0.5 * sum(BOTA_SIGMA_MZ_RANGE_S17)]) if SIM17 else \
+    [0.25 * BOTA_SIGMA_M_PER_F] * 3
+W_SCALE_FLOOR = np.array([_F_FLOOR] * 3 + _M_FLOOR + ([_F_FLOOR] if WM_PEAK else []), np.float32)
 W_SCALE_FLOOR.setflags(write=False)
 
 

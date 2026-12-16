@@ -10,7 +10,9 @@ import operator
 import numpy as np
 import torch
 
-from blindins.core import EPS_AX_MM, EPS_LAT_RADIUS_MM, EPS_ROT_MM, ROT_LEVER_MM
+from blindins.core import EPS_AX_MM, EPS_LAT_LAW, EPS_LAT_RADIUS_MM, EPS_LAT_SIGMA_MM, EPS_ROT_MM, ROT_LEVER_MM
+
+_QUAD_SIGN = ((1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0))   # quadrant q covers angles [q, q + 1] x 90 deg
 
 
 class DiskErrorSampler:
@@ -27,7 +29,14 @@ class DiskErrorSampler:
         lat_radius_mm: float = EPS_LAT_RADIUS_MM,
         ax_mm: float = EPS_AX_MM,
         rot_mm: float = EPS_ROT_MM,
+        lat_law: str | None = None,
     ):
+        # HANDOFF 17-Q: lateral law "disk" (area-uniform, radius lat_radius_mm) or "gauss" (N(0, EPS_LAT_SIGMA_MM^2)
+        # per axis, redrawn beyond lat_radius_mm); None = the PIPER_EPS17 default (core.EPS_LAT_LAW)
+        self.lat_law = EPS_LAT_LAW if lat_law is None else str(lat_law)
+        if self.lat_law not in ("disk", "gauss"):
+            raise ValueError(f"lat_law must be 'disk' or 'gauss', got {lat_law!r}")
+        self.lat_sigma_mm = float(EPS_LAT_SIGMA_MM)
         for name, v in (("lat_radius_mm", lat_radius_mm), ("ax_mm", ax_mm), ("rot_mm", rot_mm)):
             if not (math.isfinite(float(v)) and float(v) >= 0.0):
                 raise ValueError(f"{name} must be finite >= 0, got {v}")
@@ -37,9 +46,12 @@ class DiskErrorSampler:
         self.rot_mm = float(rot_mm)
 
     def describe(self) -> dict:
+        lat = ({"kind": "area_uniform_lateral_disk_4quad", "lat_radius_mm": self.lat_radius_mm}
+               if self.lat_law == "disk" else
+               {"kind": "gauss_lateral_capped_4quad", "lat_sigma_mm": self.lat_sigma_mm,
+                "lat_cap_mm": self.lat_radius_mm, "source": "HANDOFF 17-Q wrist-camera measurement"})
         return {
-            "kind": "area_uniform_lateral_disk_4quad",
-            "lat_radius_mm": self.lat_radius_mm,
+            **lat,
             "ax_half_range_mm": self.ax_mm,
             "rot_kind": "uniform_radius_sphere_3d",
             "rot_max_norm_mm_at_lever": self.rot_mm,
@@ -61,8 +73,13 @@ class DiskErrorSampler:
         else:
             q0 = int(torch.randint(0, 4, (), device=self.device).item())
             q = torch.remainder(torch.randperm(B, device=self.device) + q0, 4).to(torch.float32)
-        r = self.lat_radius_mm * torch.sqrt(torch.rand((B,), device=self.device))
-        th = (q + torch.rand((B,), device=self.device)) * (0.5 * math.pi)
+        if self.lat_law == "disk":
+            r = self.lat_radius_mm * torch.sqrt(torch.rand((B,), device=self.device))
+            th = (q + torch.rand((B,), device=self.device)) * (0.5 * math.pi)
+        else:
+            lat = self._gauss_lat_torch(B)
+            sgn = torch.tensor(_QUAD_SIGN, dtype=torch.float32, device=self.device)[q.long()]
+            lat = lat * sgn
         # Isotropic 3D rotation vector with uniform magnitude in [0, rot_mm] (never exceeds 4 deg strict limit)
         u_dir = torch.randn((B, 3), device=self.device)
         u_norm = torch.linalg.norm(u_dir, dim=-1, keepdim=True)
@@ -71,10 +88,23 @@ class DiskErrorSampler:
         r_rot = torch.rand((B, 1), device=self.device) * self.rot_mm
         out = torch.empty((B, 6), dtype=torch.float32, device=self.device)
         out[:, 0] = (torch.rand((B,), device=self.device) * 2.0 - 1.0) * self.ax_mm
-        out[:, 1] = r * torch.cos(th)
-        out[:, 2] = r * torch.sin(th)
+        if self.lat_law == "disk":
+            out[:, 1] = r * torch.cos(th)
+            out[:, 2] = r * torch.sin(th)
+        else:
+            out[:, 1:3] = lat
         out[:, 3:] = u_unit * r_rot
         return out
+
+    def _gauss_lat_torch(self, B: int) -> torch.Tensor:
+        """|N(0, sigma^2)| per lateral axis (signs set by the quadrant), redrawn while the norm exceeds the cap."""
+        lat = torch.randn((B, 2), device=self.device).abs() * self.lat_sigma_mm
+        bad = torch.linalg.norm(lat, dim=-1) > self.lat_radius_mm
+        while bool(bad.any()):
+            n = int(bad.sum())
+            lat[bad] = torch.randn((n, 2), device=self.device).abs() * self.lat_sigma_mm
+            bad = torch.linalg.norm(lat, dim=-1) > self.lat_radius_mm
+        return lat
 
     def sample_np(self, port_id: int, rng: np.random.Generator, quad_id: int | None = None) -> np.ndarray:
         """Return one `(6,)` float64 eps for real PhysX collection workers (port-agnostic distribution)."""
@@ -87,15 +117,25 @@ class DiskErrorSampler:
             if isinstance(quad_id, bool):
                 raise ValueError("quad_id must be an integer, not bool")
             q = operator.index(quad_id) % 4
-        r = self.lat_radius_mm * math.sqrt(float(rng.random()))
-        th = (q + float(rng.random())) * (0.5 * math.pi)
+        if self.lat_law == "disk":
+            r = self.lat_radius_mm * math.sqrt(float(rng.random()))
+            th = (q + float(rng.random())) * (0.5 * math.pi)
+        else:   # HANDOFF 17-Q
+            while True:
+                ly, lz = abs(float(rng.standard_normal())) * self.lat_sigma_mm, abs(float(rng.standard_normal())) * self.lat_sigma_mm
+                if math.hypot(ly, lz) <= self.lat_radius_mm:
+                    break
+            sy, sz = _QUAD_SIGN[q]
         u_dir = rng.standard_normal(3)
         u_norm = float(np.linalg.norm(u_dir))
         u_unit = (u_dir / u_norm) if u_norm > 1e-8 else np.array([1.0, 0.0, 0.0], dtype=np.float64)
         r_rot = float(rng.random()) * self.rot_mm
         eps = np.empty(6, dtype=np.float64)
         eps[0] = float(rng.uniform(-1.0, 1.0)) * self.ax_mm
-        eps[1] = r * math.cos(th)
-        eps[2] = r * math.sin(th)
+        if self.lat_law == "disk":
+            eps[1] = r * math.cos(th)
+            eps[2] = r * math.sin(th)
+        else:
+            eps[1], eps[2] = sy * ly, sz * lz
         eps[3:] = u_unit * r_rot
         return eps

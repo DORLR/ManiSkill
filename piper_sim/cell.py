@@ -67,6 +67,9 @@ class CellParams:
     # HANDOFF 17 fit variant: False -> the reported reading is the true joint position (no stick-slip on the reading;
     # the dead zone above then makes the hold-and-jump). True (default) = the reading model fitted at the 12-14 gate.
     reading_stick: bool = True
+    # HANDOFF 17-P: per-episode torque noise std (Mx, My, Mz) in N m, drawn on its own. None = BOTA_SIGMA_M_PER_F x
+    # bota_sigma on every axis (the cell before 17-P).
+    bota_sigma_m: list | None = None
 
 
 # HANDOFF 12.1 sensor model of the 6-axis Bota wrench at the tool point (Ramy's cell reports the wrench there, in
@@ -88,13 +91,23 @@ DELAY_RANGE = (0.0, 0.040)              # Qingxin 2026-12-14: U[0,40] ms after t
 # the cell and every random draw are exactly as before.
 SIM17 = os.environ.get("PIPER_SIM17", "0") == "1"
 DZ_ARRIVE = 0.1   # "arrived at the target" = within 0.1 x theta (implementation tolerance, not fitted)
-# Fit (notes/REPORT_s17_prepare.md, results_piper_s17/): theta_j = U[0.7, 0.9] x the cell file floor
+# First fit (notes/REPORT_s17_prepare.md): theta_j = U[0.7, 0.9] x the cell file floor
 # [2.62, 1.91, 1.84, 1.99, 2.49, 2.31] mrad, delay U[10, 30] ms, reading = the true joint. READING_STICK_S17 = False
 # drops the 12-14 stick-slip reading: an OPEN DESIGN QUESTION for Qingxin (set it True to keep the old reading).
 _FLOOR_RAD = np.array([2.62, 1.91, 1.84, 1.99, 2.49, 2.31]) * 1e-3
 DELAY_RANGE_S17 = (0.010, 0.030)
-DEAD_ZONE_RANGE_S17 = ((0.7 * _FLOOR_RAD).tolist(), (0.9 * _FLOOR_RAD).tolist())
+# HANDOFF 17-P per-joint refit (coordinate descent on the 58-row score; results_piper_s17/cd_perjoint.json): best
+# s = [0.3, 0.6, 0.8, 0.8, 0.8, 0.8], delay 20 ms; sim range per joint = best s_j +- 0.1 (acceptance 40/58).
+_DZ_S_LO = np.array([0.2, 0.5, 0.7, 0.7, 0.7, 0.7])
+_DZ_S_HI = np.array([0.4, 0.7, 0.9, 0.9, 0.9, 0.9])
+DEAD_ZONE_RANGE_S17 = ((_DZ_S_LO * _FLOOR_RAD).tolist(), (_DZ_S_HI * _FLOOR_RAD).tolist())
 READING_STICK_S17 = False
+# HANDOFF 17-P sensor noise from the real cell (2026-12-15; measured range widened by 25 % of its width per side):
+# sigma_F ~ U[0.04, 0.34] N; torque sigma about tool x, y ~ U[0.012, 0.019] N m (one draw, both axes) and about tool z
+# ~ U[0.0016, 0.0021] N m, drawn on their own. Offsets unchanged. Same law in blindins.core.sample_wrench_sensor.
+BOTA_SIGMA_F_RANGE_S17 = (0.04, 0.34)
+BOTA_SIGMA_MXY_RANGE_S17 = (0.012, 0.019)
+BOTA_SIGMA_MZ_RANGE_S17 = (0.0016, 0.0021)
 
 
 def sample_params(rng: np.random.Generator, delay_range=None, dead_zone_range=None) -> CellParams:
@@ -111,7 +124,7 @@ def sample_params(rng: np.random.Generator, delay_range=None, dead_zone_range=No
         k_lateral=float(rng.uniform(3000.0, 6000.0)),
         k_rot=float(np.exp(rng.uniform(np.log(20.0), np.log(200.0)))),
         stick_theta=list(rng.uniform(1.2e-3, 1.5e-3, 6)),
-        bota_sigma=float(rng.uniform(0.1, 0.4)),
+        bota_sigma=float(rng.uniform(*(BOTA_SIGMA_F_RANGE_S17 if SIM17 else (0.1, 0.4)))),
         bota_offset=list(np.r_[rng.uniform(-BOTA_OFFSET_F_N, BOTA_OFFSET_F_N, 3),
                                rng.uniform(-BOTA_OFFSET_M_NM, BOTA_OFFSET_M_NM, 3)]),
     )
@@ -119,6 +132,8 @@ def sample_params(rng: np.random.Generator, delay_range=None, dead_zone_range=No
         p.dead_zone = list(rng.uniform(np.asarray(dead_zone_range[0], float), np.asarray(dead_zone_range[1], float)))
     if SIM17:
         p.reading_stick = READING_STICK_S17
+        mxy = float(rng.uniform(*BOTA_SIGMA_MXY_RANGE_S17))
+        p.bota_sigma_m = [mxy, mxy, float(rng.uniform(*BOTA_SIGMA_MZ_RANGE_S17))]
     return p
 
 
@@ -422,7 +437,9 @@ class PiperCell:
         w = np.r_[Rt.T @ self.last_force, Rt.T @ self.last_torque]
         if noisy:
             sf = self.params.bota_sigma
-            w = w + np.asarray(self.params.bota_offset, float) + self.rng.normal(0.0, 1.0, 6) * np.r_[[sf] * 3, [sf * BOTA_SIGMA_M_PER_F] * 3]
+            sm = getattr(self.params, "bota_sigma_m", None)
+            sm = [sf * BOTA_SIGMA_M_PER_F] * 3 if sm is None else list(sm)
+            w = w + np.asarray(self.params.bota_offset, float) + self.rng.normal(0.0, 1.0, 6) * np.r_[[sf] * 3, sm]
         return w
 
     def tool_rotation(self) -> np.ndarray:

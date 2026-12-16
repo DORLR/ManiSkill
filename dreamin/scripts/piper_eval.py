@@ -140,7 +140,8 @@ def _split_grasps_v2_order(split_name: str) -> list[dict]:
     return [recs[str(g["grasp"])] for g in raw["splits"][split_name]]
 
 
-def build_piper_plan(suite: str, seed: int, inject_radius_mm: float, hole_from: str = "episode") -> list[dict]:
+def build_piper_plan(suite: str, seed: int, inject_radius_mm: float, hole_from: str = "episode",
+                     eps_law: str | None = None) -> list[dict]:
     from mani_skill.envs.tasks.tabletop.wminsertion_v2 import geometry
     from blindins.v2_sim import DiskErrorSampler
 
@@ -165,7 +166,7 @@ def build_piper_plan(suite: str, seed: int, inject_radius_mm: float, hole_from: 
         plan = build_unseen_plan(base, seed, n_per)
 
     code = SUITE_CODE[suite]
-    sampler = DiskErrorSampler()
+    sampler = DiskErrorSampler(lat_law=eps_law)   # HANDOFF 17-Q: None = the PIPER_EPS17 default
     for ep in plan:
         i = int(ep["plan_idx"])
         if suite != base:
@@ -432,6 +433,8 @@ def main() -> None:
     ap.add_argument("--suites", nargs="+", choices=VALID_SUITES, required=True)
     ap.add_argument("--ctrl", action="append", default=[], help="name=spec; spec in {straight_push, <ckpt.pt>}")
     ap.add_argument("--inject-radius-mm", type=float, default=5.0)
+    ap.add_argument("--eps-law", choices=("disk", "gauss"), default=None,
+                    help="HANDOFF 17-Q goal-error lateral law; default = PIPER_EPS17 (gauss if 1, else disk)")
     ap.add_argument("--hole-from", choices=("episode", "grasp"), default="episode",
                     help="board hole offset: v2 sample_hole_offset(ep_seed) (default) or the grasp's own hole")
     ap.add_argument("--steps", type=int, default=V2_STEPS)
@@ -462,7 +465,8 @@ def main() -> None:
         "protocol": PROTOCOL, "complete": False,
         "seed": int(args.seed), "steps": int(args.steps), "u_cap_mm": float(args.u_cap), "limit": int(args.limit),
         "inject_radius_mm": float(args.inject_radius_mm), "inject_semantics": "independent_scenes_v2_plus_lateral_injection_on_eps",
-        "hole_from": args.hole_from, "rot_lever_mm": float(ROT_LEVER_MM), "obs": "x_g+w_obs",
+        "hole_from": args.hole_from, "eps_sampler": __import__("blindins.v2_sim", fromlist=["x"]).DiskErrorSampler(
+            lat_law=args.eps_law).describe(), "sim17": os.environ.get("PIPER_SIM17", "0") == "1", "rot_lever_mm": float(ROT_LEVER_MM), "obs": "x_g+w_obs",
         "act_scale": ACT_SCALE.tolist(), "box": BOX.tolist(), "controllers": args.ctrl, "diag_only": False,
         "suites": {},
     }
@@ -471,7 +475,7 @@ def main() -> None:
     t_all = time.time()
     for suite in args.suites:
         t0 = time.time()
-        plan = build_piper_plan(suite, args.seed, args.inject_radius_mm, args.hole_from)
+        plan = build_piper_plan(suite, args.seed, args.inject_radius_mm, args.hole_from, args.eps_law)
         if args.limit and args.limit < len(plan):
             idx = np.unique(np.linspace(0, len(plan) - 1, int(args.limit)).round().astype(int))
             plan = [plan[i] for i in idx]

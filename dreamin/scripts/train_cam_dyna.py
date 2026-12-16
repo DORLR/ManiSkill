@@ -835,6 +835,8 @@ def _real_rollout_worker(job: tuple) -> dict:
                     "f_peak_next": f_peak_next[:T_ep].copy(),
                     "w_obs": w_obs_now[:T_ep].copy(),
                     "bota_sigma": float(spec.params.bota_sigma),                      # this episode's sensor model
+                    "bota_sigma_m": (None if getattr(spec.params, "bota_sigma_m", None) is None
+                                     else [float(v) for v in spec.params.bota_sigma_m]),   # HANDOFF 17-P
                     "bota_offset": np.asarray(spec.params.bota_offset, np.float32).copy(),  # (HANDOFF 13 stop agreement)
                     "fail_force": bool(ep.fail_force),  # any cell stop; if True, the stop is on the last step T_ep - 1
                     "stop_force": bool(stop_ax or stop_lat),  # cell FORCE stop (HANDOFF 15 residual log)
@@ -1133,7 +1135,9 @@ def force_telemetry(
     for e in eps_l:
         T = len(e["xc"])
         sf = float(e["bota_sigma"])
-        sig_l.append(np.tile(np.r_[[sf] * 3, [sf * BOTA_SIGMA_M_PER_F] * 3].astype(np.float32), (T, 1)))
+        sm = e.get("bota_sigma_m")
+        sm = [sf * BOTA_SIGMA_M_PER_F] * 3 if sm is None else list(sm)   # HANDOFF 17-P: torque noise on its own
+        sig_l.append(np.tile(np.r_[[sf] * 3, sm].astype(np.float32), (T, 1)))
         off_l.append(np.tile(np.asarray(e["bota_offset"], np.float32).reshape(1, W_DIM), (T, 1)))
     sig_t = torch.as_tensor(np.concatenate(sig_l), device=device)
     off_t = torch.as_tensor(np.concatenate(off_l), device=device)
