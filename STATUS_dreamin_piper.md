@@ -169,3 +169,8 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   - The 21:04 run wrote no pool file.
   - The Gaussian law is kept behind a default-off switch, for one secondary final-evaluation line labelled
     calibration-chain lower bound.
+- 2026-12-15 21:23 Toronto (17-S): Section 17 seeds go to 40 rounds.
+  - s0 restarted at 40 rounds (tmux `qingxin-s17s0`).
+  - s1 queued in `qingxin-s17s1`. It starts when Section 16 s0 or Section 19 finishes its final evaluation
+    (32-thread cap).
+  - Dev selection over all rounds, then final evaluation for both seeds.

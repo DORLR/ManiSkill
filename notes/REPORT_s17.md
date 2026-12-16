@@ -82,8 +82,23 @@ Episodes per suite: 180, 180, 72, 276. Brackets: 95 % Wilson intervals.
   arm too little against the dead zone.
 - The new sim is harder but does not break the old policy. Section 3 shows whether training in it recovers the loss.
 
-## 3. Online rounds
-(pending)
+## 3. Training plan after 17-S (Qingxin 21:25)
+- **Lever:** training length. Success was still rising when Sections 15 and 16 stopped.
+- **Runs:** two seeds, each 40 online rounds, from scratch on the shared pool. Same settings as before: Section 15 Cont,
+  96 online episodes per round, 5 WM members, 18k offline WM steps, 10 workers, dead-zone sim, 5 mm disc.
+  Script: `dreamin/scripts/s17_seed.sh SEED`.
+  - **Seed 0** (tmux `qingxin-s17s0`) started 21:23. The 24-round run started at 21:21 was stopped during its offline
+    WM, before any round; it had written no file. Its log is in `runs_piper_s17/stopped_2130_cont_mse_s0_r24plan/`.
+    The trainer cannot extend a running process, and nothing in it depends on the round count, so 40 rounds from
+    scratch is the same run, only longer.
+  - **Seed 1** (tmux `qingxin-s17s1`) is waiting for a slot. Sections 16 s0 (dev sweep, then final evaluation),
+    Section 19 (training) and Section 17 s0 each use 10 workers. A fourth would break the 32-thread cap. It starts by
+    itself as soon as Section 16 s0 or Section 19 writes its `final_eval.json`.
+- **Per seed, afterwards:** dev sweep over all 40 rounds (r00–r39, dev + dev_inj), `v2_select_dev`, the four suites in
+  the dead-zone sim, and the one secondary calibration-chain line on `test`. Results: `results_piper_s17/seed{0,1}/`.
 
-## 4. Dev selection and final evaluation in the new sim
+## 4. Online rounds
+(pending; per round: success / force stop / time-out / imagined stop rate, both seeds)
+
+## 5. Dev selection and final evaluation in the new sim
 (pending)
