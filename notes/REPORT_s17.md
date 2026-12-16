@@ -5,10 +5,10 @@
 
 | run (budget, ckpt) | real online steps | test % | unseen_f % | unseen_g % | test_inj % | force stop % (test / unseen_f / unseen_g) | time-out % (test / unseen_f / unseen_g) | bar 1 (<3 %) | bar 2 (>70 % both unseen) |
 |---|---|---|---|---|---|---|---|---|---|
-| baseline | running, at round 37 (268,427 real steps) | | | | | | | | |
-| stopmargin_s0 | running, at round 29 (344,561 real steps) | | | | | | | | |
-| stopmargin_s1 | running, at round 17 (230,646 real steps) | | | | | | | | |
-| stopmargin_s2 | running, at round 15 (170,772 real steps) | | | | | | | | |
+| baseline | running, at round 39 (279,305 real steps) | | | | | | | | |
+| stopmargin_s0 | running, at round 34 (378,018 real steps) | | | | | | | | |
+| stopmargin_s1 | running, at round 22 (267,085 real steps) | | | | | | | | |
+| stopmargin_s2 | running, at round 20 (208,859 real steps) | | | | | | | | |
 | ppo_warm_s0 | not started | | | | | | | | |
 | ppo_warm_s1 | not started | | | | | | | | |
 | ppo_warm_s2 | not started | | | | | | | | |
@@ -151,7 +151,7 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
   runs.
 - **Results:** `results_piper_s17/{baseline,stopmargin_s0,forcepen_s0}/`.
 
-## 4. Online rounds (updated 01:53 Toronto, 2026-12-16)
+## 4. Online rounds (updated 02:23 Toronto, 2026-12-16)
 **Columns:**
 - N_r = cumulative real online steps (17-U).
 - margin F / M = m_r and mt_r used in that round's imagination (A only).
@@ -212,6 +212,8 @@ The variant B table is in §6 (stopped).
 | 35 | 256,616 | 90 | 8 | 2 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 | 36 | 262,020 | 86 | 14 | 0 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 | 37 | 268,427 | 88 | 11 | 1 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 38 | 273,906 | 80 | 19 | 1 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 39 | 279,305 | 85 | 14 | 1 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 
 **stopmargin_s0**
 
@@ -247,6 +249,11 @@ The variant B table is in §6 (stopped).
 | 27 | 331,336 | 93 | 2 | 5 | 0 | 0 | 0.00 / 0.00 | 11.6 / 12.7 / 13.4 | 8 | 0 | (not logged) | (not logged) |
 | 28 | 337,462 | 88 | 12 | 0 | 1 | 0 | 0.00 / 0.00 | 12.4 / 13.3 / 14.1 | 10 | 0 | (not logged) | (not logged) |
 | 29 | 344,561 | 85 | 10 | 4 | 0 | 0 | 0.77 / 0.00 | 11.6 / 12.5 / 13.6 | 16 | 0 | (not logged) | (not logged) |
+| 30 | 350,730 | 89 | 10 | 1 | 0 | 0 | 0.06 / 0.00 | 12.2 / 12.9 / 13.7 | 6 | 0 | (not logged) | (not logged) |
+| 31 | 357,413 | 89 | 10 | 1 | 0 | 0 | 0.57 / 0.00 | 12.2 / 13.1 / 14.1 | 5 | 0 | (not logged) | (not logged) |
+| 32 | 364,771 | 91 | 5 | 4 | 1 | 0 | 1.19 / 0.00 | 11.6 / 12.6 / 13.5 | 9 | 0 | (not logged) | (not logged) |
+| 33 | 371,591 | 96 | 3 | 1 | 0 | 0 | 0.15 / 0.00 | 12.0 / 13.0 / 13.9 | 4 | 0 | (not logged) | (not logged) |
+| 34 | 378,018 | 99 | 1 | 0 | 1 | 0 | 1.30 / 0.00 | 11.5 / 12.1 / 13.0 | 13 | 0 | (not logged) | (not logged) |
 
 **stopmargin_s1**
 
@@ -270,6 +277,11 @@ The variant B table is in §6 (stopped).
 | 15 | 215,029 | 96 | 0 | 4 | 2 | 0 | 4.00 / 0.00 | 10.3 / 11.0 / 11.7 | 43 | 0 | 8.6 [3.8, 9.9] (n 4) | 7.8 / 10.7 |
 | 16 | 222,618 | 97 | 0 | 3 | 1 | 0 | 4.00 / 0.00 | 10.4 / 11.1 / 11.7 | 35 | 0 | 8.6 [6.5, 9.2] (n 3) | 8.3 / 11.9 |
 | 17 | 230,646 | 92 | 3 | 5 | 2 | 0 | 4.00 / 0.00 | 10.1 / 10.8 / 11.5 | 44 | 0 | 7.6 [4.1, 9.1] (n 5) | 8.3 / 10.9 |
+| 18 | 238,256 | 96 | 0 | 4 | 1 | 0 | 4.00 / 0.00 | 9.9 / 10.6 / 11.1 | 57 | 0 | 3.9 [2.8, 8.7] (n 4) | 7.8 / 10.0 |
+| 19 | 245,080 | 97 | 2 | 1 | 1 | 0 | 4.00 / 0.00 | 9.7 / 10.6 / 11.5 | 57 | 0 | 6.2 [6.2, 6.2] (n 1) | 7.9 / 11.1 |
+| 20 | 252,106 | 98 | 0 | 2 | 1 | 0 | 3.39 / 0.00 | 10.1 / 10.8 / 11.5 | 48 | 0 | 5.5 [3.4, 7.6] (n 2) | 8.2 / 11.1 |
+| 21 | 260,020 | 93 | 1 | 6 | 0 | 0 | 3.39 / 0.00 | 10.3 / 11.0 / 11.4 | 38 | 0 | 5.1 [2.2, 9.0] (n 6) | 8.3 / 11.0 |
+| 22 | 267,085 | 97 | 0 | 3 | 1 | 0 | 4.00 / 0.00 | 9.6 / 10.4 / 11.1 | 63 | 0 | 1.3 [1.0, 4.3] (n 3) | 7.0 / 11.0 |
 
 **stopmargin_s2**
 
@@ -291,6 +303,11 @@ The variant B table is in §6 (stopped).
 | 13 | 154,203 | 93 | 4 | 3 | 0 | 0 | 1.61 / 0.52 | 12.3 / 12.9 / 13.5 | 3 | 0 | 5.4 [2.1, 7.6] (n 3) | 8.6 / 11.2 |
 | 14 | 162,714 | 91 | 0 | 9 | 5 | 0 | 3.88 / 0.52 | 10.7 / 11.2 / 12.1 | 23 | 0 | 6.2 [2.1, 8.0] (n 9) | 8.0 / 10.7 |
 | 15 | 170,772 | 95 | 0 | 5 | 2 | 0 | 3.88 / 0.52 | 10.7 / 11.2 / 11.7 | 24 | 0 | 6.4 [3.2, 8.2] (n 5) | 7.8 / 10.3 |
+| 16 | 178,406 | 98 | 0 | 2 | 3 | 0 | 3.88 / 0.52 | 10.8 / 11.3 / 11.8 | 19 | 0 | 2.8 [2.4, 3.1] (n 2) | 7.9 / 10.5 |
+| 17 | 186,050 | 95 | 1 | 4 | 3 | 0 | 3.88 / 0.52 | 10.5 / 11.2 / 12.1 | 29 | 0 | 8.9 [6.2, 10.4] (n 4) | 7.7 / 9.9 |
+| 18 | 193,631 | 98 | 0 | 2 | 4 | 0 | 4.00 / 0.52 | 10.9 / 11.5 / 11.9 | 14 | 0 | 6.9 [5.3, 8.4] (n 2) | 7.4 / 10.5 |
+| 19 | 201,853 | 95 | 0 | 5 | 1 | 0 | 4.00 / 0.52 | 10.7 / 11.4 / 12.2 | 26 | 0 | 7.1 [1.8, 10.1] (n 5) | 7.6 / 10.7 |
+| 20 | 208,859 | 99 | 0 | 1 | 1 | 0 | 4.00 / 0.52 | 10.3 / 10.8 / 11.2 | 43 | 0 | 3.5 [3.5, 3.5] (n 1) | 6.8 / 9.1 |
 
 ## 5. Dev selection at three budgets and final evaluation in the measured-parameter sim
 (pending)

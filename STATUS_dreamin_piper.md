@@ -242,3 +242,9 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
     <= 0, clipped to 0), and force stops came back (12.5 %, 10.4 % at r28-r29). Mechanism property, not a bug;
     the run is a reference and is not touched. Dev selection over all rounds decides.
   - RecurrentPPO measured: ~213 s per 131k-step update; the equal frozen-WM budget is not reachable (DECISIONS 65).
+- 2026-12-16 02:23 Toronto check.
+  - Baseline training done 02:01 (40 rounds, r39: 85 % success, 14 % force stops online). The old launcher stopped at
+    its dev_select as intended (empty marker file); the baseline eval chain (tmux qingxin-s17base, 10 workers)
+    started the dev sweep over 40 rounds at 02:02, then 3-budget selection, final eval, calibchain line.
+  - A s0 r34 (99 %, 1 % force stops; margin back up); A s1 r22 (97 %, 0 %); A s2 r20 (99 %, 0 %).
+  - ppo_warm_s0 starts when the baseline chain writes "done" (~03:00).
