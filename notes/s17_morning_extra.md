@@ -12,7 +12,7 @@
   96.4 % (325,557), A s2 99.4 / 90.3 / 90.6 % (230,107), baseline 89.4 / 86.1 / 88.8 % (190,167).
 - Sample efficiency on the dev-selection metric (dev + dev_inj pooled 4-port macro success, same episodes for
   both): best value among checkpoints within each budget of real online steps (`results_piper_s17/bar3.md`, curve
-  points there; updated 08:23 Toronto, PPO s1 at 1.07M and s2 at 1.79M steps still running):
+  points there; updated 09:23 Toronto, PPO s1 at 1.26M steps still running):
 
 | run | best dev macro, <= 100,000 steps | best dev macro, <= 200,000 steps | best dev macro, <= 414,720 steps | max steps | best overall |
 |---|---|---|---|---|---|
@@ -22,16 +22,17 @@
 | stopmargin_s2 | 0.617 | 0.900 | 0.919 | 341,470 | 0.919 |
 | ppo_warm_s0 | 0.048 | 0.067 | 0.108 | 2,061,381 | 0.521 |
 | ppo_warm_s1 | 0.067 | 0.085 | 0.102 | 829,128 | 0.181 |
-| ppo_warm_s2 | 0.033 | 0.090 | 0.100 | 1,644,732 | 0.294 |
+| ppo_warm_s2 | 0.033 | 0.090 | 0.100 | 2,067,973 | 0.454 |
 
 - PPO seed 0 at the end of its budget (dev-selected r0106, 2,030,390 steps): test 60.0 %, unseen_f 59.7 %, unseen_g
-  64.9 %, test_inj 44.4 %; force stops 0.0 / 1.4 / 2.2 %, time-outs 40 / 39 / 33 %.
-- Ratio (PPO steps to reach our dev level / our steps), printed, no pass/fail: PPO seed 0 ran the full 2,073,600
-  steps and did not reach any of our four runs' levels (its best 0.521, still rising): ratio > 5.5x (A s0) to
+  64.9 %, test_inj 44.4 %; force stops 0.0 / 1.4 / 2.2 %, time-outs 40 / 39 / 33 %. PPO seed 2 at the end
+  (r0105, 2,067,973 steps): 50.6 / 50.0 / 48.5 %, test_inj 32.8 %; force stops 2.2 / 1.4 / 1.1 %.
+- Ratio (PPO steps to reach our dev level / our steps), printed, no pass/fail: PPO seeds 0 and 2 ran the full
+  2,073,600 steps and did not reach any of our four runs' levels (best 0.521 and 0.454, still rising): ratio > 5.5x (A s0) to
   > 10.8x (baseline); > 9.0x for the best run A s2 (0.919 at 230,107 steps).
 
 **Frozen-WM test (17-Y b, priority iv):** P1 (our PPO + GRU trained only inside the frozen final WM of A s0 and of
-the baseline, seeds 1 and 2) running, round 29 of 40 at 08:53, done ~10:30-11:00; P2 / P3 not run (RecurrentPPO
+the baseline, seeds 1 and 2) running, round 33 of 40 at 09:23, done ~10:30-11:00; P2 / P3 not run (RecurrentPPO
 would need 75-100 h for the equal budget, DECISIONS 65). `notes/REPORT_s17_frozenwm.md`.
 
 ## Changes made overnight (HANDOFF 17-AB)
