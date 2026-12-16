@@ -65,7 +65,8 @@ for _const_arr in (ACT_SCALE, BOX, U_PHYS, V_PHYS):
 V2_STEPS = 240                    # Blind control horizon (training == evaluation)
 ROT_LEVER_MM = 17.0               # Fixed port-agnostic rotation lever (rotvec x 17 mm), ZERO per-port CAD
 EPS_LAT_RADIUS_MM = 5.0           # Training lateral offset disk radius (area-uniform, 4-quadrant balanced)
-# HANDOFF 17-Q (goal-estimate error measured on the real wrist camera, 2026-12-15): PIPER_EPS17=1 (read at import,
+# HANDOFF 17-Q / 17-R: the 17-Q wrist-camera marker scatter is a calibration-chain check (lower bound), NOT a pose-
+# estimate accuracy; 17-R withdrew it as the training law. Kept only for one secondary evaluation line. PIPER_EPS17=1 (read at import,
 # inherited by spawned workers) replaces the area-uniform disk by independent N(0, 1.5^2) per lateral axis, redrawn
 # beyond EPS_LAT_RADIUS_MM (cap), 4-quadrant balance kept. Default off = the disk, bit-identical.
 EPS17 = os.environ.get("PIPER_EPS17", "0") == "1"

@@ -153,7 +153,7 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   Offline stop check: recall 0.77 / precision 0.79 (Section 13: 0.79 / 0.78). See `notes/REPORT_s18.md`.
 - **Coordinator:** tmux `qingxin-slots` runs `dreamin/scripts/piper_slots_s16_s18.sh` (three 10-worker slots, then the
   dev sweeps and final evals). Logs: `runs_piper_s16/logs/`, `runs_piper_s18/logs/`.
-- **Section 17 (sim arm dead zone + fitted delay):** pipeline running since 21:04 Toronto, tmux `qingxin-s17` (17-L + 17-P + 17-Q, DECISIONS 56, `notes/REPORT_s17.md`).
+- **Section 17 (sim arm dead zone + fitted delay):** pipeline running since 21:04 Toronto, tmux `qingxin-s17` (17-L + 17-P + 17-R, DECISIONS 56-57, `notes/REPORT_s17.md`).
 - 2026-12-15 ~20:30 Section 17 PREPARE done (DECISIONS 53, `notes/REPORT_s17_prepare.md`): the fit passes 37/58 rows vs the
   current sim's 32/58. Ramps and reversals fail in both. Open question for Qingxin: drop the stick-slip reading? Nothing
   launched for Section 17.
@@ -164,3 +164,8 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   - Goal-estimate lateral error N(0, 1.5 mm) per axis, capped at 5 mm; the old 5 mm `test` suite runs as a secondary line.
   - Default-off switches are bit-identical; 56 tests pass. Commit efa50da.
   - Pipeline now collecting the pool. s16 s0 and s19 are still running.
+- 2026-12-15 21:08 Toronto: 17-Q withdrawn (17-R).
+  - Pipeline relaunched with the dead-zone sim only; the goal error is the 5 mm disc again.
+  - The 21:04 run wrote no pool file.
+  - The Gaussian law is kept behind a default-off switch, for one secondary final-evaluation line labelled
+    calibration-chain lower bound.

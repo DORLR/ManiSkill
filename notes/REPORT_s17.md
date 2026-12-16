@@ -1,10 +1,10 @@
 # REPORT Section 17 — training in the dead-zone sim (Section 15 Cont, seed 0) — RUNNING
 
-Status: relaunched 21:04 Toronto (2026-12-15) after amendments 17-P and 17-Q. The 20:46 launch was stopped during
-pool collection (no pool written; log in `runs_piper_s17/logs_stopped_2046`). Script:
-`dreamin/scripts/s17_pipeline.sh` (tmux `qingxin-s17`).
+Status: relaunched 21:08 Toronto (2026-12-15) per 17-R. Earlier launches stopped during pool collection, with no pool
+written: 20:46 (before 17-P), log in `runs_piper_s17/logs_stopped_2046`; 21:04 (with the 17-Q error law, withdrawn), log
+in `runs_piper_s17/logs_stopped_2104_eps17`. Script: `dreamin/scripts/s17_pipeline.sh` (tmux `qingxin-s17`).
 
-## 0. Setup (HANDOFF 17-L, 17-P, 17-Q)
+## 0. Setup (HANDOFF 17-L, 17-P, 17-R)
 - **Arm (17-P, per-joint refit).**
   - Coordinate descent over a per-joint scale s_j (θ_j = s_j × cell floor) and the delay, on the 58-row acceptance score.
     Each config replays the 8 probe runs once; 131 configs in 2 sweeps, 4 threads, under the 30 min budget.
@@ -25,26 +25,27 @@ pool collection (no pool written; log in `runs_piper_s17/logs_stopped_2046`). Sc
   - offsets unchanged;
   - the WM loss-scale floor follows the new means (0.19 N; 0.0155 / 0.0155 / 0.00185 N·m).
   - A test, run with the switch on, checks that the cell and imagination draw the same law.
-- **Goal-estimate error (17-Q), `PIPER_EPS17=1`:**
-  - Lateral (e_y, e_z) ~ independent N(0, 1.5²) mm, redrawn beyond 5 mm, 4-quadrant balanced. About 13 % of draws
-    are above 3 mm.
-  - Used in pool, online episodes, imagination starts, dev selection and the main evaluation.
-  - The old area-uniform 5 mm `test` suite also runs as a secondary "wide error" line, for the new policy and for the
-    Section 15 r17 policy.
+- **Goal-estimate error (17-R): the original area-uniform 5 mm disc** in pool, online, imagination, dev selection and
+  the main evaluation.
+  - 17-Q (Gaussian 1.5 mm per axis, capped at 5 mm, from the wrist-camera marker scatter) is withdrawn. That
+    measurement checks the calibration chain; it is not the accuracy of the port estimate.
+  - The switch `PIPER_EPS17` stays in the code, default off. It is used in ONE secondary final-evaluation line (`test`
+    suite), labelled "calibration-chain error only (lower bound, not a pose-estimate accuracy)". It is never the
+    headline.
+  - A real goal-estimate error (port estimate vs encoder pose of the seated plug) is still missing.
 - **Switches.** All three are off by default and bit-identical when off (checked: cell replay, numpy and torch error
   sampler). They are exported only in the Section 17 script. Tests: 56 pass.
 - **Algorithm.** Exactly Section 15 Cont: old reward, PPO 48, newest-round WM slice, no peak output. Seed 0, 24 rounds.
 - **Pool.** The same collector, seed and press-16 settings as `data/piper_train_states_s13_press16.npz`, in the new
   sim and with the new error law.
-  - The pool check compares against the old pool, which used the old sim and the 5 mm disk. Smaller goal errors should
-    raise success.
+  - The pool check compares against the old pool, which used the old sim; the goal-error law (5 mm disc) is the same.
   - Collapse = success, contact, tip-inside or any face_rel coverage bin below 50 % of the old pool → stop and report.
 
 ## 1. Scripted-controller check (new pool vs old pool)
 (pending: `results_piper_s17/pool_check.json`)
 
 ## 2. The Section 15 r17 policy in the new sim (no retraining)
-(pending: main = Gaussian goal error on 4 suites; secondary = old 5 mm `test`; old-sim reference: test 72.8 %,
+(pending: 4 suites, 5 mm disc goal error; old-sim reference: test 72.8 %,
 test_inj 50.6 %, unseen_f 54.2 %, unseen_g 67.4 %)
 
 ## 3. Online rounds
