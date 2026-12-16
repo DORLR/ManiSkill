@@ -1,6 +1,10 @@
-# REPORT Section 18 (peak-force output restored, Cont seed 0) — RUNNING
+# REPORT Section 18 (peak-force output restored, Cont seed 0) — STOPPED
 
-Status: launched 19:14 Toronto (2026-12-15) in `runs_piper_s18/cont_mse_s0`. It is compared with
+**Stopped at 20:45 Toronto after round 12 (13 rounds logged), to free the slot for Section 17 (Qingxin's decision,
+HANDOFF 17-L).** Logs and checkpoints are kept. No dev selection or final evaluation will run.
+`results_piper_s18/dev_sweep.json` is a cancel marker, not a result.
+
+Status (original): launched 19:14 Toronto (2026-12-15) in `runs_piper_s18/cont_mse_s0`. It is compared with
 `runs_piper_s16/cont_mse_s0`: the same seed and reward; they differ only in the peak output.
 
 ## 0. Change (= Section 13 + DECISIONS 31, 33, restored from git; DECISIONS 52)
