@@ -91,7 +91,16 @@ def main():
                 done = done or tag == "end"
         if not done:
             lines.append(f"| ppo_warm_s{s} | running, at step {steps:,} | | | | | | | | |")
-    print("\n".join(lines))
+    txt = "\n".join(lines)
+    if "--write" in sys.argv:
+        rp = R / "notes" / "REPORT_s17.md"
+        doc = rp.read_text()
+        a, b = doc.index("<!-- MORNING-TABLE-START -->"), doc.index("<!-- MORNING-TABLE-END -->")
+        extra = Path(sys.argv[sys.argv.index("--write") + 1]).read_text() if len(sys.argv) > sys.argv.index("--write") + 1 else ""
+        doc = (doc[:a] + "<!-- MORNING-TABLE-START -->\n## Morning table (HANDOFF 17-Z): acceptance bars, measured-parameter "
+               "sim, locked suites\n\n" + txt + "\n\n" + extra + "\n" + doc[b:])
+        rp.write_text(doc)
+    print(txt)
 
 
 if __name__ == "__main__":

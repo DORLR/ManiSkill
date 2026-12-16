@@ -738,3 +738,186 @@ the goal-estimate error. So:
   labelled "calibration-chain error only (lower bound, not a pose-estimate accuracy)". It is never the headline.
 - A real number for the goal-estimate error is still missing. It needs the actual port estimate compared with the
   encoder pose of the seated plug. Until it exists the 5 mm disc stays.
+
+### 17-S. Push the success rate on the dead-zone sim (Qingxin, 2026-12-15 21:25 Toronto)
+
+The user: stop the camera-error digression ("go with our own"), start running and raise the success rate first.
+Goal error stays the 5 mm disc. Facts: Section 15 r17 policy in the dead-zone sim = 67.8 % test (122/180; 46 force
+stops, 12 time-outs) against 72.8 % in the old sim. Success was still rising when Section 15 stopped (r15-r17: 67,
+71, 62, 66 %) and when Section 16 stopped (r22-r24: 43, 51, 57 %). So the first lever is training length.
+
+1. `runs_piper_s17/cont_mse_s0` (started 21:21): train 40 online rounds instead of 24. If the trainer can extend a
+   run, let it go on to 40; otherwise restart it now with `--rounds 40` (it has only just begun). Nothing else changes.
+2. In parallel, same pool, same settings: `runs_piper_s17/cont_mse_s1` (seed 1), 40 rounds. Keep the total of our
+   PiPER runs inside the 32-thread cap (Section 19 is still running); if seed 1 does not fit now, start it the moment
+   Section 19 or the Section 16 dev sweep frees threads.
+3. Dev selection over all rounds for each seed, final evaluation in the dead-zone sim (four suites), per-round table
+   with success / force stop / time-out and the imagined stop rate. `notes/REPORT_s17.md`.
+4. Section 19 (old reward + peak output, old sim) runs to its end as planned; its result decides whether the peak
+   output goes onto the dead-zone sim next. Do not start that yet.
+
+### 17-T. Force stops must not happen: two penalty variants on the dead-zone sim (Qingxin, 2026-12-15 21:35 Toronto) — amends 17-S item 2
+
+The user: "a force stop must be punished, it must not happen". Facts (Section 15 r17 policy in the dead-zone sim,
+test + unseen_g, 456 episodes): 106 force stops, 105 of them axial; median stop step 51. In the 300 successes the
+largest force of the episode is 11.4 N at the median, above 12.9 N in 25 %, above 14.1 N in 10 % (limit 14.7 N); only
+30 % of the successes stay below 10 N. The stop already costs r_T/(1-gamma) - 1/(1-gamma) = about -100, but in
+imagination the stop fires in 1-9 % of episodes against 17-42 % in the sim (the WM under-predicts |F| at stop steps by
+1.5-2 N), so the policy almost never meets the penalty while it trains.
+
+Baseline `runs_piper_s17/cont_mse_s0` (40 rounds) stays untouched. Seed 1 of 17-S is postponed (stop it if it has
+started). Instead run these two, each ONE change against the baseline, same pool, seed 0, 40 rounds, each behind a
+default-off switch (bit-identical when off), usual review + smoke before launch, inside the 32-thread cap:
+
+**A. `runs_piper_s17/stopmargin_s0` — imagined stop with the WM's measured error as margin.**
+Imagined stop at step t if max over k = 1..5 of (|F^_t| + b_ep + n_k) > F_stop - m_r, with F_stop = 14.7 N (unchanged
+in the sim and in every evaluation) and m_r = mean of (true |F| - predicted |F|) over the sim stop steps of round
+r - 1, clipped to [0, 4] N; m_0 = the same quantity on the offline pool's stop steps. Same for the torque limit with
+its own margin. Nothing else changes: no new head, no new reward term. Log m_r, imagined stop rate and sim stop rate
+per round; the two rates should now agree within about 10 points.
+
+**B. `runs_piper_s17/forcepen_s0` — reward shaping near the limit.**
+Per step, in addition to the existing -w_f * |F^|: r -= 1.0 * max(0, |F^_t| - F_safe) / (F_stop - F_safe), with
+F_safe = 10 N. So 0 below 10 N, -0.5 at 12.35 N, -1.0 at 14.7 N (the size of the stop cost per step). Imagined stop
+rule unchanged.
+
+Report for baseline, A and B per round: success, force stop, time-out, imagined stop rate, and the distribution of
+the episode's largest force in successes. Final evaluation of each in the dead-zone sim. Whichever variant brings
+the force stops down without losing successes is combined with nothing else until I say so.
+
+### 17-U. Report at equal data, not only at 40 rounds (Qingxin, 2026-12-15 21:45 Toronto)
+
+The user asked whether 40 rounds makes us less sample-efficient than the earlier 18-round runs. Rule for every
+Section 17 run (baseline, A, B): cumulative real online steps N_r = sum over rounds 0..r of (episodes x mean_steps).
+Report and select at three budgets, each with its own dev-selected checkpoint among rounds inside that budget:
+(1) 18 rounds (same rounds as Sections 14-15); (2) N_r <= 414,720 real steps (the data budget agreed for all methods;
+Section 15 used 225,629 steps in 18 rounds); (3) all 40 rounds. The headline is (2). Log N_r per round in the table.
+
+### 17-V. Standing rule: measured-parameter sim only from now on (Qingxin, 2026-12-15 21:47 Toronto)
+
+The user: "after the old-sim runs finish, everything uses the actually measured parameters". So: Section 16 seed 0
+(final evaluation) and Section 19 (old sim) run to their end and are reported as old-sim reference lines. No new run,
+pool, smoke result or evaluation is started on the old sim after that. Every later training, pool and evaluation
+uses the measured-parameter sim (`PIPER_SIM17=1`: per-joint dead zone, fitted delay, reading = true joint, measured
+sensor noise). Parameters not measured yet (contact stiffness, goal-estimate error, grasp jitter) keep their current
+ranges until a measurement exists. Old-sim numbers (72.8 % and all of Sections 14-16, 19) are never the headline.
+
+### 17-W. Variant A works on force stops: add a second seed (Qingxin, 2026-12-15 23:02 Toronto)
+
+Read at 22:59, measured-parameter sim, seed 0, per online round (success / force stop / time-out, %):
+- baseline `cont_mse_s0` r1-r14: stops 1 45 54 78 93 74 70 39 44 50 53 59 39 36; success 61 at r13-r14; imagined stop
+  rate 2-11 %.
+- A `stopmargin_s0` r1-r8: stops 2 1 0 0 3 0 4 2; success 17 38 42 49 45 54 61 62; time-outs 81 -> 35; imagined stop
+  rate 9-13 %.
+- B `forcepen_s0` r1-r9: stops 1 88 40 33 74 70 64 51 41; success 49 at r9. No effect on stops so far.
+
+1. All three keep running to 40 rounds, nothing is stopped.
+2. As soon as the Section 19 dev sweep and final evaluation free threads (32-thread cap): start
+   `runs_piper_s17/stopmargin_s1` = variant A exactly, seed 1, same pool, 40 rounds.
+3. In REPORT_s17.md add, per round for A: m_r (force and torque margins), imagined stop rate, sim stop rate, and for
+   the time-out episodes the final lateral distance to the hole and the pressing force (same columns as
+   DIAG_timeouts). Time-outs are now A's main failure (35 % at r8).
+4. Section 19 final evaluation: report as the last old-sim line (17-V).
+
+### 17-X. Stop the run that does not work (Qingxin, 2026-12-15 23:08 Toronto) — amends 17-W item 1
+
+The user: "stop the bad runs". 
+1. Stop `runs_piper_s17/forcepen_s0` (variant B) now: your own process only. Keep its folder and logs; record it in
+   REPORT_s17.md as a negative result with its per-round table (force stops 33-88 %, no different from the baseline).
+2. Use the freed threads at once: start `runs_piper_s17/stopmargin_s1` (variant A, seed 1, same pool, 40 rounds) now,
+   and `stopmargin_s2` (seed 2) when the Section 19 evaluation has finished, inside the 32-thread cap.
+3. The baseline `cont_mse_s0` keeps running: it is the control that A is compared against.
+
+### 17-Y. After training: frozen world model trains other policies (Qingxin, 2026-12-16 00:25 Toronto)
+
+Two user decisions.
+
+**(a) Acceptance for force stops:** 1-5 % is good enough. Criterion: force-stop rate <= 5 % on the locked `test`
+suite in the measured-parameter sim. Report every final evaluation against it.
+
+**(b) Frozen-WM test (user: "after training ends, use the frozen WM to train other online policies, to test what the
+WM can do").** Purpose: show that the world model alone, with no further sim data, is good enough to train a policy
+with a different learner. Prepare the code now (review + smoke on the newest checkpoint of `stopmargin_s0`), launch
+when the 40-round runs and their final evaluations are done. Measured-parameter sim only.
+
+- World models under test, each frozen (no update, no new sim step during policy training): the final WM ensemble of
+  `stopmargin_s0` and of the baseline `cont_mse_s0`.
+- Imagination set-up exactly as in that run's own training: same start-state sampler (its final buffers), same reward,
+  same terminations (each run's own imagined-stop rule), same horizon, same observation [x_g, W_obs].
+- Policies trained from scratch inside the frozen WM only:
+  P1. our PPO + GRU, 2 new seeds (same code and settings as the run);
+  P2. RecurrentPPO from sb3-contrib (LSTM policy, library defaults except the network size = ours);
+  P3. SAC from Stable-Baselines3 (MLP, the last 4 observations stacked, library defaults).
+  Use the libraries as they are; our code is only the wrapper that exposes the WM as a vectorised gymnasium
+  environment. Same budget for all: the number of imagined steps the run's own PPO consumed over its 40 rounds
+  (state the number).
+- Evaluation of every policy: the four locked suites in the measured-parameter sim (the policy has never acted in
+  the sim before), plus the same policy's success / stop / time-out rates inside imagination. Table per WM:
+  policy | imagined success | sim success | gap | sim force stop | sim time-out. Reference line = the run's own
+  co-trained policy (its final evaluation).
+- Reading: sim success of P1-P3 close to the reference -> the WM is sufficient on its own; a large imagined-vs-sim
+  gap for a new learner -> the WM is only accurate where the co-trained policy went.
+- Output: `runs_piper_s17/frozenwm_*`, `results_piper_s17/frozenwm/`, `notes/REPORT_s17_frozenwm.md`. Do not ask;
+  log choices in DECISIONS_auto.md.
+
+### 17-Z. ACCEPTANCE CRITERIA AND OVERNIGHT PLAN (Qingxin, 2026-12-16 00:40 Toronto) — replaces 17-Y (a); the user's laptop is going off, nobody will answer until the morning: run this to the end without asking
+
+**The user's bar (all three must hold, measured-parameter sim only, locked suites):**
+1. Force-stop rate < 3 % (report it on every suite; the bar applies to `test`, `unseen_f` and `unseen_g`).
+2. Generalisation success > 70 %: success on `unseen_f` > 70 % AND on `unseen_g` > 70 % (the user means the unseen
+   suites, not `test`).
+3. Sample efficiency far above a warm-started online PPO, in a FAIR comparison: same inputs and outputs.
+
+**Baseline for criterion 3 — warm-started online PPO (`runs_piper_s17/ppo_warm_s{0,1,2}`).**
+- Model-free: the policy acts in the measured-parameter sim itself, no world model, no imagination.
+- Identical to our policy in everything a reviewer could call unfair: observation [x_g (6), W_obs (6)], action
+  (6 numbers, same scaling and per-step limits), network (GRU 192, same heads), same PPO code and hyperparameters as
+  our imagination PPO, same reward, same terminations (the real cell stop at 14.7 N / 1.91 N m, success, 240 steps),
+  same start distribution and goal error, same evaluation suites and dev-selection rule, same seeds.
+- Warm start from the SAME offline pool we use (`piper_train_states_s17_press16.npz`, 153,600 steps): behaviour
+  cloning of the pool's actions into the actor and a value fit on the pool's returns, then online PPO. The pool counts
+  as offline data for both methods; online steps are counted the same way for both (real sim steps).
+- Budget: run to 2,073,600 real online steps (5 x 414,720) or until its dev success passes ours, whichever is first.
+  Evaluate on the four suites at 414,720 steps and at the end.
+- Report: (i) success of both methods at equal real online steps (curve, and the table at 100k / 200k / 414,720);
+  (ii) steps PPO needs to reach the success we have at 414,720, and the ratio to our steps. "Far above" is the
+  user's word; print the ratio, do not declare pass/fail on it yourself.
+- Start seed 0 as soon as threads allow inside the 32-thread cap (one start at a time, watch memory pressure), seeds 1
+  and 2 as slots free up. This baseline has priority over the frozen-WM test.
+
+**Order for the night.**
+1. The four running 40-round runs finish (`cont_mse_s0`, `stopmargin_s0/s1/s2`); for each: dev selection and final
+   evaluation at the three budgets of 17-U, with the acceptance table below.
+2. `ppo_warm_s0` (then s1, s2) as above.
+3. Frozen-WM test of 17-Y (b), with the same fairness rule: P2 and P3 use exactly the same observation and action as
+   ours.
+4. If criterion 1 or 2 fails for every run: do NOT invent a new mechanism. Write a failure breakdown for `unseen_f`
+   and `unseen_g` (outcome by goal-error bin, by board face / grasp, stop step, final lateral distance and force for
+   time-outs) and stop there. Allowed without asking: more rounds of an existing run, more seeds, and variant A on top
+   of a longer run. Anything that changes the model, the reward or the agent rules waits for the user.
+
+**Morning report: top of `notes/REPORT_s17.md`** — one table, one row per run:
+run | real online steps | test success | unseen_f | unseen_g | test_inj | force stop (test / unseen_f / unseen_g) |
+time-out | bar 1 (<3 %) | bar 2 (>70 % both unseen) | then the PPO comparison for bar 3. Say plainly which bars pass.
+Keep `STATUS.md` current every hour. Standing limits unchanged: 32 threads, memory cap, GPU 0, measured sim only
+(17-V), touch only our own processes and folders.
+
+### 17-AA. Fix problems yourself, results by morning (Qingxin, 2026-12-16 00:48 Toronto) — adds to 17-Z
+
+The user: "if something goes wrong in between, fix it directly; I want results tomorrow morning". The laptop session
+that relays to you will be OFF. You are on your own until the morning.
+
+1. Any operational problem (crash, out-of-memory, hung process, failing smoke or review, a bug in new code, a full
+   disk, a run that silently stopped logging): find the cause, fix it at its source, relaunch from the last good
+   checkpoint, and log one line in `notes/DECISIONS_auto.md` (what broke, cause, fix, time lost). Do not wait, do not
+   ask. Never touch anyone else's processes, files or GPU jobs; our limits stay (32 threads, memory cap, GPU 0).
+2. If a run cannot reach the bars of 17-Z, you may combine mechanisms the user has ALREADY approved, one at a time
+   against the best run, measured-parameter sim only: variant A (stop margin), the WM peak-force output (Section
+   18/19), longer training, more seeds. Nothing else: no new reward term, no new model head, no hand-written rule.
+   Those wait for the user; put your proposal with numbers at the end of the morning report instead.
+3. Priority if time or threads run short: (i) final evaluations of the finished 40-round runs with the acceptance
+   table, (ii) `ppo_warm_s0` to at least 414,720 real steps with its evaluation, (iii) remaining PPO seeds, (iv)
+   frozen-WM test. By 08:00 Toronto the table at the top of `notes/REPORT_s17.md` must exist with whatever is finished,
+   unfinished rows marked "running, at step N".
+4. An automatic nudge will type into your prompt every 30 minutes when you are idle. Treat it as "check everything,
+   continue the plan", not as a new instruction.
