@@ -100,6 +100,10 @@ def load_controller(spec: str, root: Path) -> tuple[str, object]:
     if target == "straight_push":
         from blindins.closed_loop_spiral import StraightPushController
         ctrl = StraightPushController()
+    elif target.endswith(".zip"):   # HANDOFF 17-Y: SB3 RecurrentPPO / SAC trained in a frozen WM (+ model.json)
+        from blindins.frozenwm import SB3Controller
+        p = Path(target) if Path(target).is_absolute() else root / target
+        ctrl = SB3Controller(p.resolve())
     else:
         from blindins.gru_policy import POLICY_OBS_DIM, W_DIM, BlindGRUPolicy
         p = Path(target) if Path(target).is_absolute() else root / target
@@ -431,7 +435,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="DreamIn PiPER evaluation (no look/hover phase, no camera)")
     ap.add_argument("--repo-root", default=str(REPO_ROOT))
     ap.add_argument("--suites", nargs="+", choices=VALID_SUITES, required=True)
-    ap.add_argument("--ctrl", action="append", default=[], help="name=spec; spec in {straight_push, <ckpt.pt>}")
+    ap.add_argument("--ctrl", action="append", default=[], help="name=spec; spec in {straight_push, <ckpt.pt>, <sb3 model.zip>}")
     ap.add_argument("--inject-radius-mm", type=float, default=5.0)
     ap.add_argument("--eps-law", choices=("disk", "gauss"), default=None,
                     help="HANDOFF 17-Q goal-error lateral law; default = PIPER_EPS17 (gauss if 1, else disk)")

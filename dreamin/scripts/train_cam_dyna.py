@@ -1469,12 +1469,17 @@ def main() -> None:
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--stop-margin", action="store_true",
                     help="HANDOFF 17-T A: imagined stop limits lowered by the WM's measured |F| / |M| shortfall")
+    ap.add_argument("--stop-margin-fixed", type=float, nargs=2, default=None, metavar=("M_F", "M_M"),
+                    help="HANDOFF 17-Y: with --stop-margin and a frozen WM, keep the margins fixed at these values "
+                         "(the run's final margin) instead of m_0 from the pool")
     ap.add_argument("--force-pen", action="store_true",
                     help="HANDOFF 17-T B: per-step reward ramp -max(0, |F_hat| - 10 N) / 4.7 N")
     args = ap.parse_args()
 
     if not torch.cuda.is_available():
         raise RuntimeError("train_cam_dyna.py requires CUDA GPU")
+    if args.stop_margin_fixed is not None and not (args.stop_margin and args.mode.endswith("_frozen_gru")):
+        raise ValueError("--stop-margin-fixed needs --stop-margin and a frozen-WM mode (HANDOFF 17-Y)")
     if args.stop_margin and WM_PEAK:   # HANDOFF 17-T A is defined on the end-of-step |F|, not on the peak output
         raise ValueError("--stop-margin is not defined with PIPER_WM_PEAK=1 (the margin is an |F| residual, not a peak one)")
     if args.rounds < 1 or args.horizon < 16 or args.online_eps_per_round < 1:
@@ -1870,7 +1875,11 @@ def main() -> None:
                 flush=True,
             )
             m0_info = None
-            if args.stop_margin:   # HANDOFF 17-T A: m_0 on the offline pool's stop steps (train grasps)
+            if args.stop_margin and args.stop_margin_fixed is not None:   # HANDOFF 17-Y: frozen WM, fixed margin
+                stop_m = (float(args.stop_margin_fixed[0]), float(args.stop_margin_fixed[1]))
+                m0_info = {"fixed": [round(stop_m[0], 4), round(stop_m[1], 5)]}
+                print(f"[17-Y] fixed stop margin {stop_m}", flush=True)
+            elif args.stop_margin:   # HANDOFF 17-T A: m_0 on the offline pool's stop steps (train grasps)
                 m0_info = pool_stop_residuals(wm, z, ~is_test, device)
                 stop_m = _clip_margins(m0_info["force"]["mean"], m0_info["torque"]["mean"], (0.0, 0.0))
                 m0_info["margin"] = [round(stop_m[0], 4), round(stop_m[1], 5)]
@@ -1911,6 +1920,7 @@ def main() -> None:
         cfg_meta["rot_lever_mm"] = float(ROT_LEVER_MM)
         cfg_meta["xg0_box_mm"] = {"axial": [float(v) for v in XG0_AX_RANGE_MM], "lat_half": float(XG0_LAT_HALF_MM)}
         cfg_meta["limit_consts"] = dict(_LIMIT_CONSTS)
+        cfg_meta["stop_margin_fixed"] = args.stop_margin_fixed
         cfg_meta["variant_17t"] = {**variant_17t, "stop_margin_f_max_n": STOP_MARGIN_F_MAX_N,
                                    "force_pen_safe_n": FPEN_SAFE_N, "force_pen_w": FPEN_W}
         cfg_meta["reward"] = ("r_t = r_t(v2) - w_f * |W_hat[:3]|_t (WM wrench, no noise); stops |W_hat[:3]| > 14.7 N or "
