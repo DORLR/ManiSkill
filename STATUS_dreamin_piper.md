@@ -206,3 +206,11 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   - A seeds 1 and 2 are running: s1 since 23:18 with 10 workers, s2 since 23:30 with 6 workers.
   - The baseline is the control, 10 workers; A s0 has 5.
   - Total 31 workers.
+- 2026-12-16 00:21 Toronto check.
+  - S17 baseline r25: 92 % success, 7 % force stops (it caught up from r19 on).
+  - A s0 r18: 83 % success, 1 % force stops.
+  - A s1 r6: 67 %, 0 % force stops.
+  - A s2 r4: 65 %, 1 % force stops.
+  - At about 190k real steps the baseline and A s0 are level (89 vs 85 %).
+  - A's time-outs end 4–6 mm off the hole, pressing at about 8 N.
+  - S16 / S19 done (old-sim reference).

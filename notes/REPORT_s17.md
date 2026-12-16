@@ -135,7 +135,7 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
   runs.
 - **Results:** `results_piper_s17/{baseline,stopmargin_s0,forcepen_s0}/`.
 
-## 4. Online rounds (updated 23:21 Toronto)
+## 4. Online rounds (updated 00:21 Toronto, 2026-12-16)
 **Columns:**
 - N_r = cumulative real online steps (17-U).
 - margin F / M = m_r and mt_r used in that round's imagination (A only).
@@ -149,6 +149,9 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
   offset and largest axial force per episode.
 - The largest force in successes for the baseline will come from the same source.
 - `stopmargin_s1` logs everything from round 0.
+
+
+The variant B table is in §6 (stopped).
 
 
 **cont_mse_s0**
@@ -173,6 +176,14 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
 | 15 | 128,800 | 73 | 24 | 3 | 2 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 | 16 | 135,019 | 67 | 33 | 0 | 3 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 | 17 | 142,185 | 65 | 32 | 3 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 18 | 149,321 | 72 | 25 | 3 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 19 | 156,417 | 77 | 21 | 2 | 2 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 20 | 162,988 | 80 | 19 | 1 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 21 | 169,265 | 80 | 19 | 1 | 1 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 22 | 176,688 | 88 | 12 | 0 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 23 | 184,052 | 92 | 6 | 2 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 24 | 190,167 | 89 | 11 | 0 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
+| 25 | 196,672 | 92 | 7 | 1 | 0 | 0 | – | (not logged) | – | 0 | (not logged) | (not logged) |
 
 **stopmargin_s0**
 
@@ -189,39 +200,55 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
 | 8 | 148,059 | 70 | 1 | 29 | 8 | 0 | 3.89 / 0.00 | 10.9 / 11.6 / 12.4 | 15 | 0 | (not logged) | (not logged) |
 | 9 | 158,615 | 82 | 5 | 12 | 0 | 0 | 0.00 / 0.00 | 12.0 / 12.8 / 13.5 | 3 | 0 | (not logged) | (not logged) |
 | 10 | 170,384 | 78 | 1 | 21 | 6 | 0 | 3.81 / 0.00 | 11.0 / 11.9 / 12.7 | 21 | 0 | (not logged) | (not logged) |
+| 11 | 180,858 | 82 | 2 | 16 | 3 | 0 | 2.61 / 0.00 | 12.0 / 12.9 / 13.3 | 4 | 0 | (not logged) | (not logged) |
+| 12 | 190,945 | 85 | 2 | 12 | 17 | 0 | 4.00 / 0.00 | 10.9 / 11.8 / 12.3 | 16 | 0 | (not logged) | (not logged) |
+| 13 | 200,484 | 82 | 5 | 12 | 0 | 0 | 0.29 / 0.00 | 10.8 / 11.3 / 12.4 | 20 | 0 | (not logged) | (not logged) |
+| 14 | 210,818 | 85 | 1 | 14 | 2 | 0 | 3.56 / 0.00 | 10.5 / 11.4 / 11.9 | 35 | 0 | (not logged) | (not logged) |
+| 15 | 220,242 | 77 | 11 | 11 | 0 | 0 | 0.35 / 0.00 | 11.0 / 12.4 / 13.5 | 28 | 0 | (not logged) | (not logged) |
+| 16 | 231,154 | 77 | 3 | 20 | 11 | 0 | 4.00 / 0.00 | 10.7 / 11.4 / 11.8 | 31 | 0 | (not logged) | (not logged) |
+| 17 | 241,930 | 82 | 4 | 14 | 9 | 0 | 4.00 / 0.00 | 10.9 / 11.7 / 12.4 | 14 | 0 | (not logged) | (not logged) |
+| 18 | 252,108 | 83 | 1 | 16 | 10 | 0 | 4.00 / 0.00 | 10.8 / 11.4 / 12.2 | 22 | 0 | (not logged) | (not logged) |
 
-**forcepen_s0**
+**stopmargin_s1**
 
 | r | N_r | success % | force stop % | time-out % | img force stop % | img torque stop % | margin F / M | F_max succ p50 / p75 / p90 (N) | succ < 10 N % | sim torque stop % | time-out: lat end mm p50 [p10, p90] | time-out: F_ax last 100 mean / max (N) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0 | 21,327 | 16 | 1 | 83 | 0 | 0 | – | 7.0 / 9.1 / 9.5 | 93 | 0 | (not logged) | (not logged) |
-| 1 | 26,646 | 8 | 88 | 4 | 2 | 0 | – | 13.5 / 14.4 / 14.4 | 38 | 0 | (not logged) | (not logged) |
-| 2 | 38,673 | 36 | 40 | 24 | 0 | 0 | – | 13.4 / 13.9 / 14.2 | 3 | 0 | (not logged) | (not logged) |
-| 3 | 50,323 | 45 | 33 | 22 | 2 | 0 | – | 13.3 / 14.1 / 14.5 | 14 | 0 | (not logged) | (not logged) |
-| 4 | 56,516 | 24 | 74 | 2 | 1 | 0 | – | 13.6 / 13.9 / 14.2 | 4 | 0 | (not logged) | (not logged) |
-| 5 | 61,586 | 28 | 70 | 2 | 7 | 0 | – | 13.4 / 14.1 / 14.4 | 4 | 0 | (not logged) | (not logged) |
-| 6 | 66,822 | 34 | 64 | 2 | 1 | 0 | – | 13.0 / 13.6 / 14.4 | 0 | 0 | (not logged) | (not logged) |
-| 7 | 73,828 | 45 | 51 | 4 | 3 | 0 | – | 13.5 / 14.2 / 14.6 | 0 | 0 | (not logged) | (not logged) |
-| 8 | 82,717 | 49 | 41 | 10 | 5 | 0 | – | 13.5 / 14.0 / 14.4 | 0 | 0 | (not logged) | (not logged) |
-| 9 | 90,434 | 52 | 41 | 7 | 3 | 0 | – | 13.7 / 14.1 / 14.5 | 0 | 0 | (not logged) | (not logged) |
-| 10 | 97,400 | 69 | 26 | 5 | 2 | 0 | – | 13.2 / 13.9 / 14.2 | 2 | 0 | (not logged) | (not logged) |
-| 11 | 105,124 | 64 | 32 | 4 | 2 | 0 | – | 13.2 / 13.9 / 14.2 | 5 | 0 | (not logged) | (not logged) |
-| 12 | 112,112 | 73 | 26 | 1 | 4 | 0 | – | 12.4 / 13.2 / 13.6 | 10 | 0 | (not logged) | (not logged) |
+| 0 | 21,474 | 11 | 1 | 88 | 2 | 0 | 0.21 / 0.00 | 8.2 / 9.0 / 9.9 | 91 | 0 | 4.2 [1.5, 5.7] (n 84) | 6.6 / 8.6 |
+| 1 | 41,371 | 24 | 0 | 76 | 4 | 0 | 3.21 / 0.00 | 9.2 / 10.6 / 11.6 | 65 | 0 | 3.7 [2.1, 6.3] (n 73) | 7.8 / 9.8 |
+| 2 | 61,187 | 32 | 1 | 67 | 8 | 0 | 3.21 / 0.00 | 11.2 / 11.7 / 12.2 | 13 | 0 | 5.6 [1.8, 7.8] (n 64) | 8.0 / 9.6 |
+| 3 | 80,147 | 27 | 0 | 73 | 14 | 0 | 4.00 / 0.00 | 10.9 / 11.7 / 11.8 | 12 | 0 | 5.5 [2.7, 7.6] (n 70) | 8.5 / 10.1 |
+| 4 | 96,653 | 56 | 0 | 44 | 13 | 0 | 4.00 / 0.00 | 11.7 / 12.3 / 12.8 | 0 | 0 | 4.5 [2.0, 6.8] (n 42) | 7.8 / 10.4 |
+| 5 | 112,468 | 59 | 0 | 41 | 8 | 0 | 4.00 / 0.00 | 11.3 / 11.7 / 12.5 | 11 | 0 | 4.3 [2.6, 6.0] (n 39) | 7.7 / 10.0 |
+| 6 | 125,918 | 67 | 0 | 33 | 11 | 0 | 4.00 / 0.00 | 10.6 / 11.4 / 11.9 | 19 | 0 | 4.2 [2.2, 6.9] (n 32) | 8.1 / 10.4 |
 
-**Reading at 23:21 (not a result):** baseline r0–r17, A r0–r10, B r0–r12.
-- **A: force stops 0–5 % for 11 rounds.** Success 70–82 % at r8–r10, against the baseline's 45–56 % at the same
-  rounds. Time-outs fell to 12–29 %.
-- **A's margin is noisy.** It is fed by only 1–5 sim stop episodes per round. At r9 it fell to 0 for one round: the
-  r8 stop steps were over-predicted, so the clip gave 0. That round's imagined stops dropped to 0 %, and the sim stops
-  rose to 5 %. Otherwise it sits at 3.8–4.0 N, near the clip.
-- **A uses more real steps per round.** Few episodes end early: N_r is 170k at r10, against 91k for the baseline.
-  - At this pace A will reach the 414,720-step budget around r25–r28.
-  - The baseline will not reach it in 40 rounds (about 8k steps per round). Its data-budget selection will therefore
-    cover all 40 rounds.
-  - The equal-data comparison (17-U headline) matters most for A.
-- **B: force stops 26–41 % at r8–r12**, against 33–59 % for the baseline at the same rounds. Success 49–73 %. Some
-  effect, but much weaker than A.
-- **Baseline: 65–73 % success at r14–r17, with force stops still 24–33 %.**
+**stopmargin_s2**
+
+| r | N_r | success % | force stop % | time-out % | img force stop % | img torque stop % | margin F / M | F_max succ p50 / p75 / p90 (N) | succ < 10 N % | sim torque stop % | time-out: lat end mm p50 [p10, p90] | time-out: F_ax last 100 mean / max (N) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | 21,014 | 17 | 0 | 83 | 2 | 0 | 0.25 / 0.00 | 7.9 / 9.3 / 10.5 | 88 | 0 | 3.6 [2.0, 5.6] (n 80) | 5.7 / 7.7 |
+| 1 | 24,084 | 7 | 93 | 0 | 0 | 0 | 0.25 / 0.00 | 10.9 / 13.2 / 13.9 | 43 | 0 | no time-out | no time-out |
+| 2 | 40,908 | 39 | 3 | 56 | 13 | 0 | 3.22 / 0.00 | 10.5 / 11.5 / 12.2 | 27 | 2 | 4.3 [2.1, 7.0] (n 54) | 8.1 / 10.2 |
+| 3 | 56,795 | 50 | 0 | 49 | 6 | 0 | 4.00 / 0.52 | 10.7 / 11.2 / 11.7 | 15 | 1 | 4.1 [2.2, 6.4] (n 47) | 7.0 / 10.2 |
+| 4 | 70,001 | 65 | 1 | 34 | 6 | 1 | 4.00 / 0.52 | 10.6 / 11.5 / 12.6 | 19 | 0 | 4.3 [2.4, 6.2] (n 33) | 7.5 / 10.4 |
+
+**Reading at 00:21 (not a result).** Rounds so far: baseline r0–r25, A s0 r0–r18, A s1 r0–r6, A s2 r0–r4.
+- **The baseline caught up late.** From r19 its force stops fell to 6–21 % and its success rose to 77–92 % (r22–r25:
+  88 / 92 / 89 / 92 %). It is now about level with A s0, which is at 77–85 % with 1–11 % force stops since r9.
+- **At equal real data, A s0 is not clearly ahead.** At about 190k real steps the baseline (r24) is at 89 % and A s0
+  (r12) at 85 %. A uses real steps faster because few of its episodes end early. The 17-U data-budget selection on the
+  dev suites will decide.
+- **A's lasting effect is the lower force-stop rate on the way there.** A had 0–5 % force stops in almost every round.
+  The baseline had 36–93 % in r1–r13.
+- **The margin matters, and is noisy.**
+  - The margin drops to 0.0–0.35 N whenever the previous round's few stop steps were over-predicted (A s0: r9, r13,
+    r15).
+  - In A s0's r15 (margin 0.35 N) force stops rose to 11 %.
+  - In A s2's r1 the margin was still m_0 = 0.25 N because r0 had no sim stop: force stops 93 %.
+  - Otherwise the margin sits at the 4 N clip.
+- **A's time-outs (s1, s2 logs) look like DIAG_timeouts.** The pin ends on the face outside the mouth: final lateral
+  offset 4.2–5.6 mm median, against a 0.5 mm success tolerance. The policy presses at 7–8 N on average (about 10 N
+  max) over the last 100 steps. The share of time-outs falls with training (88 → 33 % for s1 by r6).
+- **Torque:** the A s2 torque margin went to 0.52 N·m (the clip) after r2. Sim torque stops are 0–2 % in every run.
 
 **17-W actions:**
 - All three seed-0 runs continue to 40 rounds.
