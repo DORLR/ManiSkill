@@ -1,6 +1,6 @@
 # REPORT Section 17 — training in the dead-zone sim (Section 15 Cont, seed 0) — RUNNING
 
-Status: relaunched 21:45 Toronto (2026-12-15) after amendments 17-P and 17-Q. The 20:46 launch was stopped during
+Status: relaunched 21:04 Toronto (2026-12-15) after amendments 17-P and 17-Q. The 20:46 launch was stopped during
 pool collection (no pool written; log in `runs_piper_s17/logs_stopped_2046`). Script:
 `dreamin/scripts/s17_pipeline.sh` (tmux `qingxin-s17`).
 

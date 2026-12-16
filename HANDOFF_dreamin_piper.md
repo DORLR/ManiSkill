@@ -484,3 +484,243 @@ Runs (seed 0, from scratch, same pipeline as 14.3: dev selection + final eval on
 unseen_g): cont_mse_s0, cat_ar_mp03_s0, cat_ar_mp15_s0. 32-thread cap, GPU 0, memory caps as before. Review the code
 change (multi-agent review until clean), smoke, then launch without asking. Report in notes/REPORT_s15.md next to the
 14.3 numbers (ppo48 57.2 % is the reference for Cont). If a gate fails: stop and ask, no patches.
+
+---
+
+## 16. Reward without the lateral term: depth + entry stage (Qingxin, 2026-12-15 18:30 Toronto) — PREPARE ONLY, DO NOT LAUNCH
+
+**Why.** `notes/DIAG_timeouts.md`: all 30 time-outs press on the board face 3–7 mm beside the hole. The user's
+decision: the reward must not contain a lateral term at all. Progress is (i) getting the pins into the hole mouth and
+(ii) depth.
+
+**Symbols.** d = depth left in mm (x[0], true relative pose; d = L when the pin tips touch the face), L = pin length
+in mm (`pin_mm`), tilt = |x[3:]| (unchanged units), F = force magnitude as used today.
+
+**Today (core.reward + trainer):**
+r = −0.05·√(d² + lat²) − 0.025·tilt + 1·[success] − 0.0025·|r_pred| − 0.02·|F|
+
+**New:**
+r = −w_d·|d| + b_in·[d < L − δ_in] − 0.025·tilt + 1·[success] − 0.0025·|r_pred| − 0.02·|F|
+- w_d = 0.05 (same weight as before, now on depth only; no lateral anywhere in the reward).
+- Entry stage: b_in = 0.25 per step while the pin tips are at least δ_in = 1.0 mm past the face.
+- b_in and δ_in are PROVISIONAL (waiting for the user's confirmation). Make w_d, b_in, δ_in fields of `RewardCfg`,
+  with a switch that keeps the old reward bit-identical when off (default off), so old runs still reproduce.
+- Success criterion, terminal values (success r_T/(1−γ), cell stop r_T/(1−γ) − 1/(1−γ)), force cost, stop rule,
+  everything else: unchanged. The success criterion still checks lateral < 2 mm; that is the criterion, not the reward.
+
+**Scope.** One change only. Base = Section 15 Cont (PPO 48, newest-round WM slice). Apply the same reward wherever the
+reward is computed (imagination, real-episode return/value targets, logging). Check there is no second copy.
+
+**Do now:** implement → multi-agent review against this section → tests → smoke (Cont, 2 rounds, ≤ 4 CPU threads so
+the running Section 15 runs are not slowed). Add to the per-round log: share of real episodes that ever reached the
+entry stage, and time-out share. Then STOP and report in the tmux pane; do not launch the full run until told.
+
+**Planned run (after confirmation):** `cont_mse_s0` from scratch as `runs_piper_s16`, same pipeline (dev selection +
+final evaluation), compared with Section 15 Cont s0 and the 57.2 % reference. Report `notes/REPORT_s16.md` with the
+outcome split (success / force stop / time-out) per goal-estimate-error bin, as in DIAG_timeouts.
+
+### 16-R. REVISION of Section 16 (2026-12-15 18:35 Toronto) — this replaces the reward formula above
+
+The user's meaning was misread above. There is NO entry bonus b_in. The reward is: **error to the insertion pose +
+depth**. The insertion pose P_in is the aligned pose at the hole mouth with the pin tips just inside.
+
+Symbols: d = depth left (mm), lat = lateral offset from the hole axis (mm), L = pin length (mm), d_in = depth left at
+the insertion pose.
+
+e_in = √( max(d − d_in, 0)² + lat² )      (position error to P_in; its axial part stops counting once the tips are in)
+r = −w_e·e_in − w_d·d − 0.025·tilt + 1·[success] − 0.0025·|r_pred| − 0.02·|F|
+
+- w_e = 0.05, w_d = 0.05. tilt, success, r_pred, force terms and all terminal values: unchanged.
+- d_in is a config field. Provisional default d_in = L − 1.0 mm (tips 1 mm inside). The alternative the user may pick
+  is d_in = L / 2 ("half inserted"). Implement both as one field `entry_depth` in {"tips_1mm", "half"}.
+- Check on the face (L = 16, lat = 4): old reward −0.82, sideways 1 mm gains 0.012; new reward −1.01, sideways 1 mm
+  gains ≈ 0.05. Put this as a unit test.
+- Everything else in Section 16 stands (switch that keeps the old reward bit-identical, one change, per-round log of
+  entry share and time-out share).
+
+## 17. Sim arm response from the real PiPER (Qingxin, 2026-12-15 18:35 Toronto)
+
+**Why.** Real free-space measurements on rs5 (same control as the sim: 20 Hz absolute tool targets, ≤ 0.9 mm per
+step, braid `cartesian_command` → joint targets → PiPER firmware MOVE J). The arm does not track small steps; the sim
+does. Traces: `data/real_probe_2026-12-15/runs/*/data.npz` (+ `summary.json`; array layout in
+`piper_latency_probe.py`: cmd = [t, stamp, k, offset, target xyz], pose = [t, plant_t, xyz, quat wxyz],
+joint = [t, plant_t, q1..q6, target1..6], jcmd = [t, stamp, q1..q6], wrench = [t, plant_t, F xyz, M xyz, valid]).
+Pose/joint readback is 30 Hz, so delays are ± 33 ms.
+
+**Measured (centre pose, joints [0, 1.40, −1.10, 0, 0.90, 0]):**
+| test | real arm |
+|---|---|
+| single 0.5 mm step (−tool_z) | no motion at all (joint targets changed ≤ 1.83 mrad) |
+| single 0.9 mm step (−tool_z), n = 26 | first motion 85–144 ms after the command; travel 0.54–0.64 mm; 0.25–0.74 mm sideways |
+| single 0.9 mm step (tool_x), n = 10 | first motion 42–89 ms; travel 0.57–0.97 mm |
+| 0.27° turn about tool_x / tool_y | 0.21–0.45° travel, first motion 60–119 ms, 90 % at up to 187 ms |
+| 0.27° turn about tool_z | no motion |
+| ramp 18 / 6 / 2 mm/s | lag 106 / 156 / 333 ms; first motion only after the command accumulated 1.1–1.8 mm; rests 0.2–0.6 mm short |
+| 0.3 mm staircase, 1 s per tread | holds 2–4 treads, then jumps 0.4–1.0 mm; settled error −0.7…+0.7 mm; on reversal no motion until the command went back 1.2 mm |
+Joint level: a joint moves only when its target leads its reading by about 1.5–1.9 mrad (1.54 mrad never moved,
+1.75 mrad moved). The cell's own file states a per-joint floor of [2.62, 1.91, 1.84, 1.99, 2.49, 2.31] mrad (3σ).
+
+**Change (sim physics only; no agent rule):**
+1. Per-joint dead zone in the arm servo model: joint j holds while |target_j − q_j| < θ_j, and moves to its target
+   once it exceeds θ_j. θ_j per joint, randomised per episode around the fitted value.
+2. Command delay: replace U[0, 40] ms by a range fitted to the traces (expected roughly 40–140 ms).
+3. Fit θ_j and the delay range by replaying the real command sequences (`cmd` rows) through the sim arm from the same
+   joint pose and comparing with the real `pose`/`joint` rows. Acceptance table real vs sim for every row above;
+   say plainly which rows the model does not reproduce. Keep the fit simple; no extra mechanisms unless a row fails
+   badly, and then stop and report instead of patching.
+4. Not measured yet, so unchanged: contact stiffness, camera goal-estimate error, force-sensor model.
+
+**Consequences (retrain from scratch, upstream → downstream):** new sim ⇒ re-collect the scripted pool ⇒ offline WM
+⇒ online rounds. Check first that the scripted pool controller still works with the dead zone (pool success and
+coverage vs the old pool); report it before the long collection.
+
+**Order of work:** (a) finish Section 16-R prepare (code, review, tests); (b) Section 17 implement + replay fit +
+acceptance table + multi-agent review; (c) STOP and report both in the pane. The full pipeline (pool → WM → Cont
+online with the 16-R reward, PPO 48, Section 15 WM mix, seed 0, `runs_piper_s17`) is launched only after Qingxin
+confirms d_in and sees the acceptance table. Section 15 runs keep going; stay inside the 32-thread cap.
+
+### 16-L. Decisions and launch order (Qingxin, 2026-12-15 18:50 Toronto)
+
+1. **Cat is dropped.** Stop the two running Section 15 Cat runs (`cat_ar_mp03_s0`, `cat_ar_mp15_s0`; your own
+   processes only) and note in `notes/REPORT_s15.md` that they were stopped at the user's decision, with their last
+   round numbers. Section 15 Cont keeps running to the end (dev selection + final evaluation as planned).
+2. **Insertion pose:** d_in = L − 1.0 mm (`entry_depth = "tips_1mm"`). Decided by default; the user accepted the
+   reward and did not pick the alternative.
+3. **Launch without asking again, as soon as 16-R has passed review, tests and the 2-round smoke:** Cont with the
+   16-R reward on the CURRENT sim (no Section 17 change), from scratch, seeds 0, 1, 2, as `runs_piper_s16`
+   (`cont_mse_s0/1/2`). Everything else as Section 15 Cont (PPO 48, newest-round WM slice). One change only: the
+   reward. Same pipeline (dev selection + final evaluation). Start as many seeds as fit inside the 32-thread cap now
+   and the rest when Section 15 Cont frees its workers.
+4. **Rounds:** use 24 online rounds only if rounds 0–17 are then identical in schedule to an 18-round run (no
+   learning-rate or other schedule tied to the total). If anything depends on the total, keep 18 and say so.
+5. **Per-round log to watch:** outcome split success / force stop / time-out, share of episodes that reached the
+   entry pose, and the same split per goal-estimate lateral error bin (0–2, 2–3, 3–4, 4–5 mm). `notes/REPORT_s16.md`
+   compares with Section 15 Cont s0 round by round.
+6. **Section 17 (sim dead zone + delay) continues in parallel as PREPARE ONLY** (implement, replay fit, acceptance
+   table, review), then stop and report. Its pipeline waits for the user's camera-error measurement.
+7. Not decided, do not implement: any change to how imagined stops are decided.
+
+## 18. Bring back the per-step peak force for the stop check (Qingxin approved, 2026-12-15 19:00 Toronto)
+
+**Why.** This restores Section 13's extra output, which 14.1 removed. Evidence since then:
+- With the peak output (Section 13 runs, rounds 9–12): imagined stops 30 % vs sim 36 % for Cont.
+- Without it (14.1 → Section 15): imagined stops 1–9 % vs sim 17–42 %; the stop-step force error floors at ~1.5 N.
+- `DIAG_stop_gap.md`: on the policy's own states 35 % of real stops are peaks inside the step (the 14.1 pool statistic,
+  348 of 400, came from scripted presses and does not hold on policy states).
+
+**Change (exactly Section 13 + DECISIONS 31, 33; nothing new):**
+- WM gets one extra output p_t = max over the 5 ticks of step t of max(|F_ax|, |F_lat|) of the noise-free force
+  (the quantity the cell stop tests). Same MSE head. Label `f_peak` already in the press-16 pool and online rows.
+- Imagined force stop: max_k (p̂_t + n_k) > 14.7 N, k = 1..5, same per-tick noise law as before. Torque stop unchanged
+  (on the imagined reading). Stop rule itself unchanged: force over the limit.
+- Unchanged: WM input [x, face_rel, u_now, W_obs_t], the 6-D end-of-step wrench output, policy input, reward force
+  cost (end-of-step |F̂|), stop terminal value, everything else.
+
+**Base and run.** Section 16-R reward + Section 15 settings + this change, Cont seed 0, from scratch, 
+`runs_piper_s18/cont_mse_s0`, same pipeline. It is compared with `runs_piper_s16/cont_mse_s0` (same seed, reward
+only), so the two differ in the peak output only.
+
+**Slots (32-thread cap = three runs):** run Section 16 seeds 0 and 1 now and give the third slot to Section 18 seed 0.
+Section 16 seed 2 runs when a slot frees. If seed 2 has already started, stop it (your own process) and say so.
+
+**Before launch:** restore from the Section 13 code (git history) rather than rewriting; multi-agent review against
+this section; tests; the Section 13 offline stop recall/precision check on the check pool (report next to 0.79 / 0.78);
+2-round smoke. Then launch without asking. Per round report imagined vs sim stops and the stop-step error of p̂.
+
+## 19. Old reward + peak-force output (Qingxin approved, 2026-12-15 20:30 Toronto)
+
+**Why.** Section 15 Cont (old reward) is the best base so far (test 72.8 %). At round 12 the 16-R reward is behind it
+on both seeds (0.36 / 0.30 vs 0.57). Section 18 shows the peak output cuts sim force stops (3–9 % vs 20–45 %), but it
+was only tested together with the 16-R reward. This run isolates the peak output on the best base.
+
+- **Slot:** stop `runs_piper_s16/cont_mse_s1` now (your own process; keep its logs and checkpoints, note in
+  REPORT_s16.md that it was stopped at round N at the user's decision). `runs_piper_s16/cont_mse_s0` and
+  `runs_piper_s18/cont_mse_s0` run to round 24 as planned. Section 16 seed 2 is cancelled.
+- **Run:** `runs_piper_s19/cont_mse_s0`, from scratch, seed 0 = Section 15 Cont exactly (OLD reward, 16-R switch
+  off; PPO 48; newest-round WM slice; current sim; press-16 pool) + the Section 18 peak output and peak stop test.
+  One change vs Section 15: the peak output. 24 rounds, same pipeline (dev selection + final evaluation).
+- **Before launch:** confirm by config diff that the only difference from Section 15 Cont s0 is the peak output (and
+  the round count); no new code is needed, so no new review beyond that diff. Launch without asking.
+- **Report** `notes/REPORT_s19.md`: per round vs Section 15 Cont s0: success / force stop / time-out, imagined vs sim
+  stops, p̂ error at stop steps; final suites next to 72.8 / 50.6 / 54.2 / 67.4 %.
+
+### 17-L. LAUNCH the dead-zone sim pipeline now (Qingxin, 2026-12-15 20:40 Toronto)
+
+Every result so far (Sections 14–19, including the 72.8 %) is on the sim WITHOUT the measured dead zone. The user had
+said "change it" and expects training on the changed sim; holding it for the camera-error measurement was my mistake.
+The camera goal-error range stays as it is until it is measured.
+
+1. **Slot:** stop `runs_piper_s18/cont_mse_s0` now (your own process; keep logs and checkpoints; note the round in
+   REPORT_s18.md, "stopped to free the slot for Section 17"). `runs_piper_s16/cont_mse_s0` and
+   `runs_piper_s19/cont_mse_s0` keep running.
+2. **Sim:** `PIPER_SIM17=1` with the best fit of REPORT_s17_prepare.md (dead zone θ_j ~ U[0.7, 0.9] × cell floor,
+   transport delay U[10, 30] ms, reading = true joint, i.e. the config that scored 37/58). Decided by the fit.
+3. **Algorithm:** exactly Section 15 Cont (old reward, PPO 48, newest-round WM slice, NO peak output), seed 0, so the
+   only change against the 72.8 % run is the sim.
+4. **Pipeline, from scratch, upstream → downstream:** scripted-controller check in the new sim (pool success and
+   coverage vs the old pool; if it collapses, stop and report instead of patching) → collect the pool → offline WM
+   (18k steps) → online rounds (24) → dev selection → final evaluation on the locked suites, evaluated IN THE NEW SIM.
+   Also evaluate the finished Section 15 r17 policy in the new sim on the same suites (no retraining), so we see what
+   the dead zone alone does to the old policy. Outputs `runs_piper_s17/`, `results_piper_s17/`, `notes/REPORT_s17.md`.
+5. Stay inside the 32-thread cap and GPU 0. Launch without asking again.
+
+### 17-P. Randomisation parameters set from the real measurements (Qingxin, 2026-12-15 21:00 Toronto) — amends 17-L
+
+The user: "set the sim env's randomisation parameters from the measured results and retrain". The pool collection
+that started 20:46 used the first fit and the old sensor noise: stop it (your own process) and restart the pipeline
+with the table below. Rule for a measured range: sim range = [min, max] of the measured values, widened by 25 % of
+(max − min) on each side. Unmeasured parameters keep their current range; do not touch them.
+
+| parameter | sim now | measured on the real cell (2026-12-15) | new sim range |
+|---|---|---|---|
+| per-joint servo dead zone θ_j | none (stick-slip reading 1.2–1.5 mrad) | replay fit of 8 probe runs | per-joint fit, see below |
+| transport delay | U[0, 40] ms | replay fit: 10–30 ms | from the refit below |
+| joint reading model | stick-slip | fit: reading = true joint | reading = true joint |
+| force noise σ_F (one value per episode) | U[0.1, 0.4] N | per axis 0.088–0.199 N at rest, 0.094–0.292 N moving in free space (100 Hz `wrench` at "tool", 8 runs) | U[0.04, 0.34] N |
+| torque noise about tool x, y | 0.038·σ_F = 0.004–0.015 N·m | 0.013–0.018 N·m | U[0.012, 0.019] N·m, drawn on its own |
+| torque noise about tool z | 0.038·σ_F | 0.0017–0.0020 N·m | U[0.0016, 0.0021] N·m |
+| force / torque offset b_ep | ±0.41 N, ±0.026 N·m | at rest after tare ≤ 0.05 N, 0.006 N·m (short runs only; 0.41 N is the cell file's free-motion offset over poses) | unchanged |
+| k_axial, k_lateral, k_ep, k_rot | U[3, 6] N/mm, log-U[20, 200] N·m/rad | not measured with our plug and board | unchanged |
+| goal-estimate error, grasp jitter, start box | as now | not measured yet | unchanged |
+
+**Dead zone and delay refit (bounded, max 30 min, ≤ 4 threads).** The first fit used ONE scale for all joints and
+missed the direction dependence (tool_x faster and overshooting, −tool_z slower and short, 0.27° about tool_z not
+moving). At the centre pose tool_x is mostly joint1, −tool_z is joints 2/3/5, the tool_z turn is the wrist. So fit a
+scale s_j per joint (θ_j = s_j × cell floor_j; group joints if the data cannot separate them) and the delay, by
+coordinate descent on the same 58-row acceptance score. Sim range per joint = best s_j ± 0.1. Same mechanism, no new
+one. If the per-joint fit does not beat 37/58, keep the first fit and say so. Report the new acceptance score and
+the rows still failing in REPORT_s17.md.
+
+**Then, without asking:** the 17-L pipeline (scripted-controller check → pool → offline WM → Section 15 Cont
+algorithm seed 0, 24 rounds → dev selection → final evaluation in the new sim, plus the Section 15 r17 policy
+evaluated in the new sim). The noise changes touch `sample_params` and `sample_wrench_sensor` (imagination must draw
+the same law as the sim: check both places and the test that ties them).
+
+### 17-Q. Goal-estimate error set from the real wrist camera (Qingxin, 2026-12-15 21:05 Toronto) — amends 17-P, apply BEFORE the pool is collected
+
+The user: "the error will not be that large; find suitable image data on rs5 and measure it". Measured tonight
+(read-only, from Ramy's recorded teleop session `records/teleop_spiral/session_2026-12-15_23-34-54`, 227 wrist D405
+frames with depth and tool pose, Ramy's accepted hand-eye mount `stacks/calibration/output/piper/accepted.json`):
+
+- Method: detect the printed 5x5 markers on the table board, take each marker centre in 3-D from the depth image,
+  map it to the base frame with the tool pose and the camera mount. The marker does not move, so the scatter of its
+  estimated position over viewpoints is the error of the chain camera + mount + arm. Frames with the tool slower than
+  3 mm/s and 1 deg/s only: n = 54 estimates, 4 markers, viewpoints spread 100 x 108 x 94 mm, range 249-355 mm.
+- Result, deviation from each marker's median: across the insertion axis median 1.27 mm, RMS 1.81 mm, 90 % below
+  3.15 mm, 95 % below 3.81 mm, max 4.11 mm, share above 3 mm 13 %, above 5 mm 0 %; along the axis RMS 0.85 mm.
+- Ramy's own calibration check (8 held-out views): wrist camera 2.92 mm 3-D RMS, 0.41 deg. Same size.
+- Not in this number: a bias common to all views, the error of the port detector itself, grasp offset (the sim has
+  its own grasp jitter). Frames taken while the arm moves are far worse (10 % above 5 mm): the goal is to be
+  estimated with the arm still.
+
+**Change (one law, replaces the area-uniform 5 mm disc `EPS_LAT_RADIUS_MM`):**
+lateral goal error (e_y, e_z) ~ independent N(0, sigma^2), sigma = 1.5 mm, redrawn if sqrt(e_y^2 + e_z^2) > 5 mm
+(the old bound stays as the cap), 4-quadrant balance kept. Why 1.5: my RMS gives sigma = 1.81 / sqrt(2) = 1.28 mm,
+Ramy's gives 2.92 / sqrt(3) = 1.69 mm, 1.5 is between and reproduces the measured 13 % share above 3 mm
+(exp(-9 / (2 * 1.5^2)) = 13.5 %). `EPS_AX_MM` and `EPS_ROT_MM` stay (measured along-axis 0.85 mm RMS and 0.41 deg are
+inside them). Put it behind a switch that is off by default and bit-identical when off.
+
+Use the new law everywhere in the Section 17 pipeline: pool, online episodes, imagination starts, dev selection, final
+evaluation. Evaluation suites: the four suites with the new law are the main result; ALSO run the old area-uniform
+5 mm `test` suite as a secondary "wide error" line so it can be compared with the 72.8 %. Evaluate the Section 15 r17
+policy in the new sim under both laws as well. Then continue the 17-L/17-P pipeline without asking.
