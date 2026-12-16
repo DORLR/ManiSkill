@@ -18,8 +18,9 @@
 | stopmargin_s2 (18 rounds; r17) | 186,050 | 97.2 | 91.7 | 89.5 | 76.7 | 0.0 / 0.0 / 1.5 | 2.8 / 8.3 / 9.1 | PASS | PASS |
 | stopmargin_s2 (40 rounds; r23) | 230,107 | 99.4 | 90.3 | 90.6 | 83.3 | 0.0 / 0.0 / 0.4 | 0.6 / 9.7 / 9.1 | PASS | PASS |
 | ppo_warm_s0 (b414720; r0019) | 406651 | 13.3 | 15.3 | 9.8 | 11.7 | 0.0 / 0.0 / 0.7 | 86.7 / 84.7 / 89.5 | PASS | FAIL |
-| ppo_warm_s0 | running, at step 1,328,219 | | | | | | | | |
-| ppo_warm_s1 | running, at step 357,095 | | | | | | | | |
+| ppo_warm_s0 | running, at step 1,665,896 | | | | | | | | |
+| ppo_warm_s1 | running, at step 418,939 | | | | | | | | |
+| ppo_warm_s2 (b414720; r0015) | 316114 | 6.7 | 5.6 | 11.2 | 11.1 | 1.1 / 1.4 / 0.0 | 92.2 / 93.1 / 88.8 | PASS | FAIL |
 | ppo_warm_s2 | running, at step 424,537 | | | | | | | | |
 
 **Which bars pass (measured-parameter sim, locked suites, headline budget N_r <= 414,720):**
@@ -31,7 +32,7 @@
 
 **Bar 3, PPO comparison (filled as the PPO runs progress):**
 - At <= 414,720 real online steps: PPO seed 0 (dev-selected at 406,651 steps) test 13.3 %, unseen_f 15.3 %,
-  unseen_g 9.8 %, almost all time-outs. Ours at <= 414,720: A s0 100 % test (378,018 steps), A s1 99.4 % (325,557), A s2 99.4 % (230,107),
+  unseen_g 9.8 %; seed 2 (316,114 steps) 6.7 / 5.6 / 11.2 %; almost all failures are time-outs (85-93 %). Ours at <= 414,720: A s0 100 % test (378,018 steps), A s1 99.4 % (325,557), A s2 99.4 % (230,107),
   baseline 89.4 % (190,167).
 - Steps PPO needs to reach our dev success: PPO runs to 2,073,600 real steps or until its dev pooled macro >= ours
   (best headline: A s2, 0.919). Pending.

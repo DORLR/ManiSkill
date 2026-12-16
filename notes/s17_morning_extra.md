@@ -7,7 +7,7 @@
 
 **Bar 3, PPO comparison (filled as the PPO runs progress):**
 - At <= 414,720 real online steps: PPO seed 0 (dev-selected at 406,651 steps) test 13.3 %, unseen_f 15.3 %,
-  unseen_g 9.8 %, almost all time-outs. Ours at <= 414,720: A s0 100 % test (378,018 steps), A s1 99.4 % (325,557), A s2 99.4 % (230,107),
+  unseen_g 9.8 %; seed 2 (316,114 steps) 6.7 / 5.6 / 11.2 %; almost all failures are time-outs (85-93 %). Ours at <= 414,720: A s0 100 % test (378,018 steps), A s1 99.4 % (325,557), A s2 99.4 % (230,107),
   baseline 89.4 % (190,167).
 - Steps PPO needs to reach our dev success: PPO runs to 2,073,600 real steps or until its dev pooled macro >= ours
   (best headline: A s2, 0.919). Pending.
