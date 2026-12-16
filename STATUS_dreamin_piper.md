@@ -201,3 +201,8 @@ Times in Toronto time. Handoff: `HANDOFF_dreamin_piper.md`.
   - S17 baseline at r17: 65 % success, 32 % force stops.
   - A s0 at r10: 78 % success, 1 % force stops.
   - B s0 at r12: 73 % success, 26 % force stops.
+- 2026-12-15 23:30 Toronto (17-X).
+  - B forcepen_s0 stopped after r13; negative result in REPORT_s17 §6, logs kept.
+  - A seeds 1 and 2 are running: s1 since 23:18 with 10 workers, s2 since 23:30 with 6 workers.
+  - The baseline is the control, 10 workers; A s0 has 5.
+  - Total 31 workers.

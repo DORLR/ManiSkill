@@ -90,7 +90,9 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
 |---|---|---|---|---|---|
 | baseline | none | `runs_piper_s17/cont_mse_s0` | `qingxin-s17s0` (train), `qingxin-s17base` (dev / eval) | 10 | 21:23 |
 | A stopmargin_s0 | `--stop-margin` | `runs_piper_s17/stopmargin_s0` | `qingxin-s17A` | 5 | 21:40 |
-| B forcepen_s0 | `--force-pen` | `runs_piper_s17/forcepen_s0` | `qingxin-s17B` | 5 | 21:40 |
+| B forcepen_s0 | `--force-pen` | `runs_piper_s17/forcepen_s0` | `qingxin-s17B` | 5 | 21:40, **stopped 23:29 (17-X, negative)** |
+| A stopmargin_s1 | `--stop-margin`, seed 1 | `runs_piper_s17/stopmargin_s1` | `qingxin-s17A1` | 10 | 23:18 |
+| A stopmargin_s2 | `--stop-margin`, seed 2 | `runs_piper_s17/stopmargin_s2` | `qingxin-s17A2` | 6 | 23:30 |
 
 - **Seed 1 (17-S)** is postponed (17-T). Its waiter was stopped before it started anything.
 - **Workers.** A and B run on 5 workers each, to stay inside the 32-thread cap: baseline 10 + Section 19 10 + 5 + 5.
@@ -228,3 +230,36 @@ seed 0, 40 online rounds and the shared pool. Each changes ONE thing:
 
 ## 5. Dev selection at three budgets and final evaluation in the measured-parameter sim
 (pending)
+
+## 6. Variant B (forcepen_s0): negative result, stopped 23:29 Toronto (HANDOFF 17-X)
+- **Run.** `runs_piper_s17/forcepen_s0`: reward ramp −max(0, |F̂| − 10 N) / 4.7 N per step, seed 0. Stopped after
+  14 rounds (r0–r13) on Qingxin's instruction. My own processes only; the folder, metrics and logs are kept, and
+  nothing after r13 exists.
+- **Result: no effect on force stops.**
+  - Force stops at r1–r13 were 26–88 %. The baseline at the same rounds had 1–93 % (force stop / success per round,
+    r0–r13: 1/17 45/19 54/25 78/20 93/5 74/23 70/30 39/55 44/56 50/48 53/45 59/41 39/61 36/61 ).
+  - In B's successes the largest force sat at 13–14 N (p50), not below the 10 N the ramp aims at.
+- **Likely reason.** The penalty is computed on the WM's noise-free |F̂|. The WM under-predicts the sim force near the
+  limit by about 1.5–2 N, and imagined force stops stayed at 0–5 %. In imagination the policy seldom sees forces above
+  10 N, so the ramp has nothing to act on. Variant A addresses exactly that gap.
+
+
+**forcepen_s0 (stopped)**
+
+| r | N_r | success % | force stop % | time-out % | img force stop % | img torque stop % | margin F / M | F_max succ p50 / p75 / p90 (N) | succ < 10 N % |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | 21,327 | 16 | 1 | 83 | 0 | 0 | – | 7.0 / 9.1 / 9.5 | 93 |
+| 1 | 26,646 | 8 | 88 | 4 | 2 | 0 | – | 13.5 / 14.4 / 14.4 | 38 |
+| 2 | 38,673 | 36 | 40 | 24 | 0 | 0 | – | 13.4 / 13.9 / 14.2 | 3 |
+| 3 | 50,323 | 45 | 33 | 22 | 2 | 0 | – | 13.3 / 14.1 / 14.5 | 14 |
+| 4 | 56,516 | 24 | 74 | 2 | 1 | 0 | – | 13.6 / 13.9 / 14.2 | 4 |
+| 5 | 61,586 | 28 | 70 | 2 | 7 | 0 | – | 13.4 / 14.1 / 14.4 | 4 |
+| 6 | 66,822 | 34 | 64 | 2 | 1 | 0 | – | 13.0 / 13.6 / 14.4 | 0 |
+| 7 | 73,828 | 45 | 51 | 4 | 3 | 0 | – | 13.5 / 14.2 / 14.6 | 0 |
+| 8 | 82,717 | 49 | 41 | 10 | 5 | 0 | – | 13.5 / 14.0 / 14.4 | 0 |
+| 9 | 90,434 | 52 | 41 | 7 | 3 | 0 | – | 13.7 / 14.1 / 14.5 | 0 |
+| 10 | 97,400 | 69 | 26 | 5 | 2 | 0 | – | 13.2 / 13.9 / 14.2 | 2 |
+| 11 | 105,124 | 64 | 32 | 4 | 2 | 0 | – | 13.2 / 13.9 / 14.2 | 5 |
+| 12 | 112,112 | 73 | 26 | 1 | 4 | 0 | – | 12.4 / 13.2 / 13.6 | 10 |
+| 13 | 120,154 | 72 | 21 | 7 | 1 | 0 | – | 12.6 / 13.5 / 13.9 | 16 |
+
